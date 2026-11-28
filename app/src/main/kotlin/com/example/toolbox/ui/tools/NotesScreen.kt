@@ -3079,7 +3079,7 @@ fun NoteCard(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = (item.indentLevel.coerceAtLeast(0) * 14).dp, top = 1.dp, bottom = 1.dp)
+                .padding(start = (item.indentLevel.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL) * 16).dp, top = 1.dp, bottom = 1.dp)
                 .testTag("note_card_check_row_${item.id}"),
             ) {
               Box(
@@ -4412,6 +4412,7 @@ private fun NoteEditorContent(
   val itemSpacingPx = with(density) { 2.dp.toPx() }
   val defaultItemHeightPx = with(density) { 36.dp.toPx() }
   val indentStepPx = with(density) { CHECKLIST_INDENT_STEP_DP.dp.toPx() }
+  val axisLockThresholdPx = with(density) { 2.dp.toPx() }
   val maxOverscrollPx = with(density) { 4.dp.toPx() }
   val autoScrollEdgeThresholdPx = with(density) { 56.dp.toPx() }
   val maxAutoScrollStepPx = with(density) { 14.dp.toPx() }
@@ -4419,6 +4420,10 @@ private fun NoteEditorContent(
   var editorCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
   var draggedChecklistItemId by remember(draft.id) { mutableStateOf<String?>(null) }
   var isChecklistHandlePressed by remember(draft.id) { mutableStateOf(false) }
+  var checklistDragAxis by remember(draft.id) { mutableStateOf(ChecklistDragAxis.UNDECIDED) }
+  var checklistDragStartRootPos by remember(draft.id) { mutableStateOf<Offset?>(null) }
+  var checklistDragAccumulatedDx by remember(draft.id) { mutableFloatStateOf(0f) }
+  var checklistDragAccumulatedDy by remember(draft.id) { mutableFloatStateOf(0f) }
   var checklistDragOffsetX by remember(draft.id) { mutableFloatStateOf(0f) }
   var checklistDragOffsetY by remember(draft.id) { mutableFloatStateOf(0f) }
   var checklistDragLastRootX by remember(draft.id) { mutableStateOf<Float?>(null) }
@@ -4470,10 +4475,20 @@ private fun NoteEditorContent(
     return if (visibleBottom > visibleTop) visibleTop to visibleBottom else null
   }
 
-  fun updateChecklistAutoScrollSpeed(pointerRootY: Float?, isPointerMove: Boolean) {
+  fun updateChecklistAutoScrollSpeed(
+    pointerRootY: Float?,
+    isPointerMove: Boolean,
+    canMoveBackwardOverride: Boolean? = null,
+    canMoveForwardOverride: Boolean? = null,
+  ) {
     val activeScrollState = scrollState
     val activeItemId = draggedChecklistItemId
-    if (activeScrollState == null || activeItemId == null || pointerRootY == null) {
+    if (
+      activeScrollState == null ||
+      activeItemId == null ||
+      pointerRootY == null ||
+      checklistDragAxis != ChecklistDragAxis.VERTICAL
+    ) {
       checklistAutoScrollSpeedPx = 0f
       return
     }
@@ -4481,15 +4496,22 @@ private fun NoteEditorContent(
       checklistAutoScrollSpeedPx = 0f
       return
     }
-    val liveDraft = currentDraft
+    val liveDraft = latestDraftRef.value
     val item = liveDraft.checklistItems.firstOrNull { it.id == activeItemId } ?: run {
       checklistAutoScrollSpeedPx = 0f
       return
     }
     val sectionItems = if (item.isChecked) liveDraft.checkedItems else liveDraft.uncheckedItems
-    val sectionIndex = sectionItems.indexOfFirst { it.id == activeItemId }
-    val canMoveBackward = sectionIndex > 0
-    val canMoveForward = sectionIndex in 0 until sectionItems.lastIndex
+    val (canMoveBackward, canMoveForward) = if (canMoveBackwardOverride != null && canMoveForwardOverride != null) {
+      canMoveBackwardOverride to canMoveForwardOverride
+    } else if (item.indentLevel == 0) {
+      val blocks = NotesEngine.partitionChecklistBlocks(sectionItems)
+      val blockIdx = blocks.indexOfFirst { it.firstOrNull()?.id == activeItemId }
+      (blockIdx > 0) to (blockIdx in 0 until blocks.lastIndex)
+    } else {
+      val sectionIndex = sectionItems.indexOfFirst { it.id == activeItemId }
+      (sectionIndex > 0) to (sectionIndex in 0 until sectionItems.lastIndex)
+    }
 
     val defaultTopTrigger = visibleTop + autoScrollEdgeThresholdPx
     val defaultBottomTrigger = visibleBottom - autoScrollEdgeThresholdPx
@@ -4520,6 +4542,10 @@ private fun NoteEditorContent(
     focusManager.clearFocus()
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     draggedChecklistItemId = itemId
+    checklistDragAxis = ChecklistDragAxis.UNDECIDED
+    checklistDragStartRootPos = startRootPos
+    checklistDragAccumulatedDx = 0f
+    checklistDragAccumulatedDy = 0f
     checklistDragOffsetX = 0f
     checklistDragOffsetY = 0f
     checklistDragLastRootX = startRootPos?.x
@@ -4561,37 +4587,84 @@ private fun NoteEditorContent(
       else -> dragDelta.x
     }
 
-    var liveDraft = latestDraftRef.value
-    var draftChanged = false
+    checklistDragAccumulatedDx += effectiveDeltaX
+    checklistDragAccumulatedDy += dragDelta.y
+    val startPos = checklistDragStartRootPos
+    val (axisDx, axisDy, axisThreshold) = if (pointerRootPos != null && startPos != null) {
+      Triple(pointerRootPos.x - startPos.x, pointerRootPos.y - startPos.y, axisLockThresholdPx)
+    } else {
+      Triple(checklistDragAccumulatedDx, checklistDragAccumulatedDy, 0f)
+    }
 
-    if (effectiveDeltaX != 0f) {
-      val currentItem = liveDraft.checklistItems.firstOrNull { it.id == itemId } ?: return
-      val indentStepResult = NotesEngine.calculateChecklistDragIndent(
-        currentIndentLevel = currentItem.indentLevel,
-        currentOffsetX = checklistDragOffsetX + effectiveDeltaX,
-        indentStepPx = indentStepPx,
-        maxIndentLevel = MAX_CHECKLIST_INDENT_LEVEL,
-        maxOverscrollPx = maxOverscrollPx,
-      )
-      checklistDragOffsetX = indentStepResult.remainingOffsetX
-      if (indentStepResult.changed) {
-        liveDraft = NotesEngine.adjustChecklistItemIndent(
-          note = liveDraft,
-          itemId = itemId,
-          delta = indentStepResult.indentDelta,
-          maxIndentLevel = MAX_CHECKLIST_INDENT_LEVEL,
-        )
-        draftChanged = true
+    val resolvedAxis = NotesEngine.resolveChecklistDragAxis(
+      currentAxis = checklistDragAxis,
+      accumulatedDx = axisDx,
+      accumulatedDy = axisDy,
+      axisLockThresholdPx = axisThreshold,
+    )
+    if (resolvedAxis != checklistDragAxis) {
+      checklistDragAxis = resolvedAxis
+      if (resolvedAxis == ChecklistDragAxis.HORIZONTAL) {
+        checklistDragOffsetY = 0f
+        checklistAutoScrollSpeedPx = 0f
+      } else if (resolvedAxis == ChecklistDragAxis.VERTICAL) {
+        checklistDragOffsetX = 0f
       }
     }
 
+    if (checklistDragAxis == ChecklistDragAxis.UNDECIDED) {
+      if (effectiveDeltaX != 0f) {
+        checklistDragOffsetX += effectiveDeltaX
+      }
+      if (dragDelta.y != 0f) {
+        checklistDragOffsetY += dragDelta.y
+      }
+      return
+    }
+
+    var liveDraft = latestDraftRef.value
+    var draftChanged = false
+
+    if (checklistDragAxis == ChecklistDragAxis.HORIZONTAL) {
+      // Lock vertically while sliding horizontally, snapping strictly to 0 or 1 tab width.
+      checklistDragOffsetY = 0f
+      checklistAutoScrollSpeedPx = 0f
+      if (effectiveDeltaX != 0f || checklistDragOffsetX != 0f) {
+        val currentItem = liveDraft.checklistItems.firstOrNull { it.id == itemId } ?: return
+        val indentStepResult = NotesEngine.calculateChecklistDragIndent(
+          currentIndentLevel = currentItem.indentLevel,
+          currentOffsetX = checklistDragOffsetX + effectiveDeltaX,
+          indentStepPx = indentStepPx,
+          maxIndentLevel = MAX_CHECKLIST_INDENT_LEVEL,
+          maxOverscrollPx = 0f,
+        )
+        checklistDragOffsetX = indentStepResult.remainingOffsetX
+        if (indentStepResult.changed) {
+          liveDraft = NotesEngine.adjustChecklistItemIndent(
+            note = liveDraft,
+            itemId = itemId,
+            delta = indentStepResult.indentDelta,
+            maxIndentLevel = MAX_CHECKLIST_INDENT_LEVEL,
+          )
+          draftChanged = true
+        }
+      }
+      if (draftChanged) {
+        latestDraftRef.value = liveDraft
+        currentOnDraftChange(liveDraft)
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+      }
+      return
+    }
+
+    // ChecklistDragAxis.VERTICAL: lock horizontally and move collapsed nested items together when dragging top item.
+    checklistDragOffsetX = 0f
     val item = liveDraft.checklistItems.firstOrNull { it.id == itemId } ?: return
     val sectionItems = if (item.isChecked) liveDraft.checkedItems else liveDraft.uncheckedItems
 
-    val stepResult = TodoListEngine.calculateDragReorder(
-      items = sectionItems,
-      draggedId = itemId,
-      idSelector = { it.id },
+    val stepResult = NotesEngine.calculateChecklistVerticalDragReorder(
+      sectionItems = sectionItems,
+      draggedItemId = itemId,
       currentOffsetY = checklistDragOffsetY + dragDelta.y,
       itemHeightsPx = checklistItemHeightsPx,
       defaultItemHeightPx = defaultItemHeightPx,
@@ -4601,12 +4674,11 @@ private fun NoteEditorContent(
 
     checklistDragOffsetY = stepResult.remainingOffsetY
     if (stepResult.moved) {
-      val updatedList = if (item.isChecked) {
-        liveDraft.uncheckedItems + stepResult.items
-      } else {
-        stepResult.items + liveDraft.checkedItems
-      }
-      liveDraft = liveDraft.copy(checklistItems = updatedList)
+      liveDraft = NotesEngine.applyChecklistSectionReorder(
+        note = liveDraft,
+        reorderedSectionItems = stepResult.items,
+        isCheckedSection = item.isChecked,
+      )
       draftChanged = true
     }
 
@@ -4618,11 +4690,17 @@ private fun NoteEditorContent(
     updateChecklistAutoScrollSpeed(
       pointerRootY = pointerRootY ?: checklistDragPointerRootY,
       isPointerMove = pointerRootY != null,
+      canMoveBackwardOverride = stepResult.canMoveBackward,
+      canMoveForwardOverride = stepResult.canMoveForward,
     )
   }
 
   fun endDraggingChecklistItem() {
     draggedChecklistItemId = null
+    checklistDragAxis = ChecklistDragAxis.UNDECIDED
+    checklistDragStartRootPos = null
+    checklistDragAccumulatedDx = 0f
+    checklistDragAccumulatedDy = 0f
     checklistDragOffsetX = 0f
     checklistDragOffsetY = 0f
     checklistDragLastRootX = null
@@ -4745,6 +4823,17 @@ private fun NoteEditorContent(
     if (draft.isChecklist) {
       val uncheckedItems = draft.uncheckedItems
       val checkedItems = draft.checkedItems
+      val isVerticalChecklistDrag = draggedChecklistItemId != null && checklistDragAxis == ChecklistDragAxis.VERTICAL
+      val collapsedUncheckedChildIds = if (isVerticalChecklistDrag) {
+        NotesEngine.getNestedChecklistChildIds(uncheckedItems, draggedChecklistItemId.orEmpty())
+      } else {
+        emptySet()
+      }
+      val collapsedCheckedChildIds = if (isVerticalChecklistDrag) {
+        NotesEngine.getNestedChecklistChildIds(checkedItems, draggedChecklistItemId.orEmpty())
+      } else {
+        emptySet()
+      }
 
       val applyChecklistEditResult: (NotesEngine.ChecklistTextEditResult) -> Unit = { editResult ->
         latestDraftRef.value = editResult.note
@@ -4763,73 +4852,75 @@ private fun NoteEditorContent(
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         uncheckedItems.forEach { item ->
-          key(item.id) {
-            val isDraggingThis = draggedChecklistItemId == item.id
-            ChecklistEditorRow(
-              item = item,
-              isBeingDragged = isDraggingThis,
-              dragOffsetX = if (isDraggingThis) checklistDragOffsetX else 0f,
-              dragOffsetY = if (isDraggingThis) checklistDragOffsetY else 0f,
-              pendingFocusRequest = pendingChecklistFocusRequest,
-              onConsumeFocusRequest = { requestId ->
-                if (pendingChecklistFocusRequest?.requestId == requestId) {
-                  pendingChecklistFocusRequest = null
-                }
-              },
-              onDragHandlePressedChange = { isChecklistHandlePressed = it },
-              onStartDrag = { startRootPos -> startDraggingChecklistItem(item.id, startRootPos) },
-              onDrag = { dragDelta, pointerRootPos -> onDragChecklistItemDelta(item.id, dragDelta, pointerRootPos) },
-              onEndDrag = { endDraggingChecklistItem() },
-              onHeightMeasured = { heightPx ->
-                if (heightPx > 0f) {
-                  checklistItemHeightsPx[item.id] = heightPx
-                }
-              },
-              onToggleChecked = {
-                val baseDraft = latestDraftRef.value
-                val nextDraft = baseDraft.copy(
-                  checklistItems = baseDraft.checklistItems.map {
-                    if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
-                  },
-                )
-                latestDraftRef.value = nextDraft
-                currentOnDraftChange(nextDraft)
-              },
-              onTextChange = { updatedText ->
-                applyChecklistEditResult(
-                  NotesEngine.editChecklistItemText(latestDraftRef.value, item.id, updatedText),
-                )
-              },
-              onSplitAtCursor = { currentText, selStart, selEnd ->
-                applyChecklistEditResult(
-                  NotesEngine.splitChecklistItemAtCursor(
+          if (item.id !in collapsedUncheckedChildIds) {
+            key(item.id) {
+              val isDraggingThis = draggedChecklistItemId == item.id
+              ChecklistEditorRow(
+                item = item,
+                isBeingDragged = isDraggingThis,
+                dragOffsetY = if (isDraggingThis && checklistDragAxis == ChecklistDragAxis.VERTICAL) checklistDragOffsetY else 0f,
+                collapsedNestedCount = if (isDraggingThis) collapsedUncheckedChildIds.size else 0,
+                pendingFocusRequest = pendingChecklistFocusRequest,
+                onConsumeFocusRequest = { requestId ->
+                  if (pendingChecklistFocusRequest?.requestId == requestId) {
+                    pendingChecklistFocusRequest = null
+                  }
+                },
+                onDragHandlePressedChange = { isChecklistHandlePressed = it },
+                onStartDrag = { startRootPos -> startDraggingChecklistItem(item.id, startRootPos) },
+                onDrag = { dragDelta, pointerRootPos -> onDragChecklistItemDelta(item.id, dragDelta, pointerRootPos) },
+                onEndDrag = { endDraggingChecklistItem() },
+                onHeightMeasured = { heightPx ->
+                  if (heightPx > 0f) {
+                    checklistItemHeightsPx[item.id] = heightPx
+                  }
+                },
+                onToggleChecked = {
+                  val baseDraft = latestDraftRef.value
+                  val nextDraft = baseDraft.copy(
+                    checklistItems = baseDraft.checklistItems.map {
+                      if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
+                    },
+                  )
+                  latestDraftRef.value = nextDraft
+                  currentOnDraftChange(nextDraft)
+                },
+                onTextChange = { updatedText ->
+                  applyChecklistEditResult(
+                    NotesEngine.editChecklistItemText(latestDraftRef.value, item.id, updatedText),
+                  )
+                },
+                onSplitAtCursor = { currentText, selStart, selEnd ->
+                  applyChecklistEditResult(
+                    NotesEngine.splitChecklistItemAtCursor(
+                      note = latestDraftRef.value,
+                      itemId = item.id,
+                      selectionStart = selStart,
+                      selectionEnd = selEnd,
+                      currentText = currentText,
+                    ),
+                  )
+                },
+                onDelete = {
+                  val baseDraft = latestDraftRef.value
+                  val nextDraft = baseDraft.copy(
+                    checklistItems = baseDraft.checklistItems.filterNot { it.id == item.id },
+                  )
+                  latestDraftRef.value = nextDraft
+                  currentOnDraftChange(nextDraft)
+                },
+                checkedSuggestions = NotesEngine.getCheckedItemSuggestions(draft, item.text),
+                onSelectCheckedSuggestion = { suggestedItem ->
+                  val nextDraft = NotesEngine.applyCheckedItemSuggestion(
                     note = latestDraftRef.value,
-                    itemId = item.id,
-                    selectionStart = selStart,
-                    selectionEnd = selEnd,
-                    currentText = currentText,
-                  ),
-                )
-              },
-              onDelete = {
-                val baseDraft = latestDraftRef.value
-                val nextDraft = baseDraft.copy(
-                  checklistItems = baseDraft.checklistItems.filterNot { it.id == item.id },
-                )
-                latestDraftRef.value = nextDraft
-                currentOnDraftChange(nextDraft)
-              },
-              checkedSuggestions = NotesEngine.getCheckedItemSuggestions(draft, item.text),
-              onSelectCheckedSuggestion = { suggestedItem ->
-                val nextDraft = NotesEngine.applyCheckedItemSuggestion(
-                  note = latestDraftRef.value,
-                  checkedItemId = suggestedItem.id,
-                  replacingUncheckedItemId = item.id,
-                )
-                latestDraftRef.value = nextDraft
-                currentOnDraftChange(nextDraft)
-              },
-            )
+                    checkedItemId = suggestedItem.id,
+                    replacingUncheckedItemId = item.id,
+                  )
+                  latestDraftRef.value = nextDraft
+                  currentOnDraftChange(nextDraft)
+                },
+              )
+            }
           }
         }
 
@@ -4925,63 +5016,65 @@ private fun NoteEditorContent(
 
           if (isCheckedSectionExpanded) {
             checkedItems.forEach { item ->
-              key(item.id) {
-                val isDraggingThis = draggedChecklistItemId == item.id
-                ChecklistEditorRow(
-                  item = item,
-                  isBeingDragged = isDraggingThis,
-                  dragOffsetX = if (isDraggingThis) checklistDragOffsetX else 0f,
-                  dragOffsetY = if (isDraggingThis) checklistDragOffsetY else 0f,
-                  pendingFocusRequest = pendingChecklistFocusRequest,
-                  onConsumeFocusRequest = { requestId ->
-                    if (pendingChecklistFocusRequest?.requestId == requestId) {
-                      pendingChecklistFocusRequest = null
-                    }
-                  },
-                  onDragHandlePressedChange = { isChecklistHandlePressed = it },
-                  onStartDrag = { startRootPos -> startDraggingChecklistItem(item.id, startRootPos) },
-                  onDrag = { dragDelta, pointerRootPos -> onDragChecklistItemDelta(item.id, dragDelta, pointerRootPos) },
-                  onEndDrag = { endDraggingChecklistItem() },
-                  onHeightMeasured = { heightPx ->
-                    if (heightPx > 0f) {
-                      checklistItemHeightsPx[item.id] = heightPx
-                    }
-                  },
-                  onToggleChecked = {
-                    val baseDraft = latestDraftRef.value
-                    val nextDraft = baseDraft.copy(
-                      checklistItems = baseDraft.checklistItems.map {
-                        if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
-                      },
-                    )
-                    latestDraftRef.value = nextDraft
-                    currentOnDraftChange(nextDraft)
-                  },
-                  onTextChange = { updatedText ->
-                    applyChecklistEditResult(
-                      NotesEngine.editChecklistItemText(latestDraftRef.value, item.id, updatedText),
-                    )
-                  },
-                  onSplitAtCursor = { currentText, selStart, selEnd ->
-                    applyChecklistEditResult(
-                      NotesEngine.splitChecklistItemAtCursor(
-                        note = latestDraftRef.value,
-                        itemId = item.id,
-                        selectionStart = selStart,
-                        selectionEnd = selEnd,
-                        currentText = currentText,
-                      ),
-                    )
-                  },
-                  onDelete = {
-                    val baseDraft = latestDraftRef.value
-                    val nextDraft = baseDraft.copy(
-                      checklistItems = baseDraft.checklistItems.filterNot { it.id == item.id },
-                    )
-                    latestDraftRef.value = nextDraft
-                    currentOnDraftChange(nextDraft)
-                  },
-                )
+              if (item.id !in collapsedCheckedChildIds) {
+                key(item.id) {
+                  val isDraggingThis = draggedChecklistItemId == item.id
+                  ChecklistEditorRow(
+                    item = item,
+                    isBeingDragged = isDraggingThis,
+                    dragOffsetY = if (isDraggingThis && checklistDragAxis == ChecklistDragAxis.VERTICAL) checklistDragOffsetY else 0f,
+                    collapsedNestedCount = if (isDraggingThis) collapsedCheckedChildIds.size else 0,
+                    pendingFocusRequest = pendingChecklistFocusRequest,
+                    onConsumeFocusRequest = { requestId ->
+                      if (pendingChecklistFocusRequest?.requestId == requestId) {
+                        pendingChecklistFocusRequest = null
+                      }
+                    },
+                    onDragHandlePressedChange = { isChecklistHandlePressed = it },
+                    onStartDrag = { startRootPos -> startDraggingChecklistItem(item.id, startRootPos) },
+                    onDrag = { dragDelta, pointerRootPos -> onDragChecklistItemDelta(item.id, dragDelta, pointerRootPos) },
+                    onEndDrag = { endDraggingChecklistItem() },
+                    onHeightMeasured = { heightPx ->
+                      if (heightPx > 0f) {
+                        checklistItemHeightsPx[item.id] = heightPx
+                      }
+                    },
+                    onToggleChecked = {
+                      val baseDraft = latestDraftRef.value
+                      val nextDraft = baseDraft.copy(
+                        checklistItems = baseDraft.checklistItems.map {
+                          if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
+                        },
+                      )
+                      latestDraftRef.value = nextDraft
+                      currentOnDraftChange(nextDraft)
+                    },
+                    onTextChange = { updatedText ->
+                      applyChecklistEditResult(
+                        NotesEngine.editChecklistItemText(latestDraftRef.value, item.id, updatedText),
+                      )
+                    },
+                    onSplitAtCursor = { currentText, selStart, selEnd ->
+                      applyChecklistEditResult(
+                        NotesEngine.splitChecklistItemAtCursor(
+                          note = latestDraftRef.value,
+                          itemId = item.id,
+                          selectionStart = selStart,
+                          selectionEnd = selEnd,
+                          currentText = currentText,
+                        ),
+                      )
+                    },
+                    onDelete = {
+                      val baseDraft = latestDraftRef.value
+                      val nextDraft = baseDraft.copy(
+                        checklistItems = baseDraft.checklistItems.filterNot { it.id == item.id },
+                      )
+                      latestDraftRef.value = nextDraft
+                      currentOnDraftChange(nextDraft)
+                    },
+                  )
+                }
               }
             }
           }
@@ -5268,8 +5361,8 @@ private fun NoteLabelsSection(
 private fun ChecklistEditorRow(
   item: NoteChecklistItem,
   isBeingDragged: Boolean = false,
-  dragOffsetX: Float = 0f,
   dragOffsetY: Float = 0f,
+  collapsedNestedCount: Int = 0,
   pendingFocusRequest: PendingChecklistItemFocusRequest? = null,
   onConsumeFocusRequest: (Long) -> Unit = {},
   onDragHandlePressedChange: (Boolean) -> Unit = {},
@@ -5348,7 +5441,7 @@ private fun ChecklistEditorRow(
         .padding(start = indentStartPadding)
         .zIndex(if (isBeingDragged) 2f else 0f)
         .graphicsLayer {
-          translationX = if (isBeingDragged) dragOffsetX else 0f
+          translationX = 0f
           translationY = if (isBeingDragged) dragOffsetY else 0f
         }
         .onGloballyPositioned { coords ->
@@ -5525,6 +5618,23 @@ private fun ChecklistEditorRow(
             .padding(horizontal = 2.dp, vertical = 4.dp)
             .testTag("editor_checklist_text_${item.id}"),
         )
+        if (isBeingDragged && collapsedNestedCount > 0) {
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier
+              .padding(horizontal = 4.dp)
+              .testTag("editor_checklist_collapsed_badge_${item.id}"),
+          ) {
+            Text(
+              text = "+$collapsedNestedCount",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
         IconButton(
           onClick = onDelete,
           modifier = Modifier.size(24.dp),

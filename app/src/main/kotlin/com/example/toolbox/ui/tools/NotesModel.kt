@@ -68,7 +68,7 @@ enum class NoteColor(
 /**
  * Represents a single interactive checkbox item inside a checklist-mode [NoteItem].
  * In `.text` files, unchecked items use `- <text>` and checked items replace the dash with `+`
- * internally (`+ <text>`), with nesting denoted by leading tab indentation (`"\t".repeat(indentLevel)`).
+ * internally (`+ <text>`), with nested items denoted by a single leading tab (`\t`).
  */
 data class NoteChecklistItem(
   val id: String = UUID.randomUUID().toString(),
@@ -84,10 +84,10 @@ data class NoteChecklistItem(
 
   /**
    * Formats this item as a `.text` checklist line (`- <text>` for unchecked, `+ <text>` for checked),
-   * indented by 1 tab (`\t`) per [indentLevel] to denote checklist nesting.
+   * prefixed with a tab (`\t`) when nested ([indentLevel] > `0`).
    */
   fun toTextLine(): String {
-    val indent = "\t".repeat(indentLevel.coerceAtLeast(0))
+    val indent = if (indentLevel.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL) > 0) "\t" else ""
     return "$indent$textPrefix ${text.trim()}"
   }
 
@@ -95,8 +95,9 @@ data class NoteChecklistItem(
     put("id", id)
     put("text", text)
     put("isChecked", isChecked)
-    if (indentLevel > 0) {
-      put("indentLevel", indentLevel)
+    val clampedIndent = indentLevel.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL)
+    if (clampedIndent > 0) {
+      put("indentLevel", clampedIndent)
     }
     put("textLine", toTextLine())
   }
@@ -136,7 +137,7 @@ data class NoteChecklistItem(
         id = itemId,
         text = json.optString("text", ""),
         isChecked = json.optBoolean("isChecked", false),
-        indentLevel = json.optInt("indentLevel", 0).coerceAtLeast(0),
+        indentLevel = json.optInt("indentLevel", 0).coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL),
       )
     }
   }
@@ -347,8 +348,20 @@ data class NotesHistorySnapshot(
 const val MIN_NOTES_GRID_COLUMNS = 2
 const val MAX_NOTES_GRID_COLUMNS = 3
 const val DEFAULT_NOTES_GRID_COLUMNS = 2
-const val CHECKLIST_INDENT_STEP_DP = 20
-const val MAX_CHECKLIST_INDENT_LEVEL = 6
+const val CHECKLIST_INDENT_STEP_DP = 28
+const val MAX_CHECKLIST_INDENT_LEVEL = 1
+
+/**
+ * Axis lock state while dragging a checklist item's handle in the Notes editor:
+ * - [HORIZONTAL] locks vertical movement while snapping between unindented (`0`) and 1-tab nested (`1`).
+ * - [VERTICAL] locks horizontal nesting while reordering vertically (collapsing nested children when
+ *   moving a top checklist item).
+ */
+enum class ChecklistDragAxis {
+  UNDECIDED,
+  HORIZONTAL,
+  VERTICAL,
+}
 
 /**
  * Repository interface for persisting `.text` notes in `/Notes`, custom labels, scoped storage state,
@@ -748,15 +761,15 @@ object NotesEngine {
   }
 
   /**
-   * Computes the `.text` checklist nesting depth (`indentLevel`) from leading whitespace on [rawLine].
-   * Each leading tab character (`\t`) denotes 1 nesting level (with every 2 leading spaces also
-   * accepted as 1 nesting level for backwards compatibility).
+   * Computes the `.text` checklist nesting state (`0` or `1`) from leading whitespace on [rawLine].
+   * Leading tab indentation (`\t`, or at least 2 spaces for backwards compatibility) denotes a
+   * nested checklist item (`indentLevel = 1`).
    */
   fun parseTextIndentLevel(rawLine: String): Int {
     val leadingWhitespace = rawLine.takeWhile { it == ' ' || it == '\t' }
     val tabCount = leadingWhitespace.count { it == '\t' }
     val spaceCount = leadingWhitespace.count { it == ' ' }
-    return tabCount + (spaceCount / 2)
+    return (tabCount + (spaceCount / 2)).coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL)
   }
 
   /**
@@ -1300,7 +1313,12 @@ object NotesEngine {
     nowMs: Long = System.currentTimeMillis(),
   ): List<NoteItem> {
     val cleanedItems = draft.checklistItems
-      .map { it.copy(text = it.text.trim()) }
+      .map {
+        it.copy(
+          text = it.text.trim(),
+          indentLevel = it.indentLevel.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL),
+        )
+      }
       .filter { it.text.isNotEmpty() }
     val sanitizedDraft = draft.copy(
       title = draft.title.trim(),
@@ -1561,6 +1579,31 @@ object NotesEngine {
   ).note
 
   /**
+   * Resolves and locks the active [ChecklistDragAxis] once pointer movement exceeds [axisLockThresholdPx].
+   * Once locked to [ChecklistDragAxis.HORIZONTAL] or [ChecklistDragAxis.VERTICAL], the axis remains
+   * locked for the rest of the drag gesture so sliding horizontally never drifts vertically and
+   * dragging vertically never accidentally indents/unindents.
+   */
+  fun resolveChecklistDragAxis(
+    currentAxis: ChecklistDragAxis,
+    accumulatedDx: Float,
+    accumulatedDy: Float,
+    axisLockThresholdPx: Float = 0f,
+  ): ChecklistDragAxis {
+    if (currentAxis != ChecklistDragAxis.UNDECIDED) return currentAxis
+    val absDx = kotlin.math.abs(accumulatedDx)
+    val absDy = kotlin.math.abs(accumulatedDy)
+    if (maxOf(absDx, absDy) <= axisLockThresholdPx.coerceAtLeast(0f)) {
+      return ChecklistDragAxis.UNDECIDED
+    }
+    return if (absDx > absDy) {
+      ChecklistDragAxis.HORIZONTAL
+    } else {
+      ChecklistDragAxis.VERTICAL
+    }
+  }
+
+  /**
    * Result of applying a horizontal drag delta to a checklist item's drag handle to nest or unnest it.
    */
   data class ChecklistIndentDragStepResult(
@@ -1572,11 +1615,11 @@ object NotesEngine {
   }
 
   /**
-   * Calculates the updated [NoteChecklistItem.indentLevel] and residual visual horizontal offset
+   * Calculates the updated [NoteChecklistItem.indentLevel] and accumulated gesture offset
    * during a horizontal drag on a checklist item's drag handle.
    *
-   * Sliding right by [indentStepPx] increments [currentIndentLevel] (up to [maxIndentLevel]),
-   * while sliding left by [indentStepPx] decrements [currentIndentLevel] (down to `0`).
+   * Sliding right by [indentStepPx] snaps [currentIndentLevel] to `1` (up to [maxIndentLevel]),
+   * while sliding left by [indentStepPx] snaps [currentIndentLevel] back to `0`.
    */
   fun calculateChecklistDragIndent(
     currentIndentLevel: Int,
@@ -1640,6 +1683,242 @@ object NotesEngine {
   }
 
   /**
+   * Returns the IDs of all contiguous nested (`indentLevel > 0`) checklist items immediately
+   * following the top-level (`indentLevel == 0`) item with [topItemId] in [sectionItems].
+   * If [topItemId] is not found or is itself nested (`indentLevel > 0`), returns an empty set.
+   */
+  fun getNestedChecklistChildIds(
+    sectionItems: List<NoteChecklistItem>,
+    topItemId: String,
+  ): Set<String> {
+    val topIndex = sectionItems.indexOfFirst { it.id == topItemId }
+    if (topIndex == -1 || sectionItems[topIndex].indentLevel > 0) return emptySet()
+    val childIds = LinkedHashSet<String>()
+    for (i in (topIndex + 1) until sectionItems.size) {
+      val candidate = sectionItems[i]
+      if (candidate.indentLevel > 0) {
+        childIds.add(candidate.id)
+      } else {
+        break
+      }
+    }
+    return childIds
+  }
+
+  /**
+   * Partitions [sectionItems] into top-level checklist groups: each top-level (`indentLevel == 0`)
+   * item starts a block containing itself and all immediately following nested (`indentLevel > 0`)
+   * items. Any leading unparented nested item before the first top-level item forms a 1-item block.
+   */
+  fun partitionChecklistBlocks(
+    sectionItems: List<NoteChecklistItem>,
+  ): List<List<NoteChecklistItem>> {
+    if (sectionItems.isEmpty()) return emptyList()
+    val blocks = mutableListOf<MutableList<NoteChecklistItem>>()
+    for (item in sectionItems) {
+      if (item.indentLevel == 0 || blocks.isEmpty() || blocks.last().first().indentLevel > 0) {
+        blocks.add(mutableListOf(item))
+      } else {
+        blocks.last().add(item)
+      }
+    }
+    return blocks
+  }
+
+  /**
+   * Result of a vertical drag step on a checklist item (or top-level group with collapsed nested items).
+   */
+  data class ChecklistVerticalDragStepResult(
+    val items: List<NoteChecklistItem>,
+    val remainingOffsetY: Float,
+    val moved: Boolean,
+    val collapsedChildIds: Set<String>,
+    val canMoveBackward: Boolean,
+    val canMoveForward: Boolean,
+  )
+
+  /**
+   * Calculates vertical drag-and-drop reordering within [sectionItems]:
+   * - When dragging a top checklist item (`indentLevel == 0`), all contiguous nested items beneath
+   *   it collapse ([collapsedChildIds]) while moving and travel together with the top item across
+   *   whole checklist blocks so nested groups are never split apart.
+   * - When dragging a nested checklist item (`indentLevel > 0`), reorders that single item smoothly.
+   */
+  fun calculateChecklistVerticalDragReorder(
+    sectionItems: List<NoteChecklistItem>,
+    draggedItemId: String,
+    currentOffsetY: Float,
+    itemHeightsPx: Map<String, Float> = emptyMap(),
+    defaultItemHeightPx: Float = 1f,
+    itemSpacingPx: Float = 0f,
+    thresholdFraction: Float = 0.5f,
+    maxOverscrollPx: Float = 12f,
+  ): ChecklistVerticalDragStepResult {
+    val draggedItem = sectionItems.firstOrNull { it.id == draggedItemId }
+      ?: return ChecklistVerticalDragStepResult(
+        items = sectionItems,
+        remainingOffsetY = 0f,
+        moved = false,
+        collapsedChildIds = emptySet(),
+        canMoveBackward = false,
+        canMoveForward = false,
+      )
+
+    if (draggedItem.indentLevel > 0) {
+      val singleStep = TodoListEngine.calculateDragReorder(
+        items = sectionItems,
+        draggedId = draggedItemId,
+        idSelector = { it.id },
+        currentOffsetY = currentOffsetY,
+        itemHeightsPx = itemHeightsPx,
+        defaultItemHeightPx = defaultItemHeightPx,
+        itemSpacingPx = itemSpacingPx,
+        thresholdFraction = thresholdFraction,
+        maxOverscrollPx = maxOverscrollPx,
+      )
+      return ChecklistVerticalDragStepResult(
+        items = singleStep.items,
+        remainingOffsetY = singleStep.remainingOffsetY,
+        moved = singleStep.moved,
+        collapsedChildIds = emptySet(),
+        canMoveBackward = singleStep.toIndex > 0,
+        canMoveForward = singleStep.toIndex in 0 until singleStep.items.lastIndex,
+      )
+    }
+
+    val blocks = partitionChecklistBlocks(sectionItems).toMutableList()
+    var blockIndex = blocks.indexOfFirst { it.firstOrNull()?.id == draggedItemId }
+    val collapsedChildIds = blocks.getOrNull(blockIndex)
+      ?.drop(1)
+      ?.mapTo(LinkedHashSet()) { it.id }
+      .orEmpty()
+
+    if (blockIndex == -1 || blocks.size <= 1) {
+      return ChecklistVerticalDragStepResult(
+        items = sectionItems,
+        remainingOffsetY = currentOffsetY.coerceIn(-maxOverscrollPx, maxOverscrollPx),
+        moved = false,
+        collapsedChildIds = collapsedChildIds,
+        canMoveBackward = false,
+        canMoveForward = false,
+      )
+    }
+
+    fun blockVisualSpanPx(block: List<NoteChecklistItem>): Float {
+      var total = 0f
+      for (entry in block) {
+        total += (itemHeightsPx[entry.id] ?: defaultItemHeightPx).coerceAtLeast(1f)
+      }
+      if (block.size > 1) {
+        total += (block.size - 1) * itemSpacingPx
+      }
+      return total
+    }
+
+    var offsetY = currentOffsetY
+    var moved = false
+    while (true) {
+      if (offsetY > 0f && blockIndex < blocks.lastIndex) {
+        val nextBlock = blocks[blockIndex + 1]
+        val stepPx = blockVisualSpanPx(nextBlock) + itemSpacingPx
+        val threshold = stepPx * thresholdFraction
+        if (offsetY > threshold) {
+          val movedBlock = blocks.removeAt(blockIndex)
+          blocks.add(blockIndex + 1, movedBlock)
+          offsetY -= stepPx
+          blockIndex += 1
+          moved = true
+          continue
+        }
+      } else if (offsetY < 0f && blockIndex > 0) {
+        val prevBlock = blocks[blockIndex - 1]
+        val stepPx = blockVisualSpanPx(prevBlock) + itemSpacingPx
+        val threshold = stepPx * thresholdFraction
+        if (offsetY < -threshold) {
+          val movedBlock = blocks.removeAt(blockIndex)
+          blocks.add(blockIndex - 1, movedBlock)
+          offsetY += stepPx
+          blockIndex -= 1
+          moved = true
+          continue
+        }
+      }
+      break
+    }
+
+    if (blockIndex == 0 && offsetY < -maxOverscrollPx) {
+      offsetY = -maxOverscrollPx
+    }
+    if (blockIndex == blocks.lastIndex && offsetY > maxOverscrollPx) {
+      offsetY = maxOverscrollPx
+    }
+
+    val flattened = if (moved) blocks.flatten() else sectionItems
+    return ChecklistVerticalDragStepResult(
+      items = flattened,
+      remainingOffsetY = offsetY,
+      moved = moved,
+      collapsedChildIds = collapsedChildIds,
+      canMoveBackward = blockIndex > 0,
+      canMoveForward = blockIndex < blocks.lastIndex,
+    )
+  }
+
+  /**
+   * Rebuilds [NoteItem.checklistItems] after reordering either the unchecked section or the
+   * checked section, keeping any checked nested items attached to their unchecked top-level parent
+   * block when that parent moves.
+   */
+  fun applyChecklistSectionReorder(
+    note: NoteItem,
+    reorderedSectionItems: List<NoteChecklistItem>,
+    isCheckedSection: Boolean,
+  ): NoteItem {
+    if (isCheckedSection) {
+      return note.copy(checklistItems = note.uncheckedItems + reorderedSectionItems)
+    }
+
+    val attachedCheckedByParentId = LinkedHashMap<String, MutableList<NoteChecklistItem>>()
+    val standaloneChecked = mutableListOf<NoteChecklistItem>()
+    var activeUncheckedParentId: String? = null
+    for (entry in note.checklistItems) {
+      if (!entry.isChecked) {
+        if (entry.indentLevel == 0) {
+          activeUncheckedParentId = entry.id
+        }
+      } else {
+        if (entry.indentLevel > 0 && activeUncheckedParentId != null) {
+          attachedCheckedByParentId.getOrPut(activeUncheckedParentId) { mutableListOf() }.add(entry)
+        } else {
+          if (entry.indentLevel == 0) {
+            activeUncheckedParentId = null
+          }
+          standaloneChecked.add(entry)
+        }
+      }
+    }
+
+    val emittedParentIds = HashSet<String>()
+    val merged = buildList(note.checklistItems.size) {
+      for (block in partitionChecklistBlocks(reorderedSectionItems)) {
+        addAll(block)
+        val head = block.firstOrNull()
+        if (head != null && head.indentLevel == 0) {
+          emittedParentIds.add(head.id)
+          attachedCheckedByParentId[head.id]?.let { addAll(it) }
+        }
+      }
+      for ((parentId, leftovers) in attachedCheckedByParentId) {
+        if (parentId !in emittedParentIds) {
+          addAll(leftovers)
+        }
+      }
+      addAll(standaloneChecked)
+    }
+    return note.copy(checklistItems = merged)
+  }
+
+  /**
    * Converts a [NoteItem] between plain text mode and interactive checklist mode.
    */
   fun toggleChecklistMode(note: NoteItem): NoteItem {
@@ -1652,11 +1931,12 @@ object NotesEngine {
         content = "",
       )
     } else {
-      // Checklist -> Plain text: join checklist items into lines (preserving tab indentation)
+      // Checklist -> Plain text: join checklist items into lines (preserving single-tab indentation)
       val joinedContent = note.checklistItems
         .mapNotNull { item ->
           val clean = item.text.trim()
-          if (clean.isEmpty()) null else "${"\t".repeat(item.indentLevel.coerceAtLeast(0))}$clean"
+          val indent = if (item.indentLevel.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL) > 0) "\t" else ""
+          if (clean.isEmpty()) null else "$indent$clean"
         }
         .joinToString("\n")
       note.copy(

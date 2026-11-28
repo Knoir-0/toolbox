@@ -1156,7 +1156,7 @@ class NotesScreenTest {
   }
 
   @Test
-  fun notesScreen_slidingChecklistDragHandleHorizontally_nestsAndUnnestsItems() {
+  fun notesScreen_slidingChecklistDragHandle_locksAxisToSingleTabAndCollapsesNestedGroupOnVerticalDrag() {
     val repo = InMemoryNotesRepository(
       initialNotes = listOf(
         NoteItem(
@@ -1165,8 +1165,9 @@ class NotesScreenTest {
           isChecklist = true,
           checklistItems = listOf(
             NoteChecklistItem(id = "item-parent", text = "Shelter", isChecked = false),
-            NoteChecklistItem(id = "item-child", text = "Tent poles", isChecked = false),
-            NoteChecklistItem(id = "item-grandchild", text = "Shock cord", isChecked = false),
+            NoteChecklistItem(id = "item-child-1", text = "Tent poles", isChecked = false),
+            NoteChecklistItem(id = "item-child-2", text = "Shock cord", isChecked = false),
+            NoteChecklistItem(id = "item-other", text = "Sleeping bag", isChecked = false),
           ),
         ),
       ),
@@ -1185,80 +1186,97 @@ class NotesScreenTest {
     composeTestRule.onNodeWithTag("single_note_view").assertIsDisplayed()
 
     val stepPx = with(composeTestRule.density) { CHECKLIST_INDENT_STEP_DP.dp.toPx() }
-    val parentRowLeft = composeTestRule
+    val parentRowBounds = composeTestRule
       .onNodeWithTag("editor_checklist_row_item-parent")
       .fetchSemanticsNode()
       .boundsInRoot
-      .left
-    val childRowInitialLeft = composeTestRule
-      .onNodeWithTag("editor_checklist_row_item-child")
+    val child1InitialBounds = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-child-1")
       .fetchSemanticsNode()
       .boundsInRoot
-      .left
-    assertEquals(parentRowLeft, childRowInitialLeft, 1f)
+    assertEquals(parentRowBounds.left, child1InitialBounds.left, 1f)
 
-    // 1. Slide 'Tent poles' drag handle right by ~1.3x indent step -> nests to indentLevel = 1
-    composeTestRule.onNodeWithTag("editor_checklist_drag_item-child").performTouchInput {
+    // 1. Slide 'Tent poles' right by 2.4x stepPx with slight vertical drift -> locks vertically
+    //    (does NOT reorder vertically) and locks horizontally at exactly 1 tab width (stepPx)
+    composeTestRule.onNodeWithTag("editor_checklist_drag_item-child-1").performTouchInput {
       down(center)
-      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 0.65f, 0f))
+      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 1.2f, 4f))
       advanceEventTime(30L)
-      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 0.65f, 0f))
+      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 1.2f, 40f))
       advanceEventTime(30L)
       up()
     }
     composeTestRule.waitForIdle()
 
-    val childRowNestedLeft = composeTestRule
-      .onNodeWithTag("editor_checklist_row_item-child")
+    val child1NestedBounds = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-child-1")
       .fetchSemanticsNode()
       .boundsInRoot
-      .left
-    assertEquals(parentRowLeft + stepPx, childRowNestedLeft, 2f)
+    assertEquals(parentRowBounds.left + stepPx, child1NestedBounds.left, 2f)
+    assertEquals(child1InitialBounds.top, child1NestedBounds.top, 2f)
 
-    // 2. Slide 'Shock cord' drag handle right by ~2.4x indent step -> nests to indentLevel = 2
-    composeTestRule.onNodeWithTag("editor_checklist_drag_item-grandchild").performTouchInput {
+    // 2. Slide 'Shock cord' right -> also locks at 1 tab width under 'Shelter'
+    composeTestRule.onNodeWithTag("editor_checklist_drag_item-child-2").performTouchInput {
       down(center)
-      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 1.2f, 0f))
-      advanceEventTime(30L)
-      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 1.2f, 0f))
+      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 1.3f, 0f))
       advanceEventTime(30L)
       up()
     }
     composeTestRule.waitForIdle()
 
-    val grandchildNestedLeft = composeTestRule
-      .onNodeWithTag("editor_checklist_row_item-grandchild")
+    val child2NestedLeft = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-child-2")
       .fetchSemanticsNode()
       .boundsInRoot
       .left
-    assertEquals(parentRowLeft + stepPx * 2f, grandchildNestedLeft, 2f)
+    assertEquals(parentRowBounds.left + stepPx, child2NestedLeft, 2f)
 
-    // 3. Slide 'Shock cord' drag handle left by ~1.3x indent step -> unnests from level 2 to level 1
-    composeTestRule.onNodeWithTag("editor_checklist_drag_item-grandchild").performTouchInput {
+    // 3. Drag top checklist item 'Shelter' vertically past 'Sleeping bag':
+    //    - While moving (before up()), 'Tent poles' and 'Shock cord' collapse and '+2' badge shows
+    //    - On place (after up()), all nested items uncollapse together in the new position
+    val otherBoundsBefore = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-other")
+      .fetchSemanticsNode()
+      .boundsInRoot
+    val dragDownDeltaY = (otherBoundsBefore.bottom - parentRowBounds.top) + 20f
+
+    composeTestRule.onNodeWithTag("editor_checklist_drag_item-parent").performTouchInput {
       down(center)
-      moveBy(androidx.compose.ui.geometry.Offset(-stepPx * 0.65f, 0f))
-      advanceEventTime(30L)
-      moveBy(androidx.compose.ui.geometry.Offset(-stepPx * 0.65f, 0f))
-      advanceEventTime(30L)
+      moveBy(androidx.compose.ui.geometry.Offset(0f, dragDownDeltaY * 0.5f))
+      advanceEventTime(40L)
+      moveBy(androidx.compose.ui.geometry.Offset(6f, dragDownDeltaY * 0.5f))
+      advanceEventTime(40L)
+    }
+    composeTestRule.waitForIdle()
+
+    // Collapsed while moving!
+    composeTestRule.onNodeWithTag("editor_checklist_row_item-child-1").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("editor_checklist_row_item-child-2").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("editor_checklist_collapsed_badge_item-parent").assertIsDisplayed()
+
+    // Release finger to place
+    composeTestRule.onNodeWithTag("editor_checklist_drag_item-parent").performTouchInput {
       up()
     }
     composeTestRule.waitForIdle()
 
-    val grandchildUnnestedOnceLeft = composeTestRule
-      .onNodeWithTag("editor_checklist_row_item-grandchild")
-      .fetchSemanticsNode()
-      .boundsInRoot
-      .left
-    assertEquals(parentRowLeft + stepPx, grandchildUnnestedOnceLeft, 2f)
+    // Uncollapsed on place!
+    composeTestRule.onNodeWithTag("editor_checklist_collapsed_badge_item-parent").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("editor_checklist_row_item-child-1").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("editor_checklist_row_item-child-2").assertIsDisplayed()
 
-    // Save by navigating back and verify persisted indent levels & .text formatting
+    // Save by navigating back and verify persisted order, indent levels & single-tab .text formatting
     composeTestRule.onNodeWithTag("single_note_back_button").performClick()
     composeTestRule.waitForIdle()
 
     val savedNote = repo.loadNotes().single()
-    assertEquals(listOf(0, 1, 1), savedNote.checklistItems.map { it.indentLevel })
     assertEquals(
-      "# Camping Pack\n\n- Shelter\n\t- Tent poles\n\t- Shock cord",
+      listOf("Sleeping bag", "Shelter", "Tent poles", "Shock cord"),
+      savedNote.checklistItems.map { it.text },
+    )
+    assertEquals(listOf(0, 0, 1, 1), savedNote.checklistItems.map { it.indentLevel })
+    assertEquals(
+      "# Camping Pack\n\n- Sleeping bag\n- Shelter\n\t- Tent poles\n\t- Shock cord",
       savedNote.toText(),
     )
   }

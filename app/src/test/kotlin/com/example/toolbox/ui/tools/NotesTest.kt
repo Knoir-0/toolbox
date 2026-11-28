@@ -306,7 +306,7 @@ class NotesTest {
     assertEquals("Text", NOTES_FILE_FORMAT_NAME)
     assertEquals("/Notes", DEFAULT_NOTES_SCOPED_FOLDER.displayPath)
 
-    // 1. Checklist note uses '- ' for unchecked items, '+ ' for checked items, tab indentation ('\t') for nested items,
+    // 1. Checklist note uses '- ' for unchecked items, '+ ' for checked items, a single tab ('\t') for nested items,
     //    and '#Label 1, #Label 2' on the last line
     val checklistNote = NoteItem(
       id = "chk-42",
@@ -315,7 +315,7 @@ class NotesTest {
       checklistItems = listOf(
         NoteChecklistItem(id = "c1", text = "Tent", isChecked = false, indentLevel = 0),
         NoteChecklistItem(id = "c1-sub", text = "Rainfly & stakes", isChecked = false, indentLevel = 1),
-        NoteChecklistItem(id = "c1-deep", text = "Titanium pegs", isChecked = true, indentLevel = 2),
+        NoteChecklistItem(id = "c1-pegs", text = "Titanium pegs", isChecked = true, indentLevel = 1),
         NoteChecklistItem(id = "c2", text = "Sleeping bag", isChecked = true, indentLevel = 0),
         NoteChecklistItem(id = "c3", text = "Water filter", isChecked = false, indentLevel = 0),
       ),
@@ -329,7 +329,7 @@ class NotesTest {
       "",
       "- Tent",
       "\t- Rainfly & stakes",
-      "\t\t+ Titanium pegs",
+      "\t+ Titanium pegs",
       "+ Sleeping bag",
       "- Water filter",
       "",
@@ -351,8 +351,8 @@ class NotesTest {
     assertEquals("\t- Rainfly & stakes", parsedChecklist.checklistItems[1].toTextLine())
     assertEquals("Titanium pegs", parsedChecklist.checklistItems[2].text)
     assertTrue(parsedChecklist.checklistItems[2].isChecked)
-    assertEquals(2, parsedChecklist.checklistItems[2].indentLevel)
-    assertEquals("\t\t+ Titanium pegs", parsedChecklist.checklistItems[2].toTextLine())
+    assertEquals(1, parsedChecklist.checklistItems[2].indentLevel)
+    assertEquals("\t+ Titanium pegs", parsedChecklist.checklistItems[2].toTextLine())
     assertEquals("Sleeping bag", parsedChecklist.checklistItems[3].text)
     assertTrue(parsedChecklist.checklistItems[3].isChecked)
     assertEquals(0, parsedChecklist.checklistItems[3].indentLevel)
@@ -361,6 +361,11 @@ class NotesTest {
     assertFalse(parsedChecklist.checklistItems[4].isChecked)
     assertEquals(0, parsedChecklist.checklistItems[4].indentLevel)
     assertEquals(listOf("outdoors", "weekend trip"), parsedChecklist.labels)
+
+    // External multi-tab checklist lines clamp cleanly to single-tab nesting (indentLevel = 1)
+    val clampedExternal = NoteItem.fromText("# Deep Import\n\n- Root\n\t\t- Nested item")
+    assertEquals(listOf(0, 1), clampedExternal.checklistItems.map { it.indentLevel })
+    assertEquals("# Deep Import\n\n- Root\n\t- Nested item", clampedExternal.toText())
 
     // 2. Markdown text note uses '# Title' and Markdown body
     val markdownNote = NoteItem(
@@ -405,7 +410,7 @@ class NotesTest {
           "",
           "+ Tent",
           "\t- Rainfly & stakes",
-          "\t\t+ Titanium pegs",
+          "\t+ Titanium pegs",
           "+ Sleeping bag",
           "- Water filter",
           "",
@@ -541,10 +546,11 @@ class NotesTest {
   }
 
   @Test
-  fun calculateChecklistDragIndent_slidesRightToNestAndLeftToUnnestWithClamping() {
+  fun calculateChecklistDragIndent_locksToSingleTabWidthAndResolvesDragAxisLock() {
+    assertEquals(1, MAX_CHECKLIST_INDENT_LEVEL)
     val stepPx = 50f
 
-    // 1. Sub-step drag right stays at level 0 and preserves visual offset
+    // 1. Sub-step drag right stays at level 0 while accumulating gesture progress
     val subStepRight = NotesEngine.calculateChecklistDragIndent(
       currentIndentLevel = 0,
       currentOffsetX = 32f,
@@ -554,7 +560,7 @@ class NotesTest {
     assertEquals(32f, subStepRight.remainingOffsetX, 0.001f)
     assertFalse(subStepRight.changed)
 
-    // 2. Crossing +stepPx increments indentLevel to 1 and subtracts stepPx from remainingOffsetX
+    // 2. Crossing +stepPx snaps indentLevel to 1 (single tab) and clamps excess positive offset to 0
     val stepOneRight = NotesEngine.calculateChecklistDragIndent(
       currentIndentLevel = subStepRight.indentLevel,
       currentOffsetX = subStepRight.remainingOffsetX + 28f, // 60f total
@@ -562,52 +568,61 @@ class NotesTest {
     )
     assertEquals(1, stepOneRight.indentLevel)
     assertEquals(1, stepOneRight.indentDelta)
-    assertEquals(10f, stepOneRight.remainingOffsetX, 0.001f)
+    assertEquals(0f, stepOneRight.remainingOffsetX, 0.001f)
     assertTrue(stepOneRight.changed)
 
-    // 3. Multi-step swipe right increments multiple nesting levels at once
-    val multiStepRight = NotesEngine.calculateChecklistDragIndent(
+    // 3. Sliding much farther right remains locked at single tab width (indentLevel = 1, remainingOffsetX = 0)
+    val clampedSingleTab = NotesEngine.calculateChecklistDragIndent(
       currentIndentLevel = stepOneRight.indentLevel,
-      currentOffsetX = stepOneRight.remainingOffsetX + 105f, // 115f -> +2 levels
+      currentOffsetX = 220f,
       indentStepPx = stepPx,
     )
-    assertEquals(3, multiStepRight.indentLevel)
-    assertEquals(2, multiStepRight.indentDelta)
-    assertEquals(15f, multiStepRight.remainingOffsetX, 0.001f)
+    assertEquals(1, clampedSingleTab.indentLevel)
+    assertEquals(0, clampedSingleTab.indentDelta)
+    assertEquals(0f, clampedSingleTab.remainingOffsetX, 0.001f)
+    assertFalse(clampedSingleTab.changed)
 
-    // 4. Sliding left by stepPx decrements indentLevel
+    // 4. Sliding left by stepPx immediately unnests back to level 0 without positive debt
     val stepLeft = NotesEngine.calculateChecklistDragIndent(
-      currentIndentLevel = multiStepRight.indentLevel,
-      currentOffsetX = multiStepRight.remainingOffsetX - 70f, // -55f -> -1 level
+      currentIndentLevel = clampedSingleTab.indentLevel,
+      currentOffsetX = clampedSingleTab.remainingOffsetX - 55f,
       indentStepPx = stepPx,
     )
-    assertEquals(2, stepLeft.indentLevel)
+    assertEquals(0, stepLeft.indentLevel)
     assertEquals(-1, stepLeft.indentDelta)
-    assertEquals(-5f, stepLeft.remainingOffsetX, 0.001f)
+    assertEquals(0f, stepLeft.remainingOffsetX, 0.001f)
+    assertTrue(stepLeft.changed)
 
-    // 5. Clamps at 0 when sliding left past root level (without accumulating negative debt)
-    val clampedZero = NotesEngine.calculateChecklistDragIndent(
-      currentIndentLevel = 1,
-      currentOffsetX = -140f,
-      indentStepPx = stepPx,
+    // 5. Axis lock: horizontal movement locks to HORIZONTAL and stays locked even if Y drifts later
+    assertEquals(
+      ChecklistDragAxis.UNDECIDED,
+      NotesEngine.resolveChecklistDragAxis(ChecklistDragAxis.UNDECIDED, accumulatedDx = 2f, accumulatedDy = 1f, axisLockThresholdPx = 4f),
     )
-    assertEquals(0, clampedZero.indentLevel)
-    assertEquals(-1, clampedZero.indentDelta)
-    assertEquals(0f, clampedZero.remainingOffsetX, 0.001f)
-
-    // 6. Clamps at MAX_CHECKLIST_INDENT_LEVEL when sliding far right
-    val clampedMax = NotesEngine.calculateChecklistDragIndent(
-      currentIndentLevel = MAX_CHECKLIST_INDENT_LEVEL - 1,
-      currentOffsetX = 250f,
-      indentStepPx = stepPx,
-      maxIndentLevel = MAX_CHECKLIST_INDENT_LEVEL,
-      maxOverscrollPx = 8f,
+    val lockedHorizontal = NotesEngine.resolveChecklistDragAxis(
+      currentAxis = ChecklistDragAxis.UNDECIDED,
+      accumulatedDx = 18f,
+      accumulatedDy = 6f,
+      axisLockThresholdPx = 4f,
     )
-    assertEquals(MAX_CHECKLIST_INDENT_LEVEL, clampedMax.indentLevel)
-    assertEquals(1, clampedMax.indentDelta)
-    assertEquals(8f, clampedMax.remainingOffsetX, 0.001f)
+    assertEquals(ChecklistDragAxis.HORIZONTAL, lockedHorizontal)
+    assertEquals(
+      ChecklistDragAxis.HORIZONTAL,
+      NotesEngine.resolveChecklistDragAxis(lockedHorizontal, accumulatedDx = 18f, accumulatedDy = 90f, axisLockThresholdPx = 4f),
+    )
 
-    // 7. adjustChecklistItemIndent updates note and serializes nested .text tabs
+    val lockedVertical = NotesEngine.resolveChecklistDragAxis(
+      currentAxis = ChecklistDragAxis.UNDECIDED,
+      accumulatedDx = -5f,
+      accumulatedDy = 20f,
+      axisLockThresholdPx = 4f,
+    )
+    assertEquals(ChecklistDragAxis.VERTICAL, lockedVertical)
+    assertEquals(
+      ChecklistDragAxis.VERTICAL,
+      NotesEngine.resolveChecklistDragAxis(lockedVertical, accumulatedDx = 80f, accumulatedDy = 20f, axisLockThresholdPx = 4f),
+    )
+
+    // 6. adjustChecklistItemIndent updates note and serializes nested .text single tab
     val baseNote = NoteItem(
       id = "n-nest",
       title = "Trip Prep",
@@ -622,10 +637,92 @@ class NotesTest {
     assertEquals("# Trip Prep\n\n- Backpack\n\t- First aid kit", nestedOnce.toText())
 
     val clampedUpper = NotesEngine.adjustChecklistItemIndent(nestedOnce, "i2", delta = 99)
-    assertEquals(MAX_CHECKLIST_INDENT_LEVEL, clampedUpper.checklistItems[1].indentLevel)
+    assertEquals(1, clampedUpper.checklistItems[1].indentLevel)
+    assertEquals("# Trip Prep\n\n- Backpack\n\t- First aid kit", clampedUpper.toText())
 
     val clampedLower = NotesEngine.adjustChecklistItemIndent(nestedOnce, "i2", delta = -5)
     assertEquals(0, clampedLower.checklistItems[1].indentLevel)
+  }
+
+  @Test
+  fun calculateChecklistVerticalDragReorder_collapsesAndMovesAllNestedItemsWithTopItem() {
+    val tent = NoteChecklistItem(id = "tent", text = "Tent", indentLevel = 0)
+    val rainfly = NoteChecklistItem(id = "rainfly", text = "Rainfly", indentLevel = 1)
+    val stakes = NoteChecklistItem(id = "stakes", text = "Stakes", indentLevel = 1)
+    val checkedPegs = NoteChecklistItem(id = "pegs", text = "Titanium pegs", isChecked = true, indentLevel = 1)
+    val cooking = NoteChecklistItem(id = "cooking", text = "Cooking Gear", indentLevel = 0)
+    val stove = NoteChecklistItem(id = "stove", text = "Camp stove", indentLevel = 1)
+    val lantern = NoteChecklistItem(id = "lantern", text = "Lantern", indentLevel = 0)
+
+    val note = NoteItem(
+      id = "n-group-drag",
+      title = "Camp Loadout",
+      isChecklist = true,
+      checklistItems = listOf(tent, rainfly, stakes, checkedPegs, cooking, stove, lantern),
+    )
+    val unchecked = note.uncheckedItems
+    assertEquals(setOf("rainfly", "stakes"), NotesEngine.getNestedChecklistChildIds(unchecked, "tent"))
+    assertEquals(setOf("stove"), NotesEngine.getNestedChecklistChildIds(unchecked, "cooking"))
+    assertTrue(NotesEngine.getNestedChecklistChildIds(unchecked, "lantern").isEmpty())
+    assertTrue(NotesEngine.getNestedChecklistChildIds(unchecked, "rainfly").isEmpty())
+
+    val heights = unchecked.associate { it.id to 40f }
+    val spacing = 2f
+
+    // Cooking block visual height = 40 + 2 + 40 = 82px; stepPx = 82 + 2 = 84px; threshold = 42px
+    // 1. Sub-threshold drag keeps order while reporting collapsed child IDs {"rainfly", "stakes"}
+    val beforeSwap = NotesEngine.calculateChecklistVerticalDragReorder(
+      sectionItems = unchecked,
+      draggedItemId = "tent",
+      currentOffsetY = 30f,
+      itemHeightsPx = heights,
+      defaultItemHeightPx = 40f,
+      itemSpacingPx = spacing,
+    )
+    assertFalse(beforeSwap.moved)
+    assertEquals(setOf("rainfly", "stakes"), beforeSwap.collapsedChildIds)
+
+    // 2. Dragging past Cooking block's midpoint moves [tent, rainfly, stakes] together past [cooking, stove]
+    val swappedPastCooking = NotesEngine.calculateChecklistVerticalDragReorder(
+      sectionItems = unchecked,
+      draggedItemId = "tent",
+      currentOffsetY = 50f,
+      itemHeightsPx = heights,
+      defaultItemHeightPx = 40f,
+      itemSpacingPx = spacing,
+    )
+    assertTrue(swappedPastCooking.moved)
+    assertEquals(setOf("rainfly", "stakes"), swappedPastCooking.collapsedChildIds)
+    assertEquals(
+      listOf("cooking", "stove", "tent", "rainfly", "stakes", "lantern"),
+      swappedPastCooking.items.map { it.id },
+    )
+    assertEquals(-34f, swappedPastCooking.remainingOffsetY, 0.001f)
+
+    // Applying section reorder also carries checked nested child ("pegs") with "tent" in .text output
+    val reorderedNote = NotesEngine.applyChecklistSectionReorder(
+      note = note,
+      reorderedSectionItems = swappedPastCooking.items,
+      isCheckedSection = false,
+    )
+    assertEquals(
+      listOf("cooking", "stove", "tent", "rainfly", "stakes", "pegs", "lantern"),
+      reorderedNote.checklistItems.map { it.id },
+    )
+    assertEquals(
+      listOf(
+        "# Camp Loadout",
+        "",
+        "- Cooking Gear",
+        "\t- Camp stove",
+        "- Tent",
+        "\t- Rainfly",
+        "\t- Stakes",
+        "\t+ Titanium pegs",
+        "- Lantern",
+      ).joinToString("\n"),
+      reorderedNote.toText(),
+    )
   }
 
   @Test
