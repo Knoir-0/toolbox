@@ -882,7 +882,7 @@ fun MusicPlayerScreen(
     activity?.volumeControlStream = AudioManager.STREAM_MUSIC
     onDispose {
       session.flushPlayStats()
-      if (activity != null && previousStream != null && !session.isPlaying) {
+      if (activity != null && previousStream != null && !session.isActiveSystemMediaPlayer) {
         activity.volumeControlStream = previousStream
       }
     }
@@ -966,24 +966,31 @@ fun MusicPlayerScreen(
     }
   }
 
+  val isInternalActiveMedia = session.isActiveSystemMediaPlayer
   val externalSystemMedia = MusicPlayerEngine.externalSystemMediaInfo
     ?.takeUnless { MusicPlayerEngine.isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
   var isControllingExternalMedia by remember {
     mutableStateOf(
-      !isPlaying &&
+      !isInternalActiveMedia &&
         externalSystemMedia != null &&
-        (externalSystemMedia.isPlaying || currentTrack == null)
+        (externalSystemMedia.isPlaying || currentTrack == null || !session.hasSystemAudioFocus)
     )
   }
-  LaunchedEffect(isPlaying, externalSystemMedia?.isPlaying, externalSystemMedia == null, currentTrack == null) {
-    if (isPlaying || externalSystemMedia == null) {
+  LaunchedEffect(
+    isPlaying,
+    isInternalActiveMedia,
+    externalSystemMedia?.isPlaying,
+    externalSystemMedia == null,
+    currentTrack == null,
+  ) {
+    if (isInternalActiveMedia || externalSystemMedia == null) {
       isControllingExternalMedia = false
-    } else if (externalSystemMedia.isPlaying || currentTrack == null) {
+    } else if (externalSystemMedia.isPlaying || currentTrack == null || !session.hasSystemAudioFocus) {
       isControllingExternalMedia = true
     }
   }
   val activeExternalMedia: SystemMediaPlayingInfo? =
-    if (!isPlaying && externalSystemMedia != null && (externalSystemMedia.isPlaying || isControllingExternalMedia || currentTrack == null)) {
+    if (!isInternalActiveMedia && externalSystemMedia != null && (externalSystemMedia.isPlaying || isControllingExternalMedia || currentTrack == null)) {
       externalSystemMedia
     } else {
       null

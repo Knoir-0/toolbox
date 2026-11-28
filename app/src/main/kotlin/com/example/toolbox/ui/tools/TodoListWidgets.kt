@@ -225,12 +225,13 @@ object TodoListWidgets {
       isMusicPlayerAccentColorSetting(accentColor)
     val session = MusicPlayerEngine.getActivePlaybackSession()?.takeIf { !it.isReleased }
     val internalActive = session?.let { it.isPlaying && it.currentTrack != null } == true
+    val internalOwnsMedia = session?.isActiveSystemMediaPlayer == true
     if (context != null && usesMusicColors) {
       try {
         MusicPlayerEngine.ensureSystemMediaMonitoring(context)
       } catch (_: Throwable) {}
       if (
-        !internalActive &&
+        !internalOwnsMedia &&
         MusicPlayerEngine.externalSystemMediaInfo == null &&
         MusicPlayerEngine.isMusicPlayingOverride != true
       ) {
@@ -244,7 +245,11 @@ object TodoListWidgets {
     val isMusicPlaying = MusicPlayerEngine.isMusicPlayingOverride
       ?: (internalActive || (externalMedia?.isPlaying == true))
     val musicPalette = when {
-      !internalActive && externalMedia != null && MusicPlayerEngine.isMusicPlayingOverride != true ->
+      !internalActive && externalMedia?.isPlaying == true && MusicPlayerEngine.isMusicPlayingOverride != true ->
+        externalMedia.palette
+      internalOwnsMedia ->
+        session.activePalette
+      externalMedia != null && MusicPlayerEngine.isMusicPlayingOverride != true ->
         externalMedia.palette
       session != null && session.currentTrack != null ->
         session.activePalette

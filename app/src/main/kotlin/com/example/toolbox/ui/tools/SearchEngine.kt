@@ -1307,7 +1307,7 @@ object SearchEngine {
     val currentYear = CalendarDay.today().year
     val holidays = CalendarEngine.builtInHolidaysForYear(currentYear)
     val deduplicatedDeviceEvents = deviceCalendarEvents.distinctBy { ev ->
-      if (ev.isDeviceCalendarEvent && ev.recurrence != CalendarRecurrence.NONE) {
+      if (ev.isDeviceCalendarEvent && ev.isRecurring) {
         "${ev.deviceCalendarId}_${ev.deviceEventId}"
       } else {
         ev.id
@@ -1348,8 +1348,8 @@ object SearchEngine {
           add(SearchResultDetailRow("Time", timeText))
           add(SearchResultDetailRow("Calendar Category", event.category.displayName))
           add(SearchResultDetailRow("Color Swatch", "${event.color.displayName} (${event.color.hex})"))
-          if (event.recurrence != CalendarRecurrence.NONE) {
-            add(SearchResultDetailRow("Recurrence", event.recurrence.label))
+          if (event.isRecurring) {
+            add(SearchResultDetailRow("Recurrence", event.recurrenceLabel))
           }
           if (event.location.isNotBlank()) {
             add(SearchResultDetailRow("Location", event.location))

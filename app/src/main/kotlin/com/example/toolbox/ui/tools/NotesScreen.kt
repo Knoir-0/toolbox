@@ -162,6 +162,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -3805,9 +3810,12 @@ private fun SingleNoteView(
 
     val editorScrollState = rememberScrollState()
     var editorViewportCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var floatingChecklistBarCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val currentHandleEmptySpaceTap by rememberUpdatedState(handleEmptySpaceTap)
     var editorContentCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val showFloatingChecklistInput = draft.isChecklist && !draft.isTrashed
+    val floatingChecklistBottomClearance = if (showFloatingChecklistInput) 88.dp else 0.dp
 
     Box(
       modifier = Modifier
@@ -3818,8 +3826,15 @@ private fun SingleNoteView(
           val touchSlop = viewConfiguration.touchSlop
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = true)
-            val contentCoords = editorContentCoordinates?.takeIf { it.isAttached }
             val viewportCoords = editorViewportCoordinates?.takeIf { it.isAttached }
+            val floatingCoords = floatingChecklistBarCoordinates?.takeIf { it.isAttached }
+            if (floatingCoords != null && viewportCoords != null) {
+              val floatingBoundsInViewport = viewportCoords.localBoundingBoxOf(floatingCoords, clipBounds = false)
+              if (floatingBoundsInViewport.contains(down.position)) {
+                return@awaitEachGesture
+              }
+            }
+            val contentCoords = editorContentCoordinates?.takeIf { it.isAttached }
             if (contentCoords != null && viewportCoords != null) {
               val contentBottomInViewport = viewportCoords.localBoundingBoxOf(contentCoords, clipBounds = false).bottom
               if (down.position.y <= contentBottomInViewport) {
@@ -3849,60 +3864,73 @@ private fun SingleNoteView(
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .verticalScroll(editorScrollState)
-          .onGloballyPositioned { editorContentCoordinates = it }
-          .padding(
-            start = 16.dp,
-            end = 16.dp,
-            top = 12.dp,
-            bottom = 12.dp + imeBottomPadding,
-          ),
+          .verticalScroll(editorScrollState),
       ) {
-        NoteEditorContent(
-          draft = draft,
-          onDraftChange = { draft = it },
-          autoFocusTitle = false,
-          minContentLines = 1,
-          showInlineChecklistInput = false,
-          scrollState = editorScrollState,
-          viewportCoordinates = editorViewportCoordinates,
-          imeBottomPadding = imeBottomPadding,
-          onProvideFocusContentAtEnd = { focusContentAtEndAction = it },
-        )
-      }
-    }
-
-    if (draft.isChecklist && !draft.isTrashed) {
-      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-      Surface(
-        color = backgroundColor,
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("single_note_bottom_checklist_input_bar"),
-      ) {
-        ChecklistItemInputRow(
-          text = newChecklistItemText,
-          onTextChange = { newChecklistItemText = it },
-          onAddItem = { itemText ->
-            val parsedItems = NotesEngine.parseChecklistItems(itemText)
-            if (parsedItems.isNotEmpty()) {
-              draft = draft.copy(
-                checklistItems = draft.checklistItems + parsedItems,
-              )
-            }
-            newChecklistItemText = ""
-          },
-          checkedSuggestions = NotesEngine.getCheckedItemSuggestions(draft, newChecklistItemText),
-          onSelectCheckedSuggestion = { suggestedItem ->
-            draft = NotesEngine.applyCheckedItemSuggestion(draft, suggestedItem.id)
-            newChecklistItemText = ""
-          },
-          suggestionsAbove = true,
-          inputFocusRequester = checklistInputFocusRequester,
+        Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        )
+            .onGloballyPositioned { editorContentCoordinates = it }
+            .padding(
+              start = 16.dp,
+              end = 16.dp,
+              top = 12.dp,
+              bottom = 12.dp,
+            ),
+        ) {
+          NoteEditorContent(
+            draft = draft,
+            onDraftChange = { draft = it },
+            autoFocusTitle = false,
+            minContentLines = 1,
+            showInlineChecklistInput = false,
+            scrollState = editorScrollState,
+            viewportCoordinates = editorViewportCoordinates,
+            bottomOverlayCoordinates = if (showFloatingChecklistInput) floatingChecklistBarCoordinates else null,
+            imeBottomPadding = imeBottomPadding,
+            onProvideFocusContentAtEnd = { focusContentAtEndAction = it },
+          )
+        }
+        if (floatingChecklistBottomClearance + imeBottomPadding > 0.dp) {
+          Spacer(modifier = Modifier.height(floatingChecklistBottomClearance + imeBottomPadding))
+        }
+      }
+
+      if (showFloatingChecklistInput) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(
+              start = 14.dp,
+              end = 14.dp,
+              top = 12.dp,
+              bottom = 12.dp + imeBottomPadding,
+            )
+            .onGloballyPositioned { floatingChecklistBarCoordinates = it }
+            .testTag("single_note_bottom_checklist_input_bar"),
+        ) {
+          ChecklistItemInputRow(
+            text = newChecklistItemText,
+            onTextChange = { newChecklistItemText = it },
+            onAddItem = { itemText ->
+              val parsedItems = NotesEngine.parseChecklistItems(itemText)
+              if (parsedItems.isNotEmpty()) {
+                draft = draft.copy(
+                  checklistItems = draft.checklistItems + parsedItems,
+                )
+              }
+              newChecklistItemText = ""
+            },
+            checkedSuggestions = NotesEngine.getCheckedItemSuggestions(draft, newChecklistItemText),
+            onSelectCheckedSuggestion = { suggestedItem ->
+              draft = NotesEngine.applyCheckedItemSuggestion(draft, suggestedItem.id)
+              newChecklistItemText = ""
+            },
+            suggestionsAbove = true,
+            inputFocusRequester = checklistInputFocusRequester,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
       }
     }
 
@@ -4104,6 +4132,7 @@ private fun ChecklistItemInputRow(
       shape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(28.dp),
       color = MaterialTheme.colorScheme.surfaceContainerHigh,
       tonalElevation = 6.dp,
+      shadowElevation = 4.dp,
       border = BorderStroke(
         width = 1.dp,
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
@@ -4234,6 +4263,7 @@ private fun CheckedChecklistSuggestionsList(
     shape = RoundedCornerShape(16.dp),
     color = MaterialTheme.colorScheme.surfaceContainer,
     tonalElevation = 3.dp,
+    shadowElevation = 4.dp,
     border = BorderStroke(
       width = 1.dp,
       color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
@@ -4349,6 +4379,12 @@ private fun NoteColorPickerSection(
   }
 }
 
+private data class PendingChecklistItemFocusRequest(
+  val itemId: String,
+  val cursorOffset: Int = 0,
+  val requestId: Long = System.nanoTime(),
+)
+
 @Composable
 private fun NoteEditorContent(
   draft: NoteItem,
@@ -4358,19 +4394,24 @@ private fun NoteEditorContent(
   showInlineChecklistInput: Boolean = true,
   scrollState: ScrollState? = null,
   viewportCoordinates: LayoutCoordinates? = null,
+  bottomOverlayCoordinates: LayoutCoordinates? = null,
   imeBottomPadding: Dp = 0.dp,
   onChecklistDragActiveChange: (Boolean) -> Unit = {},
   onProvideFocusContentAtEnd: ((() -> Unit) -> Unit)? = null,
 ) {
   var newChecklistItemText by remember(draft.id) { mutableStateOf("") }
   var isCheckedSectionExpanded by remember(draft.id) { mutableStateOf(true) }
+  var pendingChecklistFocusRequest by remember(draft.id) {
+    mutableStateOf<PendingChecklistItemFocusRequest?>(null)
+  }
 
-  // Drag-and-drop reorder state for checklist items
+  // Drag-and-drop reorder and horizontal nesting state for checklist items
   val density = LocalDensity.current
   val haptic = LocalHapticFeedback.current
   val focusManager = LocalFocusManager.current
   val itemSpacingPx = with(density) { 2.dp.toPx() }
   val defaultItemHeightPx = with(density) { 36.dp.toPx() }
+  val indentStepPx = with(density) { CHECKLIST_INDENT_STEP_DP.dp.toPx() }
   val maxOverscrollPx = with(density) { 4.dp.toPx() }
   val autoScrollEdgeThresholdPx = with(density) { 56.dp.toPx() }
   val maxAutoScrollStepPx = with(density) { 14.dp.toPx() }
@@ -4378,12 +4419,20 @@ private fun NoteEditorContent(
   var editorCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
   var draggedChecklistItemId by remember(draft.id) { mutableStateOf<String?>(null) }
   var isChecklistHandlePressed by remember(draft.id) { mutableStateOf(false) }
+  var checklistDragOffsetX by remember(draft.id) { mutableFloatStateOf(0f) }
   var checklistDragOffsetY by remember(draft.id) { mutableFloatStateOf(0f) }
+  var checklistDragLastRootX by remember(draft.id) { mutableStateOf<Float?>(null) }
   var checklistDragPointerRootY by remember(draft.id) { mutableStateOf<Float?>(null) }
   var checklistTopEdgeTriggerY by remember(draft.id) { mutableStateOf<Float?>(null) }
   var checklistBottomEdgeTriggerY by remember(draft.id) { mutableStateOf<Float?>(null) }
   var checklistAutoScrollSpeedPx by remember(draft.id) { mutableFloatStateOf(0f) }
   val checklistItemHeightsPx = remember(draft.id) { mutableStateMapOf<String, Float>() }
+  val latestDraftRef = remember(draft.id) {
+    object {
+      var value: NoteItem = draft
+    }
+  }
+  latestDraftRef.value = draft
   val currentDraft by rememberUpdatedState(draft)
   val currentOnDraftChange by rememberUpdatedState(onDraftChange)
   val currentOnChecklistDragActiveChange by rememberUpdatedState(onChecklistDragActiveChange)
@@ -4404,7 +4453,20 @@ private fun NoteEditorContent(
       Float.MAX_VALUE
     }
     val visibleTop = bounds.top
-    val visibleBottom = minOf(bounds.bottom, imeCutoffY)
+    val overlayTop = bottomOverlayCoordinates
+      ?.takeIf { it.isAttached }
+      ?.boundsInRoot()
+      ?.top
+    val effectiveBottom = if (
+      overlayTop != null &&
+      overlayTop > visibleTop + autoScrollEdgeThresholdPx * 2f &&
+      overlayTop < bounds.bottom
+    ) {
+      overlayTop
+    } else {
+      bounds.bottom
+    }
+    val visibleBottom = minOf(effectiveBottom, imeCutoffY)
     return if (visibleBottom > visibleTop) visibleTop to visibleBottom else null
   }
 
@@ -4454,11 +4516,14 @@ private fun NoteEditorContent(
     }
   }
 
-  fun startDraggingChecklistItem(itemId: String, startRootY: Float? = null) {
+  fun startDraggingChecklistItem(itemId: String, startRootPos: Offset? = null) {
     focusManager.clearFocus()
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     draggedChecklistItemId = itemId
+    checklistDragOffsetX = 0f
     checklistDragOffsetY = 0f
+    checklistDragLastRootX = startRootPos?.x
+    val startRootY = startRootPos?.y
     checklistDragPointerRootY = startRootY
     checklistAutoScrollSpeedPx = 0f
     val viewportBounds = resolveVisibleChecklistViewportBounds()
@@ -4472,12 +4537,54 @@ private fun NoteEditorContent(
     }
   }
 
-  fun onDragChecklistItemDelta(itemId: String, deltaY: Float, pointerRootY: Float? = null) {
+  fun onDragChecklistItemDelta(
+    itemId: String,
+    dragDelta: Offset,
+    pointerRootPos: Offset? = null,
+  ) {
     if (draggedChecklistItemId != itemId) return
+    val pointerRootX = pointerRootPos?.x
+    val pointerRootY = pointerRootPos?.y
     if (pointerRootY != null) {
       checklistDragPointerRootY = pointerRootY
     }
-    val liveDraft = currentDraft
+    val effectiveDeltaX = when {
+      pointerRootX != null && checklistDragLastRootX != null -> {
+        val dx = pointerRootX - checklistDragLastRootX!!
+        checklistDragLastRootX = pointerRootX
+        dx
+      }
+      pointerRootX != null -> {
+        checklistDragLastRootX = pointerRootX
+        dragDelta.x
+      }
+      else -> dragDelta.x
+    }
+
+    var liveDraft = latestDraftRef.value
+    var draftChanged = false
+
+    if (effectiveDeltaX != 0f) {
+      val currentItem = liveDraft.checklistItems.firstOrNull { it.id == itemId } ?: return
+      val indentStepResult = NotesEngine.calculateChecklistDragIndent(
+        currentIndentLevel = currentItem.indentLevel,
+        currentOffsetX = checklistDragOffsetX + effectiveDeltaX,
+        indentStepPx = indentStepPx,
+        maxIndentLevel = MAX_CHECKLIST_INDENT_LEVEL,
+        maxOverscrollPx = maxOverscrollPx,
+      )
+      checklistDragOffsetX = indentStepResult.remainingOffsetX
+      if (indentStepResult.changed) {
+        liveDraft = NotesEngine.adjustChecklistItemIndent(
+          note = liveDraft,
+          itemId = itemId,
+          delta = indentStepResult.indentDelta,
+          maxIndentLevel = MAX_CHECKLIST_INDENT_LEVEL,
+        )
+        draftChanged = true
+      }
+    }
+
     val item = liveDraft.checklistItems.firstOrNull { it.id == itemId } ?: return
     val sectionItems = if (item.isChecked) liveDraft.checkedItems else liveDraft.uncheckedItems
 
@@ -4485,7 +4592,7 @@ private fun NoteEditorContent(
       items = sectionItems,
       draggedId = itemId,
       idSelector = { it.id },
-      currentOffsetY = checklistDragOffsetY + deltaY,
+      currentOffsetY = checklistDragOffsetY + dragDelta.y,
       itemHeightsPx = checklistItemHeightsPx,
       defaultItemHeightPx = defaultItemHeightPx,
       itemSpacingPx = itemSpacingPx,
@@ -4499,7 +4606,13 @@ private fun NoteEditorContent(
       } else {
         stepResult.items + liveDraft.checkedItems
       }
-      currentOnDraftChange(liveDraft.copy(checklistItems = updatedList))
+      liveDraft = liveDraft.copy(checklistItems = updatedList)
+      draftChanged = true
+    }
+
+    if (draftChanged) {
+      latestDraftRef.value = liveDraft
+      currentOnDraftChange(liveDraft)
       haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
     updateChecklistAutoScrollSpeed(
@@ -4510,7 +4623,9 @@ private fun NoteEditorContent(
 
   fun endDraggingChecklistItem() {
     draggedChecklistItemId = null
+    checklistDragOffsetX = 0f
     checklistDragOffsetY = 0f
+    checklistDragLastRootX = null
     checklistDragPointerRootY = null
     checklistTopEdgeTriggerY = null
     checklistBottomEdgeTriggerY = null
@@ -4533,7 +4648,7 @@ private fun NoteEditorContent(
       }
       val consumed = activeScrollState.scrollBy(checklistAutoScrollSpeedPx)
       if (consumed != 0f) {
-        onDragChecklistItemDelta(activeItemId, consumed, pointerRootY = null)
+        onDragChecklistItemDelta(activeItemId, Offset(0f, consumed), pointerRootPos = null)
       } else {
         checklistAutoScrollSpeedPx = 0f
         break
@@ -4631,6 +4746,18 @@ private fun NoteEditorContent(
       val uncheckedItems = draft.uncheckedItems
       val checkedItems = draft.checkedItems
 
+      val applyChecklistEditResult: (NotesEngine.ChecklistTextEditResult) -> Unit = { editResult ->
+        latestDraftRef.value = editResult.note
+        currentOnDraftChange(editResult.note)
+        val insertedId = editResult.newlyInsertedItemId
+        if (insertedId != null) {
+          pendingChecklistFocusRequest = PendingChecklistItemFocusRequest(
+            itemId = insertedId,
+            cursorOffset = editResult.newCursorOffset,
+          )
+        }
+      }
+
       Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -4641,10 +4768,17 @@ private fun NoteEditorContent(
             ChecklistEditorRow(
               item = item,
               isBeingDragged = isDraggingThis,
+              dragOffsetX = if (isDraggingThis) checklistDragOffsetX else 0f,
               dragOffsetY = if (isDraggingThis) checklistDragOffsetY else 0f,
+              pendingFocusRequest = pendingChecklistFocusRequest,
+              onConsumeFocusRequest = { requestId ->
+                if (pendingChecklistFocusRequest?.requestId == requestId) {
+                  pendingChecklistFocusRequest = null
+                }
+              },
               onDragHandlePressedChange = { isChecklistHandlePressed = it },
-              onStartDrag = { startRootY -> startDraggingChecklistItem(item.id, startRootY) },
-              onDrag = { deltaY, pointerRootY -> onDragChecklistItemDelta(item.id, deltaY, pointerRootY) },
+              onStartDrag = { startRootPos -> startDraggingChecklistItem(item.id, startRootPos) },
+              onDrag = { dragDelta, pointerRootPos -> onDragChecklistItemDelta(item.id, dragDelta, pointerRootPos) },
               onEndDrag = { endDraggingChecklistItem() },
               onHeightMeasured = { heightPx ->
                 if (heightPx > 0f) {
@@ -4652,33 +4786,48 @@ private fun NoteEditorContent(
                 }
               },
               onToggleChecked = {
-                onDraftChange(
-                  draft.copy(
-                    checklistItems = draft.checklistItems.map {
-                      if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
-                    },
-                  ),
+                val baseDraft = latestDraftRef.value
+                val nextDraft = baseDraft.copy(
+                  checklistItems = baseDraft.checklistItems.map {
+                    if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
+                  },
                 )
+                latestDraftRef.value = nextDraft
+                currentOnDraftChange(nextDraft)
               },
               onTextChange = { updatedText ->
-                onDraftChange(NotesEngine.updateChecklistItemText(draft, item.id, updatedText))
+                applyChecklistEditResult(
+                  NotesEngine.editChecklistItemText(latestDraftRef.value, item.id, updatedText),
+                )
               },
-              onDelete = {
-                onDraftChange(
-                  draft.copy(
-                    checklistItems = draft.checklistItems.filterNot { it.id == item.id },
+              onSplitAtCursor = { currentText, selStart, selEnd ->
+                applyChecklistEditResult(
+                  NotesEngine.splitChecklistItemAtCursor(
+                    note = latestDraftRef.value,
+                    itemId = item.id,
+                    selectionStart = selStart,
+                    selectionEnd = selEnd,
+                    currentText = currentText,
                   ),
                 )
+              },
+              onDelete = {
+                val baseDraft = latestDraftRef.value
+                val nextDraft = baseDraft.copy(
+                  checklistItems = baseDraft.checklistItems.filterNot { it.id == item.id },
+                )
+                latestDraftRef.value = nextDraft
+                currentOnDraftChange(nextDraft)
               },
               checkedSuggestions = NotesEngine.getCheckedItemSuggestions(draft, item.text),
               onSelectCheckedSuggestion = { suggestedItem ->
-                onDraftChange(
-                  NotesEngine.applyCheckedItemSuggestion(
-                    note = draft,
-                    checkedItemId = suggestedItem.id,
-                    replacingUncheckedItemId = item.id,
-                  ),
+                val nextDraft = NotesEngine.applyCheckedItemSuggestion(
+                  note = latestDraftRef.value,
+                  checkedItemId = suggestedItem.id,
+                  replacingUncheckedItemId = item.id,
                 )
+                latestDraftRef.value = nextDraft
+                currentOnDraftChange(nextDraft)
               },
             )
           }
@@ -4781,10 +4930,17 @@ private fun NoteEditorContent(
                 ChecklistEditorRow(
                   item = item,
                   isBeingDragged = isDraggingThis,
+                  dragOffsetX = if (isDraggingThis) checklistDragOffsetX else 0f,
                   dragOffsetY = if (isDraggingThis) checklistDragOffsetY else 0f,
+                  pendingFocusRequest = pendingChecklistFocusRequest,
+                  onConsumeFocusRequest = { requestId ->
+                    if (pendingChecklistFocusRequest?.requestId == requestId) {
+                      pendingChecklistFocusRequest = null
+                    }
+                  },
                   onDragHandlePressedChange = { isChecklistHandlePressed = it },
-                  onStartDrag = { startRootY -> startDraggingChecklistItem(item.id, startRootY) },
-                  onDrag = { deltaY, pointerRootY -> onDragChecklistItemDelta(item.id, deltaY, pointerRootY) },
+                  onStartDrag = { startRootPos -> startDraggingChecklistItem(item.id, startRootPos) },
+                  onDrag = { dragDelta, pointerRootPos -> onDragChecklistItemDelta(item.id, dragDelta, pointerRootPos) },
                   onEndDrag = { endDraggingChecklistItem() },
                   onHeightMeasured = { heightPx ->
                     if (heightPx > 0f) {
@@ -4792,23 +4948,38 @@ private fun NoteEditorContent(
                     }
                   },
                   onToggleChecked = {
-                    onDraftChange(
-                      draft.copy(
-                        checklistItems = draft.checklistItems.map {
-                          if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
-                        },
-                      ),
+                    val baseDraft = latestDraftRef.value
+                    val nextDraft = baseDraft.copy(
+                      checklistItems = baseDraft.checklistItems.map {
+                        if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
+                      },
                     )
+                    latestDraftRef.value = nextDraft
+                    currentOnDraftChange(nextDraft)
                   },
                   onTextChange = { updatedText ->
-                    onDraftChange(NotesEngine.updateChecklistItemText(draft, item.id, updatedText))
+                    applyChecklistEditResult(
+                      NotesEngine.editChecklistItemText(latestDraftRef.value, item.id, updatedText),
+                    )
                   },
-                  onDelete = {
-                    onDraftChange(
-                      draft.copy(
-                        checklistItems = draft.checklistItems.filterNot { it.id == item.id },
+                  onSplitAtCursor = { currentText, selStart, selEnd ->
+                    applyChecklistEditResult(
+                      NotesEngine.splitChecklistItemAtCursor(
+                        note = latestDraftRef.value,
+                        itemId = item.id,
+                        selectionStart = selStart,
+                        selectionEnd = selEnd,
+                        currentText = currentText,
                       ),
                     )
+                  },
+                  onDelete = {
+                    val baseDraft = latestDraftRef.value
+                    val nextDraft = baseDraft.copy(
+                      checklistItems = baseDraft.checklistItems.filterNot { it.id == item.id },
+                    )
+                    latestDraftRef.value = nextDraft
+                    currentOnDraftChange(nextDraft)
                   },
                 )
               }
@@ -5097,14 +5268,18 @@ private fun NoteLabelsSection(
 private fun ChecklistEditorRow(
   item: NoteChecklistItem,
   isBeingDragged: Boolean = false,
+  dragOffsetX: Float = 0f,
   dragOffsetY: Float = 0f,
+  pendingFocusRequest: PendingChecklistItemFocusRequest? = null,
+  onConsumeFocusRequest: (Long) -> Unit = {},
   onDragHandlePressedChange: (Boolean) -> Unit = {},
-  onStartDrag: (Float?) -> Unit = {},
-  onDrag: (Float, Float?) -> Unit = { _, _ -> },
+  onStartDrag: (Offset?) -> Unit = {},
+  onDrag: (Offset, Offset?) -> Unit = { _, _ -> },
   onEndDrag: () -> Unit = {},
   onHeightMeasured: (Float) -> Unit = {},
   onToggleChecked: () -> Unit,
   onTextChange: (String) -> Unit,
+  onSplitAtCursor: (String, Int, Int) -> Unit = { _, _, _ -> },
   onDelete: () -> Unit,
   checkedSuggestions: List<NoteChecklistItem> = emptyList(),
   onSelectCheckedSuggestion: (NoteChecklistItem) -> Unit = {},
@@ -5113,10 +5288,46 @@ private fun ChecklistEditorRow(
   val currentOnStartDrag by rememberUpdatedState(onStartDrag)
   val currentOnDrag by rememberUpdatedState(onDrag)
   val currentOnEndDrag by rememberUpdatedState(onEndDrag)
+  val currentOnSplitAtCursor by rememberUpdatedState(onSplitAtCursor)
+  val itemFocusRequester = remember { FocusRequester() }
+  val keyboardController = LocalSoftwareKeyboardController.current
   var isInputFocused by remember(item.id) { mutableStateOf(false) }
   var hasTypedWhileFocused by remember(item.id) { mutableStateOf(false) }
   var dragHandleCoords by remember(item.id) { mutableStateOf<LayoutCoordinates?>(null) }
   var lastDownLocalOffset by remember(item.id) { mutableStateOf<Offset?>(null) }
+  var textFieldValue by remember(item.id) {
+    val initialCursor = if (pendingFocusRequest?.itemId == item.id) {
+      pendingFocusRequest.cursorOffset.coerceIn(0, item.text.length)
+    } else {
+      item.text.length
+    }
+    mutableStateOf(
+      TextFieldValue(
+        text = item.text,
+        selection = TextRange(initialCursor),
+      ),
+    )
+  }
+  if (textFieldValue.text != item.text) {
+    val clampedStart = textFieldValue.selection.start.coerceIn(0, item.text.length)
+    val clampedEnd = textFieldValue.selection.end.coerceIn(0, item.text.length)
+    textFieldValue = TextFieldValue(
+      text = item.text,
+      selection = TextRange(clampedStart, clampedEnd),
+    )
+  }
+  LaunchedEffect(item.id, pendingFocusRequest?.requestId) {
+    if (pendingFocusRequest != null && pendingFocusRequest.itemId == item.id) {
+      val targetCursor = pendingFocusRequest.cursorOffset.coerceIn(0, item.text.length)
+      if (textFieldValue.selection != TextRange(targetCursor)) {
+        textFieldValue = textFieldValue.copy(selection = TextRange(targetCursor))
+      }
+      runCatching { itemFocusRequester.requestFocus() }
+      keyboardController?.show()
+      onConsumeFocusRequest(pendingFocusRequest.requestId)
+    }
+  }
+  val indentStartPadding = (item.indentLevel.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL) * CHECKLIST_INDENT_STEP_DP).dp
 
   Column(modifier = Modifier.fillMaxWidth()) {
     Surface(
@@ -5134,8 +5345,10 @@ private fun ChecklistEditorRow(
       },
       modifier = Modifier
         .fillMaxWidth()
+        .padding(start = indentStartPadding)
         .zIndex(if (isBeingDragged) 2f else 0f)
         .graphicsLayer {
+          translationX = if (isBeingDragged) dragOffsetX else 0f
           translationY = if (isBeingDragged) dragOffsetY else 0f
         }
         .onGloballyPositioned { coords ->
@@ -5147,14 +5360,7 @@ private fun ChecklistEditorRow(
         .testTag("editor_checklist_row_${item.id}"),
     ) {
       Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(
-            start = (item.indentLevel.coerceAtLeast(0) * 16).dp,
-            end = 0.dp,
-            top = 0.dp,
-            bottom = 0.dp,
-          ),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Box(
@@ -5181,19 +5387,17 @@ private fun ChecklistEditorRow(
                   onDragStart = { startOffset ->
                     draggingThis = true
                     val initialLocalOffset = lastDownLocalOffset ?: startOffset
-                    val startRootY = dragHandleCoords
+                    val startRootPos = dragHandleCoords
                       ?.takeIf { it.isAttached }
                       ?.localToRoot(initialLocalOffset)
-                      ?.y
-                    currentOnStartDrag(startRootY)
+                    currentOnStartDrag(startRootPos)
                   },
                   onDrag = { change, dragAmount ->
                     change.consume()
-                    val pointerRootY = dragHandleCoords
+                    val pointerRootPos = dragHandleCoords
                       ?.takeIf { it.isAttached }
                       ?.localToRoot(change.position)
-                      ?.y
-                    currentOnDrag(dragAmount.y, pointerRootY)
+                    currentOnDrag(dragAmount, pointerRootPos)
                   },
                   onDragEnd = {
                     draggingThis = false
@@ -5221,7 +5425,7 @@ private fun ChecklistEditorRow(
         ) {
           Icon(
             imageVector = Icons.Default.DragHandle,
-            contentDescription = "Drag to reorder item",
+            contentDescription = "Drag to reorder or slide horizontally to nest item",
             tint = if (isBeingDragged) {
               MaterialTheme.colorScheme.primary
             } else {
@@ -5239,11 +5443,45 @@ private fun ChecklistEditorRow(
             .testTag("editor_checkbox_${item.id}"),
         )
         BasicTextField(
-          value = item.text,
+          value = textFieldValue,
           onValueChange = { updated ->
-            hasTypedWhileFocused = true
-            onTextChange(updated)
+            if (updated.text.contains('\n') || updated.text.contains('\r')) {
+              hasTypedWhileFocused = false
+              val firstLine = updated.text
+                .lineSequence()
+                .firstOrNull()
+                .orEmpty()
+                .trimEnd()
+              textFieldValue = TextFieldValue(
+                text = firstLine,
+                selection = TextRange(firstLine.length),
+              )
+              onTextChange(updated.text)
+            } else {
+              val textChanged = updated.text != textFieldValue.text
+              textFieldValue = updated
+              if (textChanged) {
+                hasTypedWhileFocused = true
+                onTextChange(updated.text)
+              }
+            }
           },
+          keyboardActions = KeyboardActions(
+            onAny = {
+              hasTypedWhileFocused = false
+              val minSel = minOf(textFieldValue.selection.start, textFieldValue.selection.end)
+                .coerceIn(0, textFieldValue.text.length)
+              val beforeText = textFieldValue.text.substring(0, minSel).trimEnd()
+              val rawText = textFieldValue.text
+              val selStart = textFieldValue.selection.start
+              val selEnd = textFieldValue.selection.end
+              textFieldValue = TextFieldValue(
+                text = beforeText,
+                selection = TextRange(beforeText.length),
+              )
+              currentOnSplitAtCursor(rawText, selStart, selEnd)
+            },
+          ),
           textStyle = MaterialTheme.typography.bodyLarge.copy(
             color = if (item.isChecked) {
               MaterialTheme.colorScheme.onSurfaceVariant
@@ -5255,6 +5493,29 @@ private fun ChecklistEditorRow(
           cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
           modifier = Modifier
             .weight(1f)
+            .focusRequester(itemFocusRequester)
+            .onPreviewKeyEvent { keyEvent ->
+              if (
+                keyEvent.type == KeyEventType.KeyDown &&
+                (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+              ) {
+                hasTypedWhileFocused = false
+                val minSel = minOf(textFieldValue.selection.start, textFieldValue.selection.end)
+                  .coerceIn(0, textFieldValue.text.length)
+                val beforeText = textFieldValue.text.substring(0, minSel).trimEnd()
+                val rawText = textFieldValue.text
+                val selStart = textFieldValue.selection.start
+                val selEnd = textFieldValue.selection.end
+                textFieldValue = TextFieldValue(
+                  text = beforeText,
+                  selection = TextRange(beforeText.length),
+                )
+                currentOnSplitAtCursor(rawText, selStart, selEnd)
+                true
+              } else {
+                false
+              }
+            }
             .onFocusChanged { focusState ->
               isInputFocused = focusState.isFocused
               if (!focusState.isFocused) {
@@ -5285,7 +5546,7 @@ private fun ChecklistEditorRow(
           hasTypedWhileFocused = false
           onSelectCheckedSuggestion(suggestedItem)
         },
-        modifier = Modifier.padding(start = 28.dp, end = 0.dp, top = 2.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = 28.dp + indentStartPadding, end = 0.dp, top = 2.dp, bottom = 4.dp),
       )
     }
   }

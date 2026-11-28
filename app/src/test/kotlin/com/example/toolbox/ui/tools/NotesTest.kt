@@ -541,6 +541,156 @@ class NotesTest {
   }
 
   @Test
+  fun calculateChecklistDragIndent_slidesRightToNestAndLeftToUnnestWithClamping() {
+    val stepPx = 50f
+
+    // 1. Sub-step drag right stays at level 0 and preserves visual offset
+    val subStepRight = NotesEngine.calculateChecklistDragIndent(
+      currentIndentLevel = 0,
+      currentOffsetX = 32f,
+      indentStepPx = stepPx,
+    )
+    assertEquals(0, subStepRight.indentLevel)
+    assertEquals(32f, subStepRight.remainingOffsetX, 0.001f)
+    assertFalse(subStepRight.changed)
+
+    // 2. Crossing +stepPx increments indentLevel to 1 and subtracts stepPx from remainingOffsetX
+    val stepOneRight = NotesEngine.calculateChecklistDragIndent(
+      currentIndentLevel = subStepRight.indentLevel,
+      currentOffsetX = subStepRight.remainingOffsetX + 28f, // 60f total
+      indentStepPx = stepPx,
+    )
+    assertEquals(1, stepOneRight.indentLevel)
+    assertEquals(1, stepOneRight.indentDelta)
+    assertEquals(10f, stepOneRight.remainingOffsetX, 0.001f)
+    assertTrue(stepOneRight.changed)
+
+    // 3. Multi-step swipe right increments multiple nesting levels at once
+    val multiStepRight = NotesEngine.calculateChecklistDragIndent(
+      currentIndentLevel = stepOneRight.indentLevel,
+      currentOffsetX = stepOneRight.remainingOffsetX + 105f, // 115f -> +2 levels
+      indentStepPx = stepPx,
+    )
+    assertEquals(3, multiStepRight.indentLevel)
+    assertEquals(2, multiStepRight.indentDelta)
+    assertEquals(15f, multiStepRight.remainingOffsetX, 0.001f)
+
+    // 4. Sliding left by stepPx decrements indentLevel
+    val stepLeft = NotesEngine.calculateChecklistDragIndent(
+      currentIndentLevel = multiStepRight.indentLevel,
+      currentOffsetX = multiStepRight.remainingOffsetX - 70f, // -55f -> -1 level
+      indentStepPx = stepPx,
+    )
+    assertEquals(2, stepLeft.indentLevel)
+    assertEquals(-1, stepLeft.indentDelta)
+    assertEquals(-5f, stepLeft.remainingOffsetX, 0.001f)
+
+    // 5. Clamps at 0 when sliding left past root level (without accumulating negative debt)
+    val clampedZero = NotesEngine.calculateChecklistDragIndent(
+      currentIndentLevel = 1,
+      currentOffsetX = -140f,
+      indentStepPx = stepPx,
+    )
+    assertEquals(0, clampedZero.indentLevel)
+    assertEquals(-1, clampedZero.indentDelta)
+    assertEquals(0f, clampedZero.remainingOffsetX, 0.001f)
+
+    // 6. Clamps at MAX_CHECKLIST_INDENT_LEVEL when sliding far right
+    val clampedMax = NotesEngine.calculateChecklistDragIndent(
+      currentIndentLevel = MAX_CHECKLIST_INDENT_LEVEL - 1,
+      currentOffsetX = 250f,
+      indentStepPx = stepPx,
+      maxIndentLevel = MAX_CHECKLIST_INDENT_LEVEL,
+      maxOverscrollPx = 8f,
+    )
+    assertEquals(MAX_CHECKLIST_INDENT_LEVEL, clampedMax.indentLevel)
+    assertEquals(1, clampedMax.indentDelta)
+    assertEquals(8f, clampedMax.remainingOffsetX, 0.001f)
+
+    // 7. adjustChecklistItemIndent updates note and serializes nested .text tabs
+    val baseNote = NoteItem(
+      id = "n-nest",
+      title = "Trip Prep",
+      isChecklist = true,
+      checklistItems = listOf(
+        NoteChecklistItem(id = "i1", text = "Backpack", indentLevel = 0),
+        NoteChecklistItem(id = "i2", text = "First aid kit", indentLevel = 0),
+      ),
+    )
+    val nestedOnce = NotesEngine.adjustChecklistItemIndent(baseNote, "i2", delta = 1)
+    assertEquals(1, nestedOnce.checklistItems[1].indentLevel)
+    assertEquals("# Trip Prep\n\n- Backpack\n\t- First aid kit", nestedOnce.toText())
+
+    val clampedUpper = NotesEngine.adjustChecklistItemIndent(nestedOnce, "i2", delta = 99)
+    assertEquals(MAX_CHECKLIST_INDENT_LEVEL, clampedUpper.checklistItems[1].indentLevel)
+
+    val clampedLower = NotesEngine.adjustChecklistItemIndent(nestedOnce, "i2", delta = -5)
+    assertEquals(0, clampedLower.checklistItems[1].indentLevel)
+  }
+
+  @Test
+  fun checklistReturnKey_insertsNewItemRightAfterCursorAndPreservesIndent() {
+    val initialNote = NoteItem(
+      id = "n-ret",
+      title = "Errands",
+      isChecklist = true,
+      checklistItems = listOf(
+        NoteChecklistItem(id = "i1", text = "Buy oat milk", isChecked = false, indentLevel = 1),
+        NoteChecklistItem(id = "i2", text = "Post office", isChecked = false, indentLevel = 0),
+      ),
+    )
+
+    // 1. Pressing Return at the end of an item ("Buy oat milk\n") inserts a blank item right after i1 (before i2)
+    val endReturn = NotesEngine.editChecklistItemText(
+      note = initialNote,
+      itemId = "i1",
+      updatedText = "Buy oat milk\n",
+    )
+    assertEquals(3, endReturn.note.checklistItems.size)
+    assertEquals("Buy oat milk", endReturn.note.checklistItems[0].text)
+    assertEquals("", endReturn.note.checklistItems[1].text)
+    assertEquals(1, endReturn.note.checklistItems[1].indentLevel)
+    assertFalse(endReturn.note.checklistItems[1].isChecked)
+    assertEquals(endReturn.note.checklistItems[1].id, endReturn.newlyInsertedItemId)
+    assertEquals(0, endReturn.newCursorOffset)
+    assertEquals("Post office", endReturn.note.checklistItems[2].text)
+
+    // 2. Pressing Return mid-item ("Buy \noat milk") splits text at cursor into a new item right after i1
+    val midReturn = NotesEngine.editChecklistItemText(
+      note = initialNote,
+      itemId = "i1",
+      updatedText = "Buy \noat milk",
+    )
+    assertEquals(listOf("Buy", "oat milk", "Post office"), midReturn.note.checklistItems.map { it.text })
+    assertEquals(1, midReturn.note.checklistItems[1].indentLevel)
+    assertEquals(midReturn.note.checklistItems[1].id, midReturn.newlyInsertedItemId)
+    assertEquals(0, midReturn.newCursorOffset)
+
+    // 3. Hardware Enter / IME splitChecklistItemAtCursor splits selection range and preserves nesting
+    val cursorSplit = NotesEngine.splitChecklistItemAtCursor(
+      note = initialNote,
+      itemId = "i1",
+      selectionStart = 4,
+      selectionEnd = 8, // replaces "oat " selection with split -> "Buy" and "milk"
+      newItemId = "i1-next",
+    )
+    assertEquals(listOf("Buy", "milk", "Post office"), cursorSplit.note.checklistItems.map { it.text })
+    assertEquals("i1-next", cursorSplit.newlyInsertedItemId)
+    assertEquals(1, cursorSplit.note.checklistItems[1].indentLevel)
+    assertEquals(0, cursorSplit.newCursorOffset)
+
+    // 4. Pressing Return at index 0 ("|Post office") leaves empty row above and moves text to new focused row
+    val startSplit = NotesEngine.splitChecklistItemAtCursor(
+      note = initialNote,
+      itemId = "i2",
+      selectionStart = 0,
+      newItemId = "i2-next",
+    )
+    assertEquals(listOf("Buy oat milk", "", "Post office"), startSplit.note.checklistItems.map { it.text })
+    assertEquals("i2-next", startSplit.newlyInsertedItemId)
+  }
+
+  @Test
   fun notesWidgets_filtersByAllPinnedOrLabel_persistsConfig_andSupportsQuickCaptureFabs() {
     assertEquals(16f, NotesWidgets.WIDGET_CORNER_RADIUS_DP, 0.001f)
     NotesWidgets.clearInMemoryConfigs()

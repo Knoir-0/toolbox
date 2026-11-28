@@ -489,6 +489,7 @@ data class CalendarEvent(
   val category: CalendarCategory = CalendarCategory.PERSONAL,
   val color: CalendarEventColor = category.defaultColorSwatch,
   val recurrence: CalendarRecurrence = CalendarRecurrence.NONE,
+  val customRecurrence: CustomRecurrenceRule? = null,
   val reminderMinutesBefore: Int = CalendarReminderOption.THIRTY_MINUTES.minutesBefore,
   val isFavorite: Boolean = false,
   val isBuiltInHoliday: Boolean = false,
@@ -527,18 +528,31 @@ data class CalendarEvent(
   val reminderOption: CalendarReminderOption
     get() = CalendarReminderOption.fromMinutes(reminderMinutesBefore)
 
+  val isRecurring: Boolean
+    get() = customRecurrence != null || recurrence != CalendarRecurrence.NONE
+
+  val recurrenceLabel: String
+    get() = customRecurrence?.formatLabel(startDay) ?: recurrence.label
+
+  val recurrenceShortLabel: String
+    get() = customRecurrence?.formatShortLabel(startDay) ?: recurrence.shortLabel
+
   fun triggerAlarmAtMillis(nowMillis: Long = System.currentTimeMillis()): Long? {
     if (reminderMinutesBefore < 0 || isBuiltInHoliday || linkedTodoTaskId != null || isDeviceCalendarEvent) return null
     val leadMillis = reminderMinutesBefore * 60_000L
-    if (recurrence == CalendarRecurrence.NONE) {
+    if (!isRecurring) {
       return startMillis - leadMillis
     }
     val initialTrigger = startMillis - leadMillis
-    if (notifiedTriggerMillis != initialTrigger && initialTrigger >= nowMillis - 60_000L) {
+    if (
+      notifiedTriggerMillis != initialTrigger &&
+      initialTrigger >= nowMillis - 60_000L &&
+      CalendarEngine.occurrenceForDay(this, startDay) != null
+    ) {
       return initialTrigger
     }
     val searchStartDay = maxOf(startDay, CalendarDay.fromMillis(nowMillis).plusDays(-1))
-    for (offset in 0..400) {
+    for (offset in 0..730) {
       val candidateDay = searchStartDay.plusDays(offset)
       val occ = CalendarEngine.occurrenceForDay(this, candidateDay) ?: continue
       val candidateTrigger = occ.instanceStartMillis - leadMillis
@@ -546,7 +560,7 @@ data class CalendarEvent(
         return candidateTrigger
       }
     }
-    return initialTrigger
+    return null
   }
 
   fun toJson(): JSONObject = JSONObject().apply {
@@ -560,6 +574,9 @@ data class CalendarEvent(
     put("category", category.name)
     put("color", color.name)
     put("recurrence", recurrence.name)
+    if (customRecurrence != null) {
+      put("customRecurrence", customRecurrence.toJson())
+    }
     put("reminderMinutesBefore", reminderMinutesBefore)
     put("isFavorite", isFavorite)
     if (notifiedTriggerMillis != null) {
@@ -582,6 +599,11 @@ data class CalendarEvent(
       } else {
         null
       }
+      val customRecurrence = if (json.has("customRecurrence") && !json.isNull("customRecurrence")) {
+        CustomRecurrenceRule.fromJson(json.optJSONObject("customRecurrence"))
+      } else {
+        null
+      }
       return CalendarEvent(
         id = json.optString("id", "").ifBlank { UUID.randomUUID().toString() },
         title = json.optString("title", "").trim(),
@@ -593,6 +615,7 @@ data class CalendarEvent(
         category = category,
         color = color,
         recurrence = CalendarRecurrence.fromNameOrDefault(json.optString("recurrence", CalendarRecurrence.NONE.name)),
+        customRecurrence = customRecurrence,
         reminderMinutesBefore = json.optInt(
           "reminderMinutesBefore",
           CalendarReminderOption.THIRTY_MINUTES.minutesBefore,
@@ -1088,17 +1111,12 @@ object CalendarEngine {
     val activeProjected = tasks.mapNotNull { task ->
       val scheduledAt = task.scheduledAtMillis ?: return@mapNotNull null
       val endAt = task.scheduledEndMillis?.takeIf { it > scheduledAt } ?: (scheduledAt + 1_800_000L)
-      val calRecurrence = when (task.recurrenceRule?.unit) {
-        TodoRecurrenceUnit.DAY -> if (task.recurrenceRule.interval == 1) CalendarRecurrence.DAILY else CalendarRecurrence.NONE
-        TodoRecurrenceUnit.WEEK -> when (task.recurrenceRule.interval) {
-          1 -> CalendarRecurrence.WEEKLY
-          2 -> CalendarRecurrence.BIWEEKLY
-          else -> CalendarRecurrence.NONE
-        }
-        TodoRecurrenceUnit.WEEKDAYS -> CalendarRecurrence.WEEKDAYS
-        TodoRecurrenceUnit.MONTH -> CalendarRecurrence.MONTHLY
-        TodoRecurrenceUnit.YEAR -> CalendarRecurrence.YEARLY
-        else -> CalendarRecurrence.NONE
+      val taskDay = CalendarDay.fromMillis(scheduledAt)
+      val rule = task.recurrenceRule
+      val (calRecurrence, customRecurrence) = if (rule == null) {
+        CalendarRecurrence.NONE to null
+      } else {
+        rule.toCalendarRecurrencePair(taskDay)
       }
       CalendarEvent(
         id = "todo_task_${task.id}",
@@ -1111,6 +1129,7 @@ object CalendarEngine {
         category = CalendarCategory.TASKS,
         color = CalendarEventColor.LAVENDER,
         recurrence = calRecurrence,
+        customRecurrence = customRecurrence,
         reminderMinutesBefore = CalendarReminderOption.NONE.minutesBefore,
         linkedTodoTaskId = task.id,
         isCompletedTask = false,
@@ -1154,6 +1173,64 @@ object CalendarEngine {
     val startMinute = startCal.get(Calendar.MINUTE)
     val duration = (event.endMillis - event.startMillis).coerceAtLeast(if (event.isAllDay) 86_400_000L else 1_800_000L)
 
+    // Pre-expanded device calendar instances match only their concrete [eventStartDay..eventEndDay]
+    if (event.isPreExpandedInstance) {
+      if (day !in eventStartDay..eventEndDay) return null
+      val instStart = if (event.isAllDay || day > eventStartDay) {
+        day.toStartOfDayMillis()
+      } else {
+        day.withTime(startHour, startMinute)
+      }
+      val instEnd = if (event.isAllDay) {
+        day.toEndOfDayMillis()
+      } else if (day < eventEndDay) {
+        day.toEndOfDayMillis()
+      } else {
+        (instStart + duration).coerceAtMost(day.toEndOfDayMillis())
+      }
+      return CalendarEventOccurrence(
+        event = event,
+        occurrenceDay = day,
+        instanceStartMillis = instStart,
+        instanceEndMillis = instEnd,
+      )
+    }
+
+    // Custom recurrence rule evaluation (intervals, weekday selection, monthly patterns, UNTIL & COUNT)
+    val customRule = event.customRecurrence
+    if (customRule != null) {
+      val daySpan = daysBetween(eventStartDay, eventEndDay).coerceIn(0, 14)
+      var matchedOccStartDay: CalendarDay? = null
+      for (offset in 0..daySpan) {
+        val candStartDay = day.plusDays(-offset)
+        if (candStartDay < eventStartDay) break
+        if (CustomRecurrenceEngine.matchesOccurrenceStartDay(eventStartDay, candStartDay, customRule)) {
+          matchedOccStartDay = candStartDay
+          break
+        }
+      }
+      val occStartDay = matchedOccStartDay ?: return null
+      val occEndDay = occStartDay.plusDays(daySpan)
+      val instStart = if (event.isAllDay || day > occStartDay) {
+        day.toStartOfDayMillis()
+      } else {
+        day.withTime(startHour, startMinute)
+      }
+      val instEnd = if (event.isAllDay) {
+        day.toEndOfDayMillis()
+      } else if (day < occEndDay) {
+        day.toEndOfDayMillis()
+      } else {
+        (instStart + duration).coerceAtMost(day.toEndOfDayMillis())
+      }
+      return CalendarEventOccurrence(
+        event = event,
+        occurrenceDay = day,
+        instanceStartMillis = instStart,
+        instanceEndMillis = instEnd,
+      )
+    }
+
     // Direct match within initial [eventStartDay..eventEndDay]
     if (day in eventStartDay..eventEndDay) {
       val instStart = if (event.isAllDay || day > eventStartDay) {
@@ -1176,8 +1253,8 @@ object CalendarEngine {
       )
     }
 
-    // Check recurrence rules for days after eventStartDay (skipped when already expanded via CalendarContract.Instances)
-    if (event.isPreExpandedInstance || event.recurrence == CalendarRecurrence.NONE) return null
+    // Check recurrence rules for days after eventStartDay
+    if (event.recurrence == CalendarRecurrence.NONE) return null
 
     val daysBetween = daysBetween(eventStartDay, day)
     if (daysBetween <= 0) return null
@@ -1355,6 +1432,10 @@ object CalendarEngine {
           append(event.startDay.monthFullName.lowercase(Locale.ROOT))
           append(' ')
           append(event.startDay.dateKey)
+          if (event.isRecurring) {
+            append(' ')
+            append(event.recurrenceLabel.lowercase(Locale.ROOT))
+          }
         }
         tokens.all { searchable.contains(it) }
       }
@@ -1366,7 +1447,7 @@ object CalendarEngine {
       .filter { event ->
         when {
           event.isBuiltInHoliday -> seenHolidayTitles.add(event.title.lowercase(Locale.ROOT))
-          event.isDeviceCalendarEvent && event.recurrence != CalendarRecurrence.NONE ->
+          event.isDeviceCalendarEvent && event.isRecurring ->
             seenRecurringDeviceEvents.add("${event.deviceCalendarId}_${event.deviceEventId}")
           else -> true
         }
@@ -1446,8 +1527,8 @@ object CalendarEngine {
       appendLine("Date: ${formatDayHeader(event.startDay)}")
       appendLine("Time: ${formatTimeRange(event.startMillis, event.endMillis, event.isAllDay)}")
       appendLine("Calendar: ${event.calendarSourceLabel} (${event.color.displayName})")
-      if (event.recurrence != CalendarRecurrence.NONE) {
-        appendLine("Repeats: ${event.recurrence.label}")
+      if (event.isRecurring) {
+        appendLine("Repeats: ${event.recurrenceLabel}")
       }
       if (event.location.isNotBlank()) {
         appendLine("Location: ${event.location}")
@@ -1546,6 +1627,14 @@ object CalendarEngine {
     return startUtc to endUtc
   }
 
+  fun toRruleString(event: CalendarEvent): String? {
+    val custom = event.customRecurrence
+    if (custom != null) {
+      return CustomRecurrenceEngine.toRruleString(custom, event.startDay)
+    }
+    return toRruleString(event.recurrence)
+  }
+
   fun toRruleString(recurrence: CalendarRecurrence): String? {
     return when (recurrence) {
       CalendarRecurrence.NONE -> null
@@ -1640,19 +1729,9 @@ object CalendarEngine {
         }
         appendLine("CATEGORIES:${event.category.name}")
         appendLine("X-TOOLBOX-COLOR:${event.color.name}")
-        if (event.recurrence != CalendarRecurrence.NONE) {
-          val rrule = when (event.recurrence) {
-            CalendarRecurrence.DAILY -> "FREQ=DAILY"
-            CalendarRecurrence.WEEKLY -> "FREQ=WEEKLY"
-            CalendarRecurrence.BIWEEKLY -> "FREQ=WEEKLY;INTERVAL=2"
-            CalendarRecurrence.WEEKDAYS -> "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
-            CalendarRecurrence.MONTHLY -> "FREQ=MONTHLY"
-            CalendarRecurrence.YEARLY -> "FREQ=YEARLY"
-            CalendarRecurrence.NONE -> ""
-          }
-          if (rrule.isNotEmpty()) {
-            appendLine("RRULE:$rrule")
-          }
+        val rrule = toRruleString(event)
+        if (!rrule.isNullOrBlank()) {
+          appendLine("RRULE:$rrule")
         }
         appendLine("END:VEVENT")
       }
@@ -1678,7 +1757,7 @@ object CalendarEngine {
     var isAllDay = false
     var category = CalendarCategory.PERSONAL
     var color: CalendarEventColor? = null
-    var recurrence = CalendarRecurrence.NONE
+    var rawRrule: String? = null
 
     for (line in lines) {
       when {
@@ -1693,7 +1772,7 @@ object CalendarEngine {
           isAllDay = false
           category = CalendarCategory.PERSONAL
           color = null
-          recurrence = CalendarRecurrence.NONE
+          rawRrule = null
         }
         line.equals("END:VEVENT", ignoreCase = true) -> {
           if (inEvent && summary.isNotBlank() && startMillis != null) {
@@ -1701,6 +1780,10 @@ object CalendarEngine {
             val resolvedEnd = endMillis?.takeIf { it >= resolvedStart }
               ?: (resolvedStart + if (isAllDay) 86_400_000L else 3_600_000L)
             val resolvedColor = color ?: category.defaultColorSwatch
+            val (parsedRecurrence, parsedCustomRecurrence) = CustomRecurrenceEngine.parseRrule(
+              rrule = rawRrule,
+              startDay = CalendarDay.fromMillis(resolvedStart),
+            )
             results.add(
               CalendarEvent(
                 id = uid.removeSuffix("@toolbox.local").ifBlank { UUID.randomUUID().toString() },
@@ -1712,7 +1795,8 @@ object CalendarEngine {
                 isAllDay = isAllDay,
                 category = category,
                 color = resolvedColor,
-                recurrence = recurrence,
+                recurrence = parsedRecurrence,
+                customRecurrence = parsedCustomRecurrence,
               )
             )
           }
@@ -1745,15 +1829,7 @@ object CalendarEngine {
                 }
               }
               "RRULE" -> {
-                recurrence = when {
-                  rawVal.contains("BYDAY=MO,TU,WE,TH,FR", ignoreCase = true) -> CalendarRecurrence.WEEKDAYS
-                  rawVal.contains("FREQ=DAILY", ignoreCase = true) -> CalendarRecurrence.DAILY
-                  rawVal.contains("FREQ=WEEKLY", ignoreCase = true) && rawVal.contains("INTERVAL=2", ignoreCase = true) -> CalendarRecurrence.BIWEEKLY
-                  rawVal.contains("FREQ=WEEKLY", ignoreCase = true) -> CalendarRecurrence.WEEKLY
-                  rawVal.contains("FREQ=MONTHLY", ignoreCase = true) -> CalendarRecurrence.MONTHLY
-                  rawVal.contains("FREQ=YEARLY", ignoreCase = true) -> CalendarRecurrence.YEARLY
-                  else -> CalendarRecurrence.NONE
-                }
+                rawRrule = rawVal
               }
             }
           }
@@ -2073,7 +2149,7 @@ class CalendarAlarmReceiver : BroadcastReceiver() {
       if (eventToNotify != null) {
         CalendarNotificationHelper.showEventNotification(context, eventToNotify)
         // If recurring, immediately schedule the next occurrence's reminder alarm
-        if (eventToNotify.recurrence != CalendarRecurrence.NONE) {
+        if (eventToNotify.isRecurring) {
           CalendarNotificationHelper.scheduleEventAlarm(context, eventToNotify)
         }
       }
@@ -2405,6 +2481,10 @@ object DeviceCalendarHelper {
           CalendarReminderOption.NONE.minutesBefore
         }
         val favKey = "device_ev_${inst.calendarId}_${inst.eventId}"
+        val (parsedRecurrence, parsedCustomRecurrence) = CustomRecurrenceEngine.parseRrule(
+          rrule = inst.rrule,
+          startDay = CalendarDay.fromMillis(inst.startMillis),
+        )
         CalendarEvent(
           id = "device_cal_${inst.calendarId}_ev_${inst.eventId}_${inst.startMillis}",
           title = inst.title,
@@ -2415,7 +2495,8 @@ object DeviceCalendarHelper {
           isAllDay = inst.isAllDay,
           category = category,
           color = swatch,
-          recurrence = CalendarEngine.fromRruleString(inst.rrule),
+          recurrence = parsedRecurrence,
+          customRecurrence = parsedCustomRecurrence,
           reminderMinutesBefore = reminderMins,
           isFavorite = favKey in favoriteKeys,
           deviceCalendarId = inst.calendarId,
@@ -2524,7 +2605,7 @@ object DeviceCalendarHelper {
     targetCalendar: DeviceCalendarInfo,
     includeCustomColorKey: Boolean = true,
   ): ContentValues {
-    val rrule = CalendarEngine.toRruleString(event.recurrence)
+    val rrule = CalendarEngine.toRruleString(event)
     return ContentValues().apply {
       put(CalendarContract.Events.CALENDAR_ID, targetCalendar.id)
       put(CalendarContract.Events.TITLE, event.title.trim())

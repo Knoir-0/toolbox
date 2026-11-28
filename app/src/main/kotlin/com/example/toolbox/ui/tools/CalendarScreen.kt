@@ -2570,8 +2570,8 @@ private fun CalendarEventListCard(
       }
       add(CalendarEngine.formatTimeRange(event.startMillis, event.endMillis, event.isAllDay))
       add(event.calendarSourceLabel)
-      if (event.recurrence != CalendarRecurrence.NONE) {
-        add(event.recurrence.shortLabel)
+      if (event.isRecurring) {
+        add(event.recurrenceShortLabel)
       }
       if (event.location.isNotBlank()) {
         add(event.location)
@@ -2751,6 +2751,10 @@ private fun CalendarEventEditorDialog(
   var selectedRecurrence by remember {
     mutableStateOf(source?.recurrence ?: CalendarRecurrence.NONE)
   }
+  var selectedCustomRecurrence by remember {
+    mutableStateOf(source?.customRecurrence)
+  }
+  var showCustomRecurrenceDialog by remember { mutableStateOf(false) }
   var selectedReminder by remember {
     mutableStateOf(source?.reminderOption ?: CalendarReminderOption.THIRTY_MINUTES)
   }
@@ -2809,7 +2813,8 @@ private fun CalendarEventEditorDialog(
     editingEvent.deviceCalendarId == selectedTargetDeviceCalendarId &&
     (selectedTargetDeviceCalendarId != null || editingEvent.category == selectedCategory) &&
     editingEvent.color == selectedColor &&
-    editingEvent.recurrence == selectedRecurrence &&
+    editingEvent.recurrence == (if (selectedCustomRecurrence != null) CalendarRecurrence.NONE else selectedRecurrence) &&
+    editingEvent.customRecurrence == selectedCustomRecurrence &&
     editingEvent.reminderMinutesBefore == selectedReminder.minutesBefore &&
     editingEvent.startMillis == startMillis &&
     editingEvent.endMillis == maxOf(startMillis, endMillis)
@@ -2904,10 +2909,17 @@ private fun CalendarEventEditorDialog(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
+              val previewRecurrenceSuffix = when {
+                selectedCustomRecurrence != null ->
+                  " • ${selectedCustomRecurrence!!.formatShortLabel(eventDay)}"
+                selectedRecurrence != CalendarRecurrence.NONE ->
+                  " • ${selectedRecurrence.shortLabel}"
+                else -> ""
+              }
               Text(
                 text = "${CalendarEngine.formatDayHeader(eventDay)} • ${
                   CalendarEngine.formatTimeRange(startMillis, maxOf(startMillis, endMillis), isAllDay)
-                }",
+                }$previewRecurrenceSuffix",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -3190,13 +3202,51 @@ private fun CalendarEventEditorDialog(
           }
         }
 
-        // Recurrence Pills
-        Text(
-          text = "Recurrence",
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // Recurrence Header & Pills + Custom Recurrence Trigger
+        val activeRecurrenceSummary = selectedCustomRecurrence?.formatLabel(eventDay) ?: selectedRecurrence.label
+        val isAnyRecurrenceActive = selectedCustomRecurrence != null || selectedRecurrence != CalendarRecurrence.NONE
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Repeat,
+              contentDescription = null,
+              tint = if (isAnyRecurrenceActive) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = "Recurrence",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Text(
+            text = activeRecurrenceSummary,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isAnyRecurrenceActive) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+              .padding(start = 8.dp)
+              .testTag("calendar_editor_recurrence_status"),
+          )
+        }
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -3205,13 +3255,28 @@ private fun CalendarEventEditorDialog(
         ) {
           CalendarRecurrence.entries.forEach { rule ->
             ToolboxPillNavigationItem(
-              selected = selectedRecurrence == rule,
-              onClick = { selectedRecurrence = rule },
+              selected = selectedCustomRecurrence == null && selectedRecurrence == rule,
+              onClick = {
+                selectedCustomRecurrence = null
+                selectedRecurrence = rule
+              },
               label = rule.shortLabel,
               leadingIcon = if (rule != CalendarRecurrence.NONE) Icons.Default.Repeat else null,
               testTag = "calendar_editor_recurrence_${rule.name.lowercase()}",
             )
           }
+          val isCustomRecurrenceSelected = selectedCustomRecurrence != null
+          ToolboxPillNavigationItem(
+            selected = isCustomRecurrenceSelected,
+            onClick = { showCustomRecurrenceDialog = true },
+            label = if (isCustomRecurrenceSelected) {
+              "Custom (${selectedCustomRecurrence!!.formatShortLabel(eventDay)})"
+            } else {
+              "Custom..."
+            },
+            leadingIcon = Icons.Default.Repeat,
+            testTag = "calendar_editor_recurrence_custom",
+          )
         }
 
         // Reminder Notification Pills
@@ -3292,7 +3357,8 @@ private fun CalendarEventEditorDialog(
               isAllDay = isAllDay,
               category = resolvedCategory,
               color = selectedColor,
-              recurrence = selectedRecurrence,
+              recurrence = if (selectedCustomRecurrence != null) CalendarRecurrence.NONE else selectedRecurrence,
+              customRecurrence = selectedCustomRecurrence,
               reminderMinutesBefore = selectedReminder.minutesBefore,
               isFavorite = editingEvent?.isFavorite ?: false,
               deviceCalendarId = activeTargetDeviceCalendar?.id,
@@ -3322,6 +3388,26 @@ private fun CalendarEventEditorDialog(
       }
     },
   )
+
+  if (showCustomRecurrenceDialog) {
+    val seedCustomRule = remember(selectedCustomRecurrence, selectedRecurrence, eventDay) {
+      selectedCustomRecurrence ?: CustomRecurrenceRule.fromCalendarPreset(selectedRecurrence, eventDay)
+    }
+    CustomRecurrenceDialog(
+      initialRule = seedCustomRule,
+      anchorDay = eventDay,
+      allowSubDailyUnits = false,
+      confirmButtonTestTag = "calendar_custom_recurrence_confirm",
+      intervalInputTestTag = "calendar_custom_recurrence_interval_input",
+      onDismiss = { showCustomRecurrenceDialog = false },
+      onConfirm = { customRule ->
+        eventDay = CustomRecurrenceEngine.firstMatchingDayOnOrAfter(eventDay, customRule)
+        selectedCustomRecurrence = customRule
+        selectedRecurrence = CalendarRecurrence.NONE
+        showCustomRecurrenceDialog = false
+      },
+    )
+  }
 
   if (showDatePicker) {
     val datePickerState = rememberDatePickerState(
@@ -3648,7 +3734,7 @@ private fun CalendarEventInspectorDialog(
                 }
               }
 
-              if (single.recurrence != CalendarRecurrence.NONE) {
+              if (single.isRecurring) {
                 Row(
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3660,7 +3746,7 @@ private fun CalendarEventInspectorDialog(
                     modifier = Modifier.size(18.dp),
                   )
                   Text(
-                    text = single.recurrence.label,
+                    text = single.recurrenceLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )

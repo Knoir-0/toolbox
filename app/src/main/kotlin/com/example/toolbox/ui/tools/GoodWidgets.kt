@@ -48,9 +48,11 @@ object GoodWidgets {
   private const val REQUEST_CODE_NEXT_MESSAGE = 5701
 
   private var inMemoryFallbackMessage: String = DEFAULT_GOOD_MESSAGE
+  private var inMemoryFallbackRecentMessages: List<String> = listOf(DEFAULT_GOOD_MESSAGE)
 
   fun clearInMemoryStateForTesting() {
     inMemoryFallbackMessage = DEFAULT_GOOD_MESSAGE
+    inMemoryFallbackRecentMessages = listOf(DEFAULT_GOOD_MESSAGE)
   }
 
   /**
@@ -94,18 +96,29 @@ object GoodWidgets {
         try {
           SharedPreferencesGoodRepository(context).refreshMessage(random)
         } catch (_: Throwable) {
-          val next = pickNextGoodMessage(currentMessage = inMemoryFallbackMessage, random = random)
+          val next = pickNextGoodMessage(
+            currentMessage = inMemoryFallbackMessage,
+            random = random,
+            recentMessages = inMemoryFallbackRecentMessages,
+          )
           inMemoryFallbackMessage = next
+          inMemoryFallbackRecentMessages = appendGoodRecentMessage(inMemoryFallbackRecentMessages, next)
           next
         }
       }
       else -> {
-        val next = pickNextGoodMessage(currentMessage = inMemoryFallbackMessage, random = random)
+        val next = pickNextGoodMessage(
+          currentMessage = inMemoryFallbackMessage,
+          random = random,
+          recentMessages = inMemoryFallbackRecentMessages,
+        )
         inMemoryFallbackMessage = next
+        inMemoryFallbackRecentMessages = appendGoodRecentMessage(inMemoryFallbackRecentMessages, next)
         next
       }
     }
     inMemoryFallbackMessage = nextMessage
+    inMemoryFallbackRecentMessages = appendGoodRecentMessage(inMemoryFallbackRecentMessages, nextMessage)
     if (refreshWidgets && context != null) {
       updateAllWidgets(context)
     }

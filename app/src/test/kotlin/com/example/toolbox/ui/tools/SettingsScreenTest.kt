@@ -1,5 +1,6 @@
 package com.example.toolbox.ui.tools
 
+import android.content.SharedPreferences
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Lightbulb
@@ -2141,9 +2142,13 @@ class SettingsScreenTest {
     assertTrue(DONATE_EASTER_EGG_MESSAGES.contains("help out"))
     assertEquals("do good today", DEFAULT_GOOD_MESSAGE)
 
-    // Repository remembers state and refreshes to a distinct message on tap
+    // Repository remembers state and blacklists the last 10% (22 of 224) of displayed messages
+    assertEquals(0.10f, GOOD_RECENT_BLACKLIST_FRACTION, 0.0001f)
+    assertEquals(22, computeGoodRecentBlacklistSize(GOOD_POSITIVE_MESSAGES.size))
+
     val repo = InMemoryGoodRepository()
     assertEquals(DEFAULT_GOOD_MESSAGE, repo.getCurrentMessage())
+    assertEquals(listOf("do good today"), repo.getRecentMessages())
 
     val zeroRandom = object : kotlin.random.Random() {
       override fun nextBits(bitCount: Int): Int = 0
@@ -2154,11 +2159,96 @@ class SettingsScreenTest {
     // index 0 of the remaining candidates is "please be kind"
     assertEquals("please be kind", next1)
     assertEquals("please be kind", repo.getCurrentMessage())
+    assertEquals(listOf("do good today", "please be kind"), repo.getRecentMessages())
 
     val next2 = repo.refreshMessage(zeroRandom)
-    // Now "please be kind" is excluded, so index 0 of candidates is "do good today"
-    assertEquals("do good today", next2)
-    assertEquals("do good today", repo.getCurrentMessage())
+    // Both "do good today" and "please be kind" remain in the last-10% recent blacklist, so
+    // "do good today" does not immediately repeat; index 0 of remaining candidates is "with love"
+    assertEquals("with love", next2)
+    assertEquals("with love", repo.getCurrentMessage())
+    assertEquals(listOf("do good today", "please be kind", "with love"), repo.getRecentMessages())
+
+    // Verify gradual rotation on a 20-message list (10% = 2 remembered/blacklisted messages)
+    val twentyPool = (1..20).map { "msg_$it" }
+    assertEquals(2, computeGoodRecentBlacklistSize(twentyPool.size))
+    val rotationRepo = InMemoryGoodRepository(
+      initialMessage = "msg_1",
+      messages = twentyPool,
+    )
+    val noWordFilterFirstPickRandom = object : kotlin.random.Random() {
+      override fun nextBits(bitCount: Int): Int = 0
+      override fun nextFloat(): Float = 0.99f // disable 80% word filter to test pure 10% rotation
+      override fun nextInt(until: Int): Int = 0
+    }
+    // Initial history: [msg_1] -> picks msg_2; history becomes [msg_1, msg_2] (size 2 = 10% of 20)
+    assertEquals("msg_2", rotationRepo.refreshMessage(noWordFilterFirstPickRandom))
+    assertEquals(listOf("msg_1", "msg_2"), rotationRepo.getRecentMessages())
+    // Next pick blacklists [msg_1, msg_2] -> picks msg_3; history slides to [msg_2, msg_3]
+    // so msg_1 has now graduated back into rotation!
+    assertEquals("msg_3", rotationRepo.refreshMessage(noWordFilterFirstPickRandom))
+    assertEquals(listOf("msg_2", "msg_3"), rotationRepo.getRecentMessages())
+    // Because msg_1 is back in rotation at index 0 while [msg_2, msg_3] are blacklisted,
+    // index 0 now selects msg_1 again!
+    assertEquals("msg_1", rotationRepo.refreshMessage(noWordFilterFirstPickRandom))
+    assertEquals(listOf("msg_3", "msg_1"), rotationRepo.getRecentMessages())
+    // Next pick blacklists [msg_3, msg_1], while msg_2 has now rotated back into eligibility!
+    assertEquals("msg_2", rotationRepo.refreshMessage(noWordFilterFirstPickRandom))
+    assertEquals(listOf("msg_1", "msg_2"), rotationRepo.getRecentMessages())
+
+    // Verify full 22-message (10% of 224) blacklist and gradual rotation on GOOD_POSITIVE_MESSAGES,
+    // persisted across SharedPreferencesGoodRepository instances
+    val backingStore = mutableMapOf<String, Any?>()
+    val fakeSharedPrefs = object : SharedPreferences {
+      override fun getAll(): MutableMap<String, *> = backingStore.toMutableMap()
+      override fun getString(key: String?, defValue: String?): String? =
+        (backingStore[key] as? String) ?: defValue
+      override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+        @Suppress("UNCHECKED_CAST") ((backingStore[key] as? Set<String>)?.toMutableSet() ?: defValues)
+      override fun getInt(key: String?, defValue: Int): Int = (backingStore[key] as? Int) ?: defValue
+      override fun getLong(key: String?, defValue: Long): Long = (backingStore[key] as? Long) ?: defValue
+      override fun getFloat(key: String?, defValue: Float): Float = (backingStore[key] as? Float) ?: defValue
+      override fun getBoolean(key: String?, defValue: Boolean): Boolean = (backingStore[key] as? Boolean) ?: defValue
+      override fun contains(key: String?): Boolean = backingStore.containsKey(key)
+      override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+        private val staged = mutableMapOf<String, Any?>()
+        private var clearAll = false
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { if (key != null) staged[key] = values?.toSet() }
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+        override fun remove(key: String?): SharedPreferences.Editor = apply { if (key != null) staged[key] = null }
+        override fun clear(): SharedPreferences.Editor = apply { clearAll = true }
+        override fun commit(): Boolean { apply(); return true }
+        override fun apply() {
+          if (clearAll) backingStore.clear()
+          for ((k, v) in staged) {
+            if (v == null) backingStore.remove(k) else backingStore[k] = v
+          }
+        }
+      }
+      override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+      override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+    }
+    val prefsRepo1 = SharedPreferencesGoodRepository(sharedPreferences = fakeSharedPrefs)
+    assertEquals(GOOD_POSITIVE_MESSAGES[0], prefsRepo1.getCurrentMessage())
+    for (i in 1..21) {
+      assertEquals(GOOD_POSITIVE_MESSAGES[i], prefsRepo1.refreshMessage(noWordFilterFirstPickRandom))
+    }
+    // 22 distinct messages (indices 0..21) are now remembered in prefs
+    assertEquals(GOOD_POSITIVE_MESSAGES.subList(0, 22), prefsRepo1.getRecentMessages())
+
+    // Recreate repository on the same SharedPreferences to verify persistence across launches
+    val prefsRepo2 = SharedPreferencesGoodRepository(sharedPreferences = fakeSharedPrefs)
+    assertEquals(GOOD_POSITIVE_MESSAGES[21], prefsRepo2.getCurrentMessage())
+    assertEquals(GOOD_POSITIVE_MESSAGES.subList(0, 22), prefsRepo2.getRecentMessages())
+    // Refresh 22: indices 0..21 are all blacklisted -> selects index 22, and index 0 ages out!
+    assertEquals(GOOD_POSITIVE_MESSAGES[22], prefsRepo2.refreshMessage(noWordFilterFirstPickRandom))
+    assertEquals(GOOD_POSITIVE_MESSAGES.subList(1, 23), prefsRepo2.getRecentMessages())
+    // Refresh 23: index 0 ("do good today") is back in rotation while indices 1..22 remain blacklisted!
+    assertEquals(GOOD_POSITIVE_MESSAGES[0], prefsRepo2.refreshMessage(noWordFilterFirstPickRandom))
+    assertEquals(GOOD_POSITIVE_MESSAGES.subList(2, 23) + GOOD_POSITIVE_MESSAGES[0], prefsRepo2.getRecentMessages())
 
     // 80% of the time (random.nextFloat() < 0.8f), all words in the current message are blacklisted
     assertEquals(0.8f, GOOD_WORD_BLACKLIST_PROBABILITY, 0.0001f)
@@ -2223,21 +2313,22 @@ class SettingsScreenTest {
       assertFalse(widgetState.hexagonIconButtons)
       assertEquals(com.example.toolbox.R.drawable.bg_music_widget_circle, widgetState.iconButtonBackgroundRes)
 
-      // Refreshing via GoodWidgets advances the message in the repository
+      // Refreshing via GoodWidgets advances the message in the repository while respecting
+      // the repository's recent-message blacklist (["do good today", "please be kind", "with love", "proud of you"])
       val refreshedFromWidget = GoodWidgets.refreshGoodMessage(
         context = null,
         repository = repo,
         random = zeroRandom,
         refreshWidgets = false,
       )
-      assertEquals("do good today", refreshedFromWidget)
-      assertEquals("do good today", repo.getCurrentMessage())
+      assertEquals("you're doing great", refreshedFromWidget)
+      assertEquals("you're doing great", repo.getCurrentMessage())
       assertEquals(
-        "do good today",
+        "you're doing great",
         GoodWidgets.resolveWidgetState(context = null, repository = repo).currentMessage,
       )
 
-      // Handling ACTION_WIDGET_NEXT_MESSAGE broadcast refreshes the message
+      // Handling ACTION_WIDGET_NEXT_MESSAGE broadcast refreshes the message (also blacklisting words in "you're doing great")
       assertTrue(
         GoodWidgets.handleWidgetAction(
           context = null,
@@ -2246,7 +2337,7 @@ class SettingsScreenTest {
           random = zeroRandom,
         )
       )
-      assertEquals("please be kind", repo.getCurrentMessage())
+      assertEquals("drink some water", repo.getCurrentMessage())
 
       // Enabling Hexagonify switches the widget refresh button background to vertical-sided hexagon
       NavigationPreferencesBridge.hexagonIconButtons = true

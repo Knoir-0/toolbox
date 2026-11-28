@@ -3189,4 +3189,110 @@ class MusicPlayerEngineTest {
       tmpDir.deleteRecursively()
     }
   }
+
+  @Test
+  fun pausedMusicPlayer_remainsActiveSystemMediaPlayer_untilAnotherAppRequestsAudioFocus() {
+    MusicPlayerEngine.resetPlaybackSession()
+    val tracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS
+    val session = MusicPlaybackSession(context = null, initialTracks = tracks)
+    synchronized(MusicPlayerEngine) {
+      MusicPlayerEngine.activeSessionState = session
+    }
+    try {
+      // Suppose an external app (e.g. Spotify) had an older paused session in the background
+      MusicPlayerEngine.updateExternalSystemMediaFromMetadata(
+        title = "Old Paused Track",
+        artist = "External Artist",
+        album = "External Album",
+        sourcePackage = "com.spotify.music",
+        sourceAppName = "Spotify",
+        isPlaying = false,
+        notificationColorRgb = 0x1DB954,
+      )
+
+      // 1. Playing a track in Toolbox Music Player acquires audio focus and makes Toolbox the active system media player
+      session.playTrackInContext(tracks[0], tracks)
+      assertTrue(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+      assertTrue(session.systemMediaControlState.isActive)
+      assertTrue(session.systemMediaControlState.hasAudioFocus)
+      assertEquals("Toolbox Music", MusicPlayerEngine.activeSystemMediaInfo?.sourceAppName)
+      assertFalse(MusicPlayerEngine.activeSystemMediaInfo?.isExternalApp == true)
+
+      // 2. Pausing playback retains audio focus and keeps Toolbox Music as the active Android system media player
+      session.setPlayingState(false)
+      assertFalse(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+      assertTrue(session.systemMediaControlState.isActive)
+      assertTrue(session.systemMediaControlState.hasAudioFocus)
+      assertFalse(session.systemMediaControlState.isPlaying)
+      assertEquals(tracks[0].title, MusicPlayerEngine.activeSystemMediaInfo?.title)
+      assertEquals("Toolbox Music", MusicPlayerEngine.activeSystemMediaInfo?.sourceAppName)
+      assertFalse(MusicPlayerEngine.activeSystemMediaInfo?.isExternalApp == true)
+      assertEquals(
+        MusicPlayerEngine.resolveTrackPalette(tracks[0]).dominantHex,
+        MusicPlayerEngine.activeTrackPalette.dominantHex,
+      )
+
+      // Widgets also keep displaying and controlling Toolbox Music while paused (not hijacked by paused external session)
+      val pausedWidgetState = MusicPlayerWidgets.resolveWidgetState(
+        context = null,
+        session = session,
+        decodeArtwork = false,
+      )
+      assertFalse(pausedWidgetState.isExternalMedia)
+      assertFalse(pausedWidgetState.isPlaying)
+      assertEquals(tracks[0].id, pausedWidgetState.trackId)
+
+      // 3. Transient focus loss while manually paused keeps Toolbox as active media player without auto-starting playback on gain
+      session.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      assertFalse(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+
+      session.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
+      assertFalse(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+
+      // 4. Transient focus loss while actively playing pauses playback while retaining ownership, then resumes on AUDIOFOCUS_GAIN
+      session.setPlayingState(true)
+      assertTrue(session.isPlaying)
+      session.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      assertFalse(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+
+      session.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
+      assertTrue(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+
+      // 5. Pause Toolbox again, verify widget Play/Pause resumes Toolbox rather than starting paused external media,
+      //    then simulate another app requesting permanent audio focus (AUDIOFOCUS_LOSS) from Android
+      session.setPlayingState(false)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+
+      session.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS)
+      assertFalse(session.isPlaying)
+      assertFalse(session.hasSystemAudioFocus)
+      assertFalse(session.isActiveSystemMediaPlayer)
+      assertFalse(session.systemMediaControlState.hasAudioFocus)
+      // External session now takes precedence once Toolbox has relinquished focus
+      assertEquals("Spotify", MusicPlayerEngine.activeSystemMediaInfo?.sourceAppName)
+      assertTrue(MusicPlayerEngine.activeSystemMediaInfo?.isExternalApp == true)
+
+      // 6. Resuming playback in Toolbox re-requests system audio focus and reclaims active system media player status
+      session.setPlayingState(true)
+      assertTrue(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+      assertEquals("Toolbox Music", MusicPlayerEngine.activeSystemMediaInfo?.sourceAppName)
+    } finally {
+      session.release()
+      MusicPlayerEngine.resetPlaybackSession()
+    }
+  }
 }

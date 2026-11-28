@@ -347,6 +347,8 @@ data class NotesHistorySnapshot(
 const val MIN_NOTES_GRID_COLUMNS = 2
 const val MAX_NOTES_GRID_COLUMNS = 3
 const val DEFAULT_NOTES_GRID_COLUMNS = 2
+const val CHECKLIST_INDENT_STEP_DP = 20
+const val MAX_CHECKLIST_INDENT_LEVEL = 6
 
 /**
  * Repository interface for persisting `.text` notes in `/Notes`, custom labels, scoped storage state,
@@ -1380,23 +1382,84 @@ object NotesEngine {
   }
 
   /**
-   * Updates the text of the checklist item with [itemId] in [note]. If [updatedText] contains
-   * return/newline characters from a multi-line paste, splits it into multiple checklist items in place.
+   * Result of editing or splitting a checklist item's text, optionally identifying a newly
+   * inserted [NoteChecklistItem] that should receive editor focus.
    */
-  fun updateChecklistItemText(
+  data class ChecklistTextEditResult(
+    val note: NoteItem,
+    val newlyInsertedItemId: String? = null,
+    val newCursorOffset: Int = 0,
+  )
+
+  /**
+   * Splits the checklist item with [itemId] at [selectionStart]..[selectionEnd] (using [currentText]
+   * when provided) and inserts a new [NoteChecklistItem] immediately after it, preserving its
+   * [NoteChecklistItem.indentLevel] and [NoteChecklistItem.isChecked] state.
+   */
+  fun splitChecklistItemAtCursor(
+    note: NoteItem,
+    itemId: String,
+    selectionStart: Int,
+    selectionEnd: Int = selectionStart,
+    currentText: String? = null,
+    newItemId: String = UUID.randomUUID().toString(),
+  ): ChecklistTextEditResult {
+    val targetIndex = note.checklistItems.indexOfFirst { it.id == itemId }
+    if (targetIndex == -1) return ChecklistTextEditResult(note = note)
+
+    val target = note.checklistItems[targetIndex]
+    val sourceText = currentText ?: target.text
+    val minIdx = minOf(selectionStart, selectionEnd).coerceIn(0, sourceText.length)
+    val maxIdx = maxOf(selectionStart, selectionEnd).coerceIn(0, sourceText.length)
+    val beforeText = sourceText.substring(0, minIdx).trimEnd()
+    val afterText = sourceText.substring(maxIdx).trimStart()
+
+    val updatedCurrent = target.copy(text = beforeText)
+    val insertedItem = NoteChecklistItem(
+      id = newItemId,
+      text = afterText,
+      isChecked = target.isChecked,
+      indentLevel = target.indentLevel,
+    )
+
+    val updatedList = buildList(note.checklistItems.size + 1) {
+      note.checklistItems.forEachIndexed { index, existing ->
+        if (index == targetIndex) {
+          add(updatedCurrent)
+          add(insertedItem)
+        } else {
+          add(existing)
+        }
+      }
+    }
+    return ChecklistTextEditResult(
+      note = note.copy(checklistItems = updatedList),
+      newlyInsertedItemId = insertedItem.id,
+      newCursorOffset = 0,
+    )
+  }
+
+  /**
+   * Updates the text of the checklist item with [itemId] in [note], returning a [ChecklistTextEditResult]:
+   * - Single-line edits update the item in place (converting leading `\t` characters into nesting levels).
+   * - Pressing Return (a single newline in [updatedText]) splits the item at the newline and inserts a new
+   *   checklist item immediately after it (even when the text after the cursor is empty), focusing the new item.
+   * - Multi-line pastes (`> 2` lines) split into multiple checklist items in place via [parseChecklistItems].
+   */
+  fun editChecklistItemText(
     note: NoteItem,
     itemId: String,
     updatedText: String,
-  ): NoteItem {
+  ): ChecklistTextEditResult {
     if (!updatedText.contains('\n') && !updatedText.contains('\r')) {
-      return note.copy(
+      val updatedNote = note.copy(
         checklistItems = note.checklistItems.map { item ->
           if (item.id == itemId) {
             if (updatedText.startsWith("\t")) {
               val addedTabs = updatedText.takeWhile { it == '\t' }.length
               item.copy(
                 text = updatedText.drop(addedTabs),
-                indentLevel = item.indentLevel + addedTabs,
+                indentLevel = (item.indentLevel + addedTabs).coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL),
               )
             } else {
               item.copy(text = updatedText)
@@ -1406,10 +1469,51 @@ object NotesEngine {
           }
         },
       )
+      return ChecklistTextEditResult(note = updatedNote)
+    }
+
+    val rawSegments = updatedText.split(Regex("\\r\\n|\\n|\\r"))
+    if (rawSegments.size == 2) {
+      val targetIndex = note.checklistItems.indexOfFirst { it.id == itemId }
+      if (targetIndex == -1) return ChecklistTextEditResult(note = note)
+
+      val target = note.checklistItems[targetIndex]
+      val beforeText = rawSegments[0].trimEnd()
+      val secondRaw = rawSegments[1]
+      val extraTabs = secondRaw.takeWhile { it == '\t' }.length
+      val afterText = secondRaw.drop(extraTabs).trimStart()
+      val nextIndent = if (extraTabs > 0) {
+        extraTabs.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL)
+      } else {
+        target.indentLevel
+      }
+
+      val updatedCurrent = target.copy(text = beforeText)
+      val insertedItem = NoteChecklistItem(
+        text = afterText,
+        isChecked = target.isChecked,
+        indentLevel = nextIndent,
+      )
+      val updatedList = buildList(note.checklistItems.size + 1) {
+        note.checklistItems.forEachIndexed { index, existing ->
+          if (index == targetIndex) {
+            add(updatedCurrent)
+            add(insertedItem)
+          } else {
+            add(existing)
+          }
+        }
+      }
+      return ChecklistTextEditResult(
+        note = note.copy(checklistItems = updatedList),
+        newlyInsertedItemId = insertedItem.id,
+        newCursorOffset = 0,
+      )
     }
 
     val parsed = parseChecklistItems(updatedText)
     val updatedList = mutableListOf<NoteChecklistItem>()
+    var lastInsertedItem: NoteChecklistItem? = null
     for (item in note.checklistItems) {
       if (item.id == itemId) {
         if (parsed.isEmpty()) {
@@ -1423,35 +1527,111 @@ object NotesEngine {
             ),
           )
           parsed.drop(1).forEach { extra ->
-            updatedList.add(
-              extra.copy(
-                isChecked = item.isChecked,
-                indentLevel = if (extra.indentLevel > 0) extra.indentLevel else item.indentLevel,
-              ),
+            val extraItem = extra.copy(
+              isChecked = item.isChecked,
+              indentLevel = if (extra.indentLevel > 0) extra.indentLevel else item.indentLevel,
             )
+            updatedList.add(extraItem)
+            lastInsertedItem = extraItem
           }
         }
       } else {
         updatedList.add(item)
       }
     }
-    return note.copy(checklistItems = updatedList)
+    return ChecklistTextEditResult(
+      note = note.copy(checklistItems = updatedList),
+      newlyInsertedItemId = lastInsertedItem?.id,
+      newCursorOffset = lastInsertedItem?.text?.length ?: 0,
+    )
+  }
+
+  /**
+   * Updates the text of the checklist item with [itemId] in [note]. If [updatedText] contains
+   * return/newline characters, splits it into checklist items in place.
+   */
+  fun updateChecklistItemText(
+    note: NoteItem,
+    itemId: String,
+    updatedText: String,
+  ): NoteItem = editChecklistItemText(
+    note = note,
+    itemId = itemId,
+    updatedText = updatedText,
+  ).note
+
+  /**
+   * Result of applying a horizontal drag delta to a checklist item's drag handle to nest or unnest it.
+   */
+  data class ChecklistIndentDragStepResult(
+    val indentLevel: Int,
+    val remainingOffsetX: Float,
+    val indentDelta: Int,
+  ) {
+    val changed: Boolean get() = indentDelta != 0
+  }
+
+  /**
+   * Calculates the updated [NoteChecklistItem.indentLevel] and residual visual horizontal offset
+   * during a horizontal drag on a checklist item's drag handle.
+   *
+   * Sliding right by [indentStepPx] increments [currentIndentLevel] (up to [maxIndentLevel]),
+   * while sliding left by [indentStepPx] decrements [currentIndentLevel] (down to `0`).
+   */
+  fun calculateChecklistDragIndent(
+    currentIndentLevel: Int,
+    currentOffsetX: Float,
+    indentStepPx: Float,
+    maxIndentLevel: Int = MAX_CHECKLIST_INDENT_LEVEL,
+    maxOverscrollPx: Float = 0f,
+  ): ChecklistIndentDragStepResult {
+    val safeMaxIndent = maxIndentLevel.coerceAtLeast(0)
+    var indent = currentIndentLevel.coerceIn(0, safeMaxIndent)
+    if (indentStepPx <= 0f) {
+      return ChecklistIndentDragStepResult(
+        indentLevel = indent,
+        remainingOffsetX = 0f,
+        indentDelta = indent - currentIndentLevel,
+      )
+    }
+
+    var offsetX = currentOffsetX
+    while (offsetX >= indentStepPx && indent < safeMaxIndent) {
+      indent += 1
+      offsetX -= indentStepPx
+    }
+    while (offsetX <= -indentStepPx && indent > 0) {
+      indent -= 1
+      offsetX += indentStepPx
+    }
+
+    val minOffset = if (indent == 0) 0f else -indentStepPx
+    val maxOffset = if (indent >= safeMaxIndent) maxOverscrollPx.coerceAtLeast(0f) else indentStepPx
+    val clampedOffsetX = offsetX.coerceIn(minOffset, maxOffset)
+
+    return ChecklistIndentDragStepResult(
+      indentLevel = indent,
+      remainingOffsetX = clampedOffsetX,
+      indentDelta = indent - currentIndentLevel,
+    )
   }
 
   /**
    * Adjusts the nesting [NoteChecklistItem.indentLevel] of the checklist item with [itemId] by [delta]
-   * (clamped to `>= 0`).
+   * (clamped to `0..maxIndentLevel`).
    */
   fun adjustChecklistItemIndent(
     note: NoteItem,
     itemId: String,
     delta: Int,
+    maxIndentLevel: Int = MAX_CHECKLIST_INDENT_LEVEL,
   ): NoteItem {
     if (delta == 0) return note
+    val safeMax = maxIndentLevel.coerceAtLeast(0)
     return note.copy(
       checklistItems = note.checklistItems.map { item ->
         if (item.id == itemId) {
-          item.copy(indentLevel = (item.indentLevel + delta).coerceAtLeast(0))
+          item.copy(indentLevel = (item.indentLevel + delta).coerceIn(0, safeMax))
         } else {
           item
         }

@@ -593,4 +593,98 @@ class CalendarEngineTest {
     assertTrue(CalendarWidgets.toggleEventFavoriteFromWidget(null, inst2.id, repo))
     assertFalse("device_ev_20_99" in repo.getFavoriteEventKeys())
   }
+
+  @Test
+  fun customRecurrence_supportsMultiWeekdayIntervalsMonthlyModesUntilDateAndOccurrenceCounts() {
+    // 1. Every 2 weeks on Mon, Wed, Fri ending after 5 occurrences (starting Wed Nov 25, 2026)
+    val startWed = CalendarDay(2026, 11, 25) // Wednesday
+    val customWeeklyRule = CustomRecurrenceRule(
+      interval = 2,
+      frequency = CustomRecurrenceFrequency.WEEK,
+      daysOfWeek = setOf(Calendar.MONDAY, Calendar.WEDNESDAY, Calendar.FRIDAY),
+      endMode = RecurrenceEndMode.AFTER_OCCURRENCES,
+      maxOccurrences = 5,
+    )
+    val customWeeklyEvent = CalendarEvent(
+      id = "ev_custom_weekly",
+      title = "PT Rehab Session",
+      startMillis = startWed.withTime(16, 0),
+      endMillis = startWed.withTime(17, 0),
+      customRecurrence = customWeeklyRule,
+    )
+
+    // Week 0 (Nov 22..28): Wed Nov 25 (#1), Fri Nov 27 (#2); Mon Nov 23 is before startWed -> null
+    assertNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 11, 23)))
+    assertNotNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 11, 25)))
+    assertNotNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 11, 27)))
+
+    // Week 1 (Nov 29..Dec 5): skipped because interval == 2
+    assertNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 11, 30)))
+    assertNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 12, 2)))
+    assertNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 12, 4)))
+
+    // Week 2 (Dec 6..12): Mon Dec 7 (#3), Wed Dec 9 (#4), Fri Dec 11 (#5) -> hits maxOccurrences = 5!
+    assertNotNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 12, 7)))
+    assertNotNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 12, 9)))
+    assertNotNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 12, 11)))
+
+    // Week 4 (Dec 20..26): Mon Dec 21 would be #6 -> null because maxOccurrences == 5!
+    assertNull(CalendarEngine.occurrenceForDay(customWeeklyEvent, CalendarDay(2026, 12, 21)))
+
+    // 2. End On Date (On Dec 28, 2026): Every 3 days starting Nov 28, 2026 until Dec 4, 2026
+    val satNov28 = CalendarDay(2026, 11, 28)
+    val untilRule = CustomRecurrenceRule(
+      interval = 3,
+      frequency = CustomRecurrenceFrequency.DAY,
+      endMode = RecurrenceEndMode.ON_DATE,
+      endDateKey = "2026-12-04",
+    )
+    val untilEvent = CalendarEvent(
+      id = "ev_until",
+      title = "Medication Check",
+      startMillis = satNov28.withTime(9, 0),
+      endMillis = satNov28.withTime(9, 30),
+      customRecurrence = untilRule,
+    )
+    assertNotNull(CalendarEngine.occurrenceForDay(untilEvent, CalendarDay(2026, 11, 28)))
+    assertNotNull(CalendarEngine.occurrenceForDay(untilEvent, CalendarDay(2026, 12, 1)))
+    assertNotNull(CalendarEngine.occurrenceForDay(untilEvent, CalendarDay(2026, 12, 4))) // Inclusive end date
+    assertNull(CalendarEngine.occurrenceForDay(untilEvent, CalendarDay(2026, 12, 7))) // Past end date
+
+    // 3. Monthly on the 4th Saturday (Nov 28, 2026 -> Dec 26, 2026 -> Jan 23, 2027)
+    val nthMonthlyRule = CustomRecurrenceRule(
+      interval = 1,
+      frequency = CustomRecurrenceFrequency.MONTH,
+      monthlyMode = CustomRecurrenceMonthlyMode.NTH_WEEKDAY,
+      monthlyOrdinal = 4,
+      monthlyDayOfWeek = Calendar.SATURDAY,
+      endMode = RecurrenceEndMode.NEVER,
+    )
+    val nthMonthlyEvent = CalendarEvent(
+      id = "ev_nth_sat",
+      title = "Repair Cafe",
+      startMillis = satNov28.withTime(10, 0),
+      endMillis = satNov28.withTime(13, 0),
+      customRecurrence = nthMonthlyRule,
+    )
+    assertNotNull(CalendarEngine.occurrenceForDay(nthMonthlyEvent, CalendarDay(2026, 11, 28)))
+    assertNotNull(CalendarEngine.occurrenceForDay(nthMonthlyEvent, CalendarDay(2026, 12, 26)))
+    assertNull(CalendarEngine.occurrenceForDay(nthMonthlyEvent, CalendarDay(2026, 12, 28)))
+    assertNotNull(CalendarEngine.occurrenceForDay(nthMonthlyEvent, CalendarDay(2027, 1, 23)))
+
+    // 4. JSON + ICS + RRULE round-trip preserves custom recurrence fields
+    val jsonRoundTripped = CalendarEvent.fromJson(customWeeklyEvent.toJson())
+    assertEquals(customWeeklyRule, jsonRoundTripped.customRecurrence)
+    assertTrue(jsonRoundTripped.recurrenceLabel.contains("Every 2 weeks on Mon, Wed, Fri"))
+    assertTrue(jsonRoundTripped.recurrenceLabel.contains("5 occurrences"))
+
+    val icsExported = CalendarEngine.exportEventsToIcs(listOf(customWeeklyEvent, untilEvent))
+    assertTrue(icsExported.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;COUNT=5"))
+    assertTrue(icsExported.contains("RRULE:FREQ=DAILY;INTERVAL=3;UNTIL=20261204T235959Z"))
+
+    val icsImported = CalendarEngine.importEventsFromIcs(icsExported)
+    assertEquals(2, icsImported.size)
+    assertEquals(customWeeklyRule, icsImported[0].customRecurrence)
+    assertEquals(untilRule, icsImported[1].customRecurrence)
+  }
 }

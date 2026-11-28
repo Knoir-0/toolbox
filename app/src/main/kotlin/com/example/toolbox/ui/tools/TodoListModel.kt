@@ -165,15 +165,33 @@ data class TodoRecurrenceRule(
   val interval: Int = 1,
   val unit: TodoRecurrenceUnit = TodoRecurrenceUnit.DAY,
   val presetLabel: String? = null,
+  val daysOfWeek: Set<Int> = emptySet(),
+  val monthlyMode: CustomRecurrenceMonthlyMode = CustomRecurrenceMonthlyMode.DAY_OF_MONTH,
+  val monthlyOrdinal: Int? = null,
+  val monthlyDayOfWeek: Int? = null,
+  val endMode: RecurrenceEndMode = RecurrenceEndMode.NEVER,
+  val endDateKey: String? = null,
+  val maxOccurrences: Int? = null,
+  val completedOccurrences: Int = 0,
+  val isExplicitCustom: Boolean = false,
 ) {
+  val normalizedDaysOfWeek: List<Int>
+    get() = daysOfWeek.filter { it in Calendar.SUNDAY..Calendar.SATURDAY }.distinct().sorted()
+
+  val isCustomConfigured: Boolean
+    get() = isExplicitCustom ||
+      normalizedDaysOfWeek.isNotEmpty() ||
+      monthlyMode != CustomRecurrenceMonthlyMode.DAY_OF_MONTH ||
+      endMode != RecurrenceEndMode.NEVER
+
   /**
    * Computes the next scheduled timestamp starting from [fromMillis] (typically completion time).
    */
   fun nextScheduledAtMillis(fromMillis: Long = System.currentTimeMillis()): Long {
     val cal = Calendar.getInstance().apply { timeInMillis = fromMillis }
     val safeInterval = interval.coerceAtLeast(1)
-    when (unit) {
-      TodoRecurrenceUnit.WEEKDAYS -> {
+    when {
+      unit == TodoRecurrenceUnit.WEEKDAYS -> {
         var remaining = safeInterval
         while (remaining > 0) {
           cal.add(Calendar.DAY_OF_YEAR, 1)
@@ -183,6 +201,40 @@ data class TodoRecurrenceRule(
           }
         }
       }
+      unit == TodoRecurrenceUnit.WEEK && normalizedDaysOfWeek.isNotEmpty() -> {
+        val sortedDays = normalizedDaysOfWeek
+        val currentDow = cal.get(Calendar.DAY_OF_WEEK)
+        val nextInSameWeek = sortedDays.firstOrNull { it > currentDow }
+        if (nextInSameWeek != null) {
+          cal.add(Calendar.DAY_OF_YEAR, nextInSameWeek - currentDow)
+        } else {
+          val daysSinceSunday = (currentDow - Calendar.SUNDAY).coerceIn(0, 6)
+          val daysToTargetWeekSunday = (safeInterval * 7) - daysSinceSunday
+          val targetOffsetFromSunday = sortedDays.first() - Calendar.SUNDAY
+          cal.add(Calendar.DAY_OF_YEAR, daysToTargetWeekSunday + targetOffsetFromSunday)
+        }
+      }
+      unit == TodoRecurrenceUnit.MONTH && monthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY -> {
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val minute = cal.get(Calendar.MINUTE)
+        val startDay = CalendarDay.fromCalendar(cal)
+        val ord = monthlyOrdinal ?: CustomRecurrenceEngine.weekdayOrdinalInMonth(startDay)
+        val dow = monthlyDayOfWeek ?: startDay.dayOfWeek
+        var probe = CalendarDay(startDay.year, startDay.month, 1).plusMonths(safeInterval)
+        var resolvedDay: CalendarDay? = null
+        repeat(12) {
+          val dom = CustomRecurrenceEngine.resolveMonthlyWeekdayDay(probe.year, probe.month, dow, ord)
+          if (dom != null) {
+            resolvedDay = CalendarDay(probe.year, probe.month, dom)
+            return@repeat
+          }
+          probe = CalendarDay(probe.year, probe.month, 1).plusMonths(safeInterval)
+        }
+        if (resolvedDay != null) {
+          return resolvedDay.withTime(hour, minute)
+        }
+        cal.add(Calendar.MONTH, safeInterval)
+      }
       else -> {
         cal.add(unit.calendarField, safeInterval)
       }
@@ -190,9 +242,162 @@ data class TodoRecurrenceRule(
     return cal.timeInMillis
   }
 
-  fun formatLabel(): String {
+  /**
+   * Computes the next scheduled timestamp after completing [task] at [nowMillis], preserving the
+   * task's scheduled time-of-day when weekday or monthly-weekday rules are configured.
+   */
+  fun nextOccurrenceForTaskCompletion(
+    task: TodoItem,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Long {
+    val scheduledAt = task.scheduledAtMillis
+    if (
+      scheduledAt != null &&
+      (normalizedDaysOfWeek.isNotEmpty() || monthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY)
+    ) {
+      val schedCal = Calendar.getInstance().apply { timeInMillis = scheduledAt }
+      val schedHour = schedCal.get(Calendar.HOUR_OF_DAY)
+      val schedMin = schedCal.get(Calendar.MINUTE)
+      val baseDateMillis = maxOf(nowMillis, scheduledAt)
+      val baseDay = CalendarDay.fromMillis(baseDateMillis)
+      val anchoredMillis = baseDay.withTime(schedHour, schedMin)
+      return nextScheduledAtMillis(anchoredMillis)
+    }
+    return nextScheduledAtMillis(nowMillis)
+  }
+
+  /**
+   * Aligns [currentStartMillis] when applying a custom recurrence rule in the schedule panel so
+   * weekday/monthly-weekday selections land on their first matching date while keeping the chosen time.
+   */
+  fun alignStartMillisForSchedule(
+    currentStartMillis: Long,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Long {
+    val cal = Calendar.getInstance().apply { timeInMillis = currentStartMillis }
+    val hour = cal.get(Calendar.HOUR_OF_DAY)
+    val minute = cal.get(Calendar.MINUTE)
+    val anchorDay = CalendarDay.fromMillis(currentStartMillis)
+    return when {
+      unit == TodoRecurrenceUnit.WEEK && normalizedDaysOfWeek.isNotEmpty() -> {
+        val matchedDay = CustomRecurrenceEngine.firstMatchingDayOnOrAfter(
+          anchorDay = anchorDay,
+          rule = toCustomRecurrenceRule(anchorDay),
+        )
+        matchedDay.withTime(hour, minute)
+      }
+      unit == TodoRecurrenceUnit.MONTH && monthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY -> {
+        val matchedDay = CustomRecurrenceEngine.firstMatchingDayOnOrAfter(
+          anchorDay = anchorDay,
+          rule = toCustomRecurrenceRule(anchorDay),
+        )
+        matchedDay.withTime(hour, minute)
+      }
+      currentStartMillis <= nowMillis -> nextScheduledAtMillis(nowMillis)
+      else -> currentStartMillis
+    }
+  }
+
+  /**
+   * Returns `true` if the recurring task should schedule another occurrence at [nextScheduledMillis]
+   * after reaching [nextCompletedOccurrences] completions; `false` once `ON_DATE` or `AFTER_OCCURRENCES` ends.
+   */
+  fun shouldContinueRecurring(
+    nextScheduledMillis: Long,
+    nextCompletedOccurrences: Int,
+  ): Boolean {
+    when (endMode) {
+      RecurrenceEndMode.NEVER -> return true
+      RecurrenceEndMode.AFTER_OCCURRENCES -> {
+        val maxCount = (maxOccurrences ?: 1).coerceAtLeast(1)
+        return nextCompletedOccurrences < maxCount
+      }
+      RecurrenceEndMode.ON_DATE -> {
+        val endDay = CalendarDay.fromDateKeyOrNull(endDateKey) ?: return true
+        return CalendarDay.fromMillis(nextScheduledMillis) <= endDay
+      }
+    }
+  }
+
+  fun toCustomRecurrenceRule(
+    anchorDay: CalendarDay,
+    adjustRemainingOccurrences: Boolean = false,
+  ): CustomRecurrenceRule {
+    val freq = when (unit) {
+      TodoRecurrenceUnit.MINUTE -> CustomRecurrenceFrequency.MINUTE
+      TodoRecurrenceUnit.HOUR -> CustomRecurrenceFrequency.HOUR
+      TodoRecurrenceUnit.DAY -> CustomRecurrenceFrequency.DAY
+      TodoRecurrenceUnit.WEEK -> CustomRecurrenceFrequency.WEEK
+      TodoRecurrenceUnit.WEEKDAYS -> CustomRecurrenceFrequency.WEEK
+      TodoRecurrenceUnit.MONTH -> CustomRecurrenceFrequency.MONTH
+      TodoRecurrenceUnit.YEAR -> CustomRecurrenceFrequency.YEAR
+    }
+    val resolvedDays = when {
+      unit == TodoRecurrenceUnit.WEEKDAYS -> CustomRecurrenceEngine.WEEKDAY_DAYS_SET
+      unit == TodoRecurrenceUnit.WEEK -> normalizedDaysOfWeek.toSet().ifEmpty { setOf(anchorDay.dayOfWeek) }
+      else -> emptySet()
+    }
+    val resolvedMaxOccurrences = if (endMode == RecurrenceEndMode.AFTER_OCCURRENCES) {
+      val total = (maxOccurrences ?: 1).coerceIn(1, 999)
+      if (adjustRemainingOccurrences) {
+        (total - completedOccurrences).coerceAtLeast(1)
+      } else {
+        total
+      }
+    } else {
+      null
+    }
+    return CustomRecurrenceRule(
+      interval = interval.coerceIn(1, 999),
+      frequency = freq,
+      daysOfWeek = resolvedDays,
+      monthlyMode = monthlyMode,
+      monthlyOrdinal = monthlyOrdinal,
+      monthlyDayOfWeek = monthlyDayOfWeek,
+      endMode = endMode,
+      endDateKey = endDateKey,
+      maxOccurrences = resolvedMaxOccurrences,
+    )
+  }
+
+  fun toCalendarRecurrencePair(
+    anchorDay: CalendarDay,
+  ): Pair<CalendarRecurrence, CustomRecurrenceRule?> {
+    if (unit == TodoRecurrenceUnit.MINUTE || unit == TodoRecurrenceUnit.HOUR) {
+      return CalendarRecurrence.NONE to null
+    }
+    if (
+      endMode == RecurrenceEndMode.AFTER_OCCURRENCES &&
+      completedOccurrences >= (maxOccurrences ?: 1).coerceAtLeast(1)
+    ) {
+      return CalendarRecurrence.NONE to null
+    }
+    if (
+      endMode == RecurrenceEndMode.NEVER &&
+      normalizedDaysOfWeek.isEmpty() &&
+      monthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH
+    ) {
+      when {
+        unit == TodoRecurrenceUnit.DAY && interval == 1 -> return CalendarRecurrence.DAILY to null
+        unit == TodoRecurrenceUnit.WEEK && interval == 1 -> return CalendarRecurrence.WEEKLY to null
+        unit == TodoRecurrenceUnit.WEEK && interval == 2 -> return CalendarRecurrence.BIWEEKLY to null
+        unit == TodoRecurrenceUnit.WEEKDAYS && interval == 1 -> return CalendarRecurrence.WEEKDAYS to null
+        unit == TodoRecurrenceUnit.MONTH && interval == 1 -> return CalendarRecurrence.MONTHLY to null
+        unit == TodoRecurrenceUnit.YEAR && interval == 1 -> return CalendarRecurrence.YEARLY to null
+      }
+    }
+    return CalendarRecurrence.NONE to toCustomRecurrenceRule(
+      anchorDay = anchorDay,
+      adjustRemainingOccurrences = true,
+    )
+  }
+
+  fun formatLabel(anchorDay: CalendarDay? = null): String {
+    if (isCustomConfigured) {
+      return toCustomRecurrenceRule(anchorDay ?: CalendarDay.today()).formatLabel(anchorDay)
+    }
     if (unit == TodoRecurrenceUnit.WEEKDAYS) {
-      return "Every weekday (Mon–Fri)"
+      return if (interval <= 1) "Every weekday (Mon–Fri)" else "Every $interval weekdays"
     }
     if (!presetLabel.isNullOrBlank()) {
       return "Every $presetLabel"
@@ -213,7 +418,10 @@ data class TodoRecurrenceRule(
     }
   }
 
-  fun formatShortLabel(): String {
+  fun formatShortLabel(anchorDay: CalendarDay? = null): String {
+    if (isCustomConfigured) {
+      return toCustomRecurrenceRule(anchorDay ?: CalendarDay.today()).formatShortLabel(anchorDay)
+    }
     if (unit == TodoRecurrenceUnit.WEEKDAYS) {
       return "Weekdays"
     }
@@ -242,6 +450,35 @@ data class TodoRecurrenceRule(
     if (!presetLabel.isNullOrBlank()) {
       put("presetLabel", presetLabel)
     }
+    if (normalizedDaysOfWeek.isNotEmpty()) {
+      val arr = JSONArray()
+      normalizedDaysOfWeek.forEach { arr.put(it) }
+      put("daysOfWeek", arr)
+    }
+    if (monthlyMode != CustomRecurrenceMonthlyMode.DAY_OF_MONTH) {
+      put("monthlyMode", monthlyMode.name)
+    }
+    if (monthlyOrdinal != null) {
+      put("monthlyOrdinal", monthlyOrdinal)
+    }
+    if (monthlyDayOfWeek != null) {
+      put("monthlyDayOfWeek", monthlyDayOfWeek)
+    }
+    if (endMode != RecurrenceEndMode.NEVER) {
+      put("endMode", endMode.name)
+    }
+    if (!endDateKey.isNullOrBlank()) {
+      put("endDateKey", endDateKey)
+    }
+    if (maxOccurrences != null) {
+      put("maxOccurrences", maxOccurrences.coerceAtLeast(1))
+    }
+    if (completedOccurrences > 0) {
+      put("completedOccurrences", completedOccurrences)
+    }
+    if (isExplicitCustom) {
+      put("isExplicitCustom", true)
+    }
   }
 
   companion object {
@@ -259,19 +496,87 @@ data class TodoRecurrenceRule(
       )
     }
 
+    fun fromCustomRecurrenceRule(rule: CustomRecurrenceRule): TodoRecurrenceRule {
+      val unit = when (rule.frequency) {
+        CustomRecurrenceFrequency.MINUTE -> TodoRecurrenceUnit.MINUTE
+        CustomRecurrenceFrequency.HOUR -> TodoRecurrenceUnit.HOUR
+        CustomRecurrenceFrequency.DAY -> TodoRecurrenceUnit.DAY
+        CustomRecurrenceFrequency.WEEK -> TodoRecurrenceUnit.WEEK
+        CustomRecurrenceFrequency.MONTH -> TodoRecurrenceUnit.MONTH
+        CustomRecurrenceFrequency.YEAR -> TodoRecurrenceUnit.YEAR
+      }
+      return TodoRecurrenceRule(
+        interval = rule.safeInterval,
+        unit = unit,
+        presetLabel = null,
+        daysOfWeek = if (unit == TodoRecurrenceUnit.WEEK) rule.normalizedDaysOfWeek.toSet() else emptySet(),
+        monthlyMode = if (unit == TodoRecurrenceUnit.MONTH) rule.monthlyMode else CustomRecurrenceMonthlyMode.DAY_OF_MONTH,
+        monthlyOrdinal = if (unit == TodoRecurrenceUnit.MONTH) rule.monthlyOrdinal else null,
+        monthlyDayOfWeek = if (unit == TodoRecurrenceUnit.MONTH) rule.monthlyDayOfWeek else null,
+        endMode = rule.endMode,
+        endDateKey = if (rule.endMode == RecurrenceEndMode.ON_DATE) rule.endDateKey else null,
+        maxOccurrences = if (rule.endMode == RecurrenceEndMode.AFTER_OCCURRENCES) rule.safeMaxOccurrences else null,
+        completedOccurrences = 0,
+        isExplicitCustom = true,
+      )
+    }
+
     fun fromJson(json: JSONObject?): TodoRecurrenceRule? {
       if (json == null) return null
-      val unit = TodoRecurrenceUnit.fromNameOrNull(json.optString("unit", null)) ?: return null
+      val unit = TodoRecurrenceUnit.fromNameOrNull(json.optString("unit", "")) ?: return null
       val interval = json.optInt("interval", 1).coerceAtLeast(1)
       val presetLabel = if (json.has("presetLabel") && !json.isNull("presetLabel")) {
         json.optString("presetLabel").takeIf { it.isNotBlank() }
       } else {
         null
       }
+      val days = mutableSetOf<Int>()
+      val daysArr = json.optJSONArray("daysOfWeek")
+      if (daysArr != null) {
+        for (i in 0 until daysArr.length()) {
+          val d = daysArr.optInt(i, -1)
+          if (d in Calendar.SUNDAY..Calendar.SATURDAY) {
+            days.add(d)
+          }
+        }
+      }
+      val monthlyMode = CustomRecurrenceMonthlyMode.fromNameOrDefault(json.optString("monthlyMode", ""))
+      val monthlyOrdinal = if (json.has("monthlyOrdinal") && !json.isNull("monthlyOrdinal")) {
+        json.optInt("monthlyOrdinal")
+      } else {
+        null
+      }
+      val monthlyDayOfWeek = if (json.has("monthlyDayOfWeek") && !json.isNull("monthlyDayOfWeek")) {
+        json.optInt("monthlyDayOfWeek").takeIf { it in Calendar.SUNDAY..Calendar.SATURDAY }
+      } else {
+        null
+      }
+      val endMode = RecurrenceEndMode.fromNameOrDefault(json.optString("endMode", ""))
+      val endDateKey = if (json.has("endDateKey") && !json.isNull("endDateKey")) {
+        json.optString("endDateKey").takeIf { CalendarDay.fromDateKeyOrNull(it) != null }
+      } else {
+        null
+      }
+      val maxOccurrences = if (json.has("maxOccurrences") && !json.isNull("maxOccurrences")) {
+        json.optInt("maxOccurrences", 1).coerceAtLeast(1)
+      } else {
+        null
+      }
+      val completedOccurrences = json.optInt("completedOccurrences", 0).coerceAtLeast(0)
+      val isExplicitCustom = json.optBoolean("isExplicitCustom", false)
       return TodoRecurrenceRule(
         interval = interval,
         unit = unit,
         presetLabel = presetLabel,
+        daysOfWeek = days,
+        monthlyMode = monthlyMode,
+        monthlyOrdinal = monthlyOrdinal,
+        monthlyDayOfWeek = monthlyDayOfWeek,
+        endMode = endMode,
+        endDateKey = endDateKey,
+        maxOccurrences = maxOccurrences,
+        completedOccurrences = completedOccurrences,
+        isExplicitCustom = isExplicitCustom,
       )
     }
   }
@@ -1952,32 +2257,36 @@ object TodoListEngine {
     val task = snapshot.tasks.firstOrNull { it.id == taskId } ?: return snapshot
     val rule = task.recurrenceRule
     if (rule != null) {
-      val nextStart = rule.nextScheduledAtMillis(nowMillis)
-      val duration = if (
-        task.scheduledAtMillis != null &&
-        task.scheduledEndMillis != null &&
-        task.scheduledEndMillis > task.scheduledAtMillis
-      ) {
-        task.scheduledEndMillis - task.scheduledAtMillis
-      } else {
-        null
+      val nextCompleted = rule.completedOccurrences + 1
+      val nextStart = rule.nextOccurrenceForTaskCompletion(task, nowMillis)
+      if (rule.shouldContinueRecurring(nextStart, nextCompleted)) {
+        val duration = if (
+          task.scheduledAtMillis != null &&
+          task.scheduledEndMillis != null &&
+          task.scheduledEndMillis > task.scheduledAtMillis
+        ) {
+          task.scheduledEndMillis - task.scheduledAtMillis
+        } else {
+          null
+        }
+        val rescheduledTask = task.copy(
+          scheduledAtMillis = nextStart,
+          scheduledEndMillis = duration?.let { nextStart + it },
+          notifiedAtScheduleMillis = null,
+          recurrenceRule = rule.copy(completedOccurrences = nextCompleted),
+          subtasks = setAllSubTasksCompletedRecursive(task.subtasks, false),
+        )
+        val completedOccurrence = task.copy(
+          id = "${task.id}_completed_$nowMillis",
+          isSubtasksCollapsed = true,
+          subtasks = setAllSubTasksCompletedRecursive(task.subtasks, true),
+        )
+        return snapshot.copy(
+          tasks = snapshot.tasks.map { if (it.id == taskId) rescheduledTask else it },
+          completedToday = snapshot.completedToday + 1,
+          completedTasks = listOf(completedOccurrence) + snapshot.completedTasks,
+        )
       }
-      val rescheduledTask = task.copy(
-        scheduledAtMillis = nextStart,
-        scheduledEndMillis = duration?.let { nextStart + it },
-        notifiedAtScheduleMillis = null,
-        subtasks = setAllSubTasksCompletedRecursive(task.subtasks, false),
-      )
-      val completedOccurrence = task.copy(
-        id = "${task.id}_completed_$nowMillis",
-        isSubtasksCollapsed = true,
-        subtasks = setAllSubTasksCompletedRecursive(task.subtasks, true),
-      )
-      return snapshot.copy(
-        tasks = snapshot.tasks.map { if (it.id == taskId) rescheduledTask else it },
-        completedToday = snapshot.completedToday + 1,
-        completedTasks = listOf(completedOccurrence) + snapshot.completedTasks,
-      )
     }
 
     val updatedTasks = snapshot.tasks.filter { it.id != taskId }
@@ -1994,7 +2303,8 @@ object TodoListEngine {
 
   /**
    * Completes multiple active tasks by [taskIds].
-   * Recurring tasks automatically reschedule to their next occurrence at [nowMillis].
+   * Recurring tasks automatically reschedule to their next occurrence at [nowMillis] unless their
+   * configured end date or maximum occurrence count has been reached.
    */
   fun completeTasks(
     snapshot: TodoHistorySnapshot,
@@ -2010,22 +2320,28 @@ object TodoListEngine {
       } else {
         val rule = task.recurrenceRule
         if (rule != null) {
-          val nextStart = rule.nextScheduledAtMillis(nowMillis)
-          val duration = if (
-            task.scheduledAtMillis != null &&
-            task.scheduledEndMillis != null &&
-            task.scheduledEndMillis > task.scheduledAtMillis
-          ) {
-            task.scheduledEndMillis - task.scheduledAtMillis
+          val nextCompleted = rule.completedOccurrences + 1
+          val nextStart = rule.nextOccurrenceForTaskCompletion(task, nowMillis)
+          if (rule.shouldContinueRecurring(nextStart, nextCompleted)) {
+            val duration = if (
+              task.scheduledAtMillis != null &&
+              task.scheduledEndMillis != null &&
+              task.scheduledEndMillis > task.scheduledAtMillis
+            ) {
+              task.scheduledEndMillis - task.scheduledAtMillis
+            } else {
+              null
+            }
+            task.copy(
+              scheduledAtMillis = nextStart,
+              scheduledEndMillis = duration?.let { nextStart + it },
+              notifiedAtScheduleMillis = null,
+              recurrenceRule = rule.copy(completedOccurrences = nextCompleted),
+              subtasks = setAllSubTasksCompletedRecursive(task.subtasks, false),
+            )
           } else {
             null
           }
-          task.copy(
-            scheduledAtMillis = nextStart,
-            scheduledEndMillis = duration?.let { nextStart + it },
-            notifiedAtScheduleMillis = null,
-            subtasks = setAllSubTasksCompletedRecursive(task.subtasks, false),
-          )
         } else {
           null
         }

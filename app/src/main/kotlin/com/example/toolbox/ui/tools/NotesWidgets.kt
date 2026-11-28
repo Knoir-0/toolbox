@@ -507,8 +507,9 @@ object NotesWidgets {
         }
       }
       return itemsToPreview.take(4).joinToString("\n") { item ->
+        val indent = "  ".repeat(item.indentLevel.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL))
         val mark = if (item.isChecked) "✓" else "☐"
-        "$mark ${item.text.trim()}"
+        "$indent$mark ${item.text.trim()}"
       }
     } else {
       val trimmedContent = note.content.trim()

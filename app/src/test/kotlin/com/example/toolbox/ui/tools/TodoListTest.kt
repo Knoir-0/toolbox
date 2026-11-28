@@ -1375,4 +1375,88 @@ class TodoListTest {
       com.example.toolbox.ui.main.resetAllSettingsToDefaults(repo)
     }
   }
+
+  @Test
+  fun customRecurrenceTask_stepsAcrossSelectedWeekdaysAndStopsAtMaxOccurrencesOrEndDate() {
+    // 1. Repeats every 2 weeks on Mon & Thu, ending after 3 occurrences
+    val monNov23 = CalendarDay(2026, 11, 23) // Monday
+    val customRule = TodoRecurrenceRule.fromCustomRecurrenceRule(
+      CustomRecurrenceRule(
+        interval = 2,
+        frequency = CustomRecurrenceFrequency.WEEK,
+        daysOfWeek = setOf(Calendar.MONDAY, Calendar.THURSDAY),
+        endMode = RecurrenceEndMode.AFTER_OCCURRENCES,
+        maxOccurrences = 3,
+      )
+    )
+    val task = TodoItem(
+      id = "todo_custom_wk",
+      title = "Calibrate bench power supply",
+      scheduledAtMillis = monNov23.withTime(9, 30),
+      recurrenceRule = customRule,
+    )
+
+    // Verify JSON round-trip and Calendar projection
+    val restored = TodoItem.fromJson(task.toJson())
+    assertEquals(customRule, restored.recurrenceRule)
+    val projectedEvents = CalendarEngine.projectTodoTasksToCalendarEvents(listOf(task))
+    assertEquals(1, projectedEvents.size)
+    assertNotNull(CalendarEngine.occurrenceForDay(projectedEvents.first(), CalendarDay(2026, 11, 23))) // #1 Mon
+    assertNotNull(CalendarEngine.occurrenceForDay(projectedEvents.first(), CalendarDay(2026, 11, 26))) // #2 Thu
+    assertNull(CalendarEngine.occurrenceForDay(projectedEvents.first(), CalendarDay(2026, 11, 30))) // Skipped week
+    assertNotNull(CalendarEngine.occurrenceForDay(projectedEvents.first(), CalendarDay(2026, 12, 7))) // #3 Mon
+    assertNull(CalendarEngine.occurrenceForDay(projectedEvents.first(), CalendarDay(2026, 12, 10))) // Past 3rd occurrence
+
+    // Completion #1 on Monday Nov 23 -> reschedules to Thursday Nov 26 at 9:30 AM (same week!)
+    var snap = TodoHistorySnapshot(tasks = listOf(task), completedToday = 0)
+    snap = TodoListEngine.completeTask(snap, "todo_custom_wk", nowMillis = monNov23.withTime(10, 0))
+    assertEquals(1, snap.tasks.size)
+    assertEquals(CalendarDay(2026, 11, 26).withTime(9, 30), snap.tasks.first().scheduledAtMillis)
+    assertEquals(1, snap.tasks.first().recurrenceRule?.completedOccurrences)
+
+    // Completion #2 on Thursday Nov 26 -> jumps 2 weeks to Monday Dec 7 at 9:30 AM!
+    snap = TodoListEngine.completeTask(
+      snap,
+      "todo_custom_wk",
+      nowMillis = CalendarDay(2026, 11, 26).withTime(10, 0),
+    )
+    assertEquals(1, snap.tasks.size)
+    assertEquals(CalendarDay(2026, 12, 7).withTime(9, 30), snap.tasks.first().scheduledAtMillis)
+    assertEquals(2, snap.tasks.first().recurrenceRule?.completedOccurrences)
+
+    // Completion #3 on Monday Dec 7 -> reaches maxOccurrences = 3, so recurrence finishes & task moves to completed!
+    snap = TodoListEngine.completeTask(
+      snap,
+      "todo_custom_wk",
+      nowMillis = CalendarDay(2026, 12, 7).withTime(10, 0),
+    )
+    assertTrue(snap.tasks.isEmpty())
+    assertEquals(3, snap.completedToday)
+
+    // 2. End On Date ("On Dec 28, 2026"): Weekly task stops rescheduling once next occurrence exceeds end date
+    val satDec26 = CalendarDay(2026, 12, 26)
+    val onDateRule = TodoRecurrenceRule.fromCustomRecurrenceRule(
+      CustomRecurrenceRule(
+        interval = 1,
+        frequency = CustomRecurrenceFrequency.WEEK,
+        daysOfWeek = setOf(Calendar.SATURDAY),
+        endMode = RecurrenceEndMode.ON_DATE,
+        endDateKey = "2026-12-28",
+      )
+    )
+    val endDateTask = TodoItem(
+      id = "todo_end_date",
+      title = "Backup NAS snapshots",
+      scheduledAtMillis = satDec26.withTime(18, 0),
+      recurrenceRule = onDateRule,
+    )
+    // Next Saturday would be Jan 2, 2027 (> Dec 28, 2026), so completing Dec 26 finishes the series!
+    val afterEndDateComplete = TodoListEngine.completeTask(
+      TodoHistorySnapshot(tasks = listOf(endDateTask), completedToday = 0),
+      "todo_end_date",
+      nowMillis = satDec26.withTime(19, 0),
+    )
+    assertTrue(afterEndDateComplete.tasks.isEmpty())
+    assertEquals(1, afterEndDateComplete.completedTasks.size)
+  }
 }

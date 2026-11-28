@@ -363,8 +363,8 @@ object MusicPlayerWidgets {
     context: Context? = null,
     session: MusicPlaybackSession? = MusicPlayerEngine.getActivePlaybackSession()?.takeIf { !it.isReleased },
     externalMedia: SystemMediaPlayingInfo? = run {
-      val internalActive = session?.let { it.isPlaying && it.currentTrack != null } == true
-      if (!internalActive && context != null && MusicPlayerEngine.externalSystemMediaInfo == null && MusicPlayerEngine.isMusicPlayingOverride != true) {
+      val internalOwnsMedia = session?.isActiveSystemMediaPlayer == true
+      if (!internalOwnsMedia && context != null && MusicPlayerEngine.externalSystemMediaInfo == null && MusicPlayerEngine.isMusicPlayingOverride != true) {
         try {
           MusicPlayerEngine.syncExternalSystemMediaSessions(context)
         } catch (_: Throwable) {}
@@ -378,8 +378,13 @@ object MusicPlayerWidgets {
     val iconButtonBackgroundRes = resolveIconButtonBackgroundRes(hexagonIconButtons)
     val backgroundTexture = resolveBackgroundTexture(context)
     val internalPlaying = session?.let { it.isPlaying && it.currentTrack != null } == true
+    val internalOwnsMedia = session?.isActiveSystemMediaPlayer == true
 
-    if (!internalPlaying && externalMedia != null && MusicPlayerEngine.isMusicPlayingOverride != true) {
+    if (
+      externalMedia != null &&
+      MusicPlayerEngine.isMusicPlayingOverride != true &&
+      (!internalOwnsMedia || (!internalPlaying && externalMedia.isPlaying))
+    ) {
       val palette = externalMedia.palette
       val accentColor = palette.accentColor
       val accentArgb = colorToArgb(accentColor)
@@ -1656,6 +1661,7 @@ object MusicPlayerWidgets {
   fun handleWidgetAction(
     context: Context?,
     action: String?,
+    forceInternalSession: Boolean = false,
   ): Boolean {
     if (action.isNullOrBlank()) return false
     if (action == ACTION_WIDGET_REFRESH) {
@@ -1665,7 +1671,8 @@ object MusicPlayerWidgets {
 
     val existingSession = MusicPlayerEngine.getActivePlaybackSession()?.takeIf { !it.isReleased }
     val internalPlaying = existingSession?.let { it.isPlaying && it.currentTrack != null } == true
-    if (!internalPlaying && context != null && MusicPlayerEngine.externalSystemMediaInfo == null && MusicPlayerEngine.isMusicPlayingOverride != true) {
+    val internalOwnsMedia = existingSession?.isActiveSystemMediaPlayer == true
+    if (!forceInternalSession && !internalOwnsMedia && context != null && MusicPlayerEngine.externalSystemMediaInfo == null && MusicPlayerEngine.isMusicPlayingOverride != true) {
       try {
         MusicPlayerEngine.syncExternalSystemMediaSessions(context)
       } catch (_: Throwable) {}
@@ -1673,7 +1680,12 @@ object MusicPlayerWidgets {
     val external = MusicPlayerEngine.externalSystemMediaInfo
       ?.takeUnless { MusicPlayerEngine.isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
 
-    if (!internalPlaying && external != null && MusicPlayerEngine.isMusicPlayingOverride != true) {
+    if (
+      !forceInternalSession &&
+      external != null &&
+      MusicPlayerEngine.isMusicPlayingOverride != true &&
+      (!internalOwnsMedia || (!internalPlaying && external.isPlaying))
+    ) {
       val handledExternal = when (action) {
         MusicPlayerEngine.ACTION_MEDIA_PLAY,
         MusicPlayerEngine.ACTION_MEDIA_PAUSE,

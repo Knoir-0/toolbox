@@ -674,7 +674,7 @@ fun TodoListScreen(
     val defaultStart = task.scheduledAtMillis ?: (System.currentTimeMillis() + 3_600_000L)
     scheduleStartMillis = defaultStart
     scheduleRecurrenceRule = task.recurrenceRule
-    selectedSchedulePreset = task.recurrenceRule
+    selectedSchedulePreset = task.recurrenceRule?.takeIf { !it.isCustomConfigured }
       ?: TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr")
     schedulingTaskId = task.id
     isSchedulingBulk = false
@@ -1368,7 +1368,7 @@ fun TodoListScreen(
                       val firstScheduledTask = selectedItemsList.firstOrNull { it.scheduledAtMillis != null }
                       scheduleStartMillis = firstScheduledTask?.scheduledAtMillis ?: (System.currentTimeMillis() + 3_600_000L)
                       scheduleRecurrenceRule = firstScheduledTask?.recurrenceRule
-                      selectedSchedulePreset = firstScheduledTask?.recurrenceRule
+                      selectedSchedulePreset = firstScheduledTask?.recurrenceRule?.takeIf { !it.isCustomConfigured }
                         ?: TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr")
                       schedulingTaskId = null
                       isSchedulingBulk = true
@@ -1517,7 +1517,7 @@ fun TodoListScreen(
                           val firstScheduledTask = selectedItemsList.firstOrNull { it.scheduledAtMillis != null }
                           scheduleStartMillis = firstScheduledTask?.scheduledAtMillis ?: (System.currentTimeMillis() + 3_600_000L)
                           scheduleRecurrenceRule = firstScheduledTask?.recurrenceRule
-                          selectedSchedulePreset = firstScheduledTask?.recurrenceRule
+                          selectedSchedulePreset = firstScheduledTask?.recurrenceRule?.takeIf { !it.isCustomConfigured }
                             ?: TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr")
                           schedulingTaskId = null
                           isSchedulingBulk = true
@@ -5379,11 +5379,12 @@ private fun ScheduleTaskPanel(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
+          val scheduleAnchorDay = CalendarDay.fromMillis(startMillis)
           val scheduleLabelText = TodoListEngine.formatScheduleLabel(
             scheduledAtMillis = startMillis,
             scheduledEndMillis = null,
           )
-          val recurrenceSummary = recurrenceRule?.let { " • ${it.formatLabel()}" } ?: ""
+          val recurrenceSummary = recurrenceRule?.let { " • ${it.formatLabel(scheduleAnchorDay)}" } ?: ""
           Text(
             text = "Scheduled: $scheduleLabelText$recurrenceSummary",
             style = MaterialTheme.typography.labelMedium,
@@ -5476,7 +5477,7 @@ private fun ScheduleTaskPanel(
                       addCalendarOffset(System.currentTimeMillis(), calField, amount),
                     )
                     onSelectedPresetChange(presetRule)
-                    if (recurrenceRule != null) {
+                    if (recurrenceRule != null && !recurrenceRule.isCustomConfigured) {
                       onRecurrenceRuleChange(presetRule)
                     }
                     onPresetSelected()
@@ -5505,6 +5506,7 @@ private fun ScheduleTaskPanel(
       }
 
       // Google Calendar-style Recurrence / Repeat Section
+      val activeAnchorDay = CalendarDay.fromMillis(startMillis)
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -5532,7 +5534,7 @@ private fun ScheduleTaskPanel(
           )
         }
         Text(
-          text = recurrenceRule?.formatLabel() ?: "Does not repeat",
+          text = recurrenceRule?.formatLabel(activeAnchorDay) ?: "Does not repeat",
           style = MaterialTheme.typography.labelSmall,
           fontWeight = FontWeight.SemiBold,
           color = if (recurrenceRule != null) {
@@ -5540,7 +5542,11 @@ private fun ScheduleTaskPanel(
           } else {
             MaterialTheme.colorScheme.onSurfaceVariant
           },
-          modifier = Modifier.testTag("todo_schedule_recurrence_status"),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier
+            .padding(start = 8.dp)
+            .testTag("todo_schedule_recurrence_status"),
         )
       }
 
@@ -5566,7 +5572,9 @@ private fun ScheduleTaskPanel(
           modifier = Modifier.testTag("todo_recurrence_none"),
         )
 
-        val repeatPresetSelected = recurrenceRule == selectedPreset
+        val repeatPresetSelected = recurrenceRule != null &&
+          !recurrenceRule.isCustomConfigured &&
+          recurrenceRule == selectedPreset
         FilterChip(
           selected = repeatPresetSelected,
           onClick = {
@@ -5582,7 +5590,7 @@ private fun ScheduleTaskPanel(
           },
           label = {
             Text(
-              text = selectedPreset.formatShortLabel(),
+              text = selectedPreset.formatShortLabel(activeAnchorDay),
               style = MaterialTheme.typography.labelSmall,
               fontWeight = if (repeatPresetSelected) FontWeight.Bold else FontWeight.Medium,
             )
@@ -5599,7 +5607,9 @@ private fun ScheduleTaskPanel(
         )
 
         calendarPresets.forEach { (chipLabel, rule) ->
-          val isSelected = recurrenceRule?.unit == rule.unit &&
+          val isSelected = recurrenceRule != null &&
+            !recurrenceRule.isCustomConfigured &&
+            recurrenceRule.unit == rule.unit &&
             recurrenceRule.interval == rule.interval &&
             (rule.unit == TodoRecurrenceUnit.WEEKDAYS || recurrenceRule.presetLabel == rule.presetLabel)
           FilterChip(
@@ -5621,21 +5631,36 @@ private fun ScheduleTaskPanel(
           )
         }
 
-        val isCustomSelected = recurrenceRule != null &&
-          recurrenceRule != selectedPreset &&
-          calendarPresets.none { (_, r) ->
-            recurrenceRule.unit == r.unit &&
-              recurrenceRule.interval == r.interval &&
-              recurrenceRule.presetLabel == r.presetLabel
-          }
+        val isCustomSelected = recurrenceRule != null && (
+          recurrenceRule.isCustomConfigured ||
+            (
+              recurrenceRule != selectedPreset &&
+                calendarPresets.none { (_, r) ->
+                  recurrenceRule.unit == r.unit &&
+                    recurrenceRule.interval == r.interval &&
+                    recurrenceRule.presetLabel == r.presetLabel
+                }
+              )
+          )
         FilterChip(
           selected = isCustomSelected,
           onClick = { showCustomRecurrenceDialog = true },
           shape = RoundedCornerShape(20.dp),
+          leadingIcon = if (isCustomSelected) {
+            {
+              Icon(
+                imageVector = Icons.Default.Repeat,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+              )
+            }
+          } else {
+            null
+          },
           label = {
             Text(
               text = if (isCustomSelected) {
-                "Custom (${recurrenceRule.formatShortLabel()})"
+                "Custom (${recurrenceRule.formatShortLabel(activeAnchorDay)})"
               } else {
                 "Custom..."
               },
@@ -5875,197 +5900,22 @@ private fun ScheduleTaskPanel(
   }
 
   if (showCustomRecurrenceDialog) {
-    var intervalInput by remember(recurrenceRule) {
-      mutableStateOf((recurrenceRule?.interval ?: 1).toString())
+    val anchorDay = remember(startMillis) { CalendarDay.fromMillis(startMillis) }
+    val initialCustomRule = remember(recurrenceRule, anchorDay) {
+      recurrenceRule?.toCustomRecurrenceRule(anchorDay) ?: CustomRecurrenceRule.defaultForDay(anchorDay)
     }
-    var selectedUnit by remember(recurrenceRule) {
-      val currentUnit = recurrenceRule?.unit ?: TodoRecurrenceUnit.DAY
-      mutableStateOf(
-        if (currentUnit == TodoRecurrenceUnit.WEEKDAYS) TodoRecurrenceUnit.DAY else currentUnit,
-      )
-    }
-    val parsedInterval = intervalInput.trim().toIntOrNull()?.coerceIn(1, 365)
-    val canConfirmCustom = parsedInterval != null && parsedInterval >= 1
-    val selectableUnits = remember {
-      listOf(
-        TodoRecurrenceUnit.MINUTE,
-        TodoRecurrenceUnit.HOUR,
-        TodoRecurrenceUnit.DAY,
-        TodoRecurrenceUnit.WEEK,
-        TodoRecurrenceUnit.MONTH,
-        TodoRecurrenceUnit.YEAR,
-      )
-    }
-
-    AlertDialog(
-      onDismissRequest = { showCustomRecurrenceDialog = false },
-      shape = RoundedCornerShape(28.dp),
-      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-      tonalElevation = 6.dp,
-      title = {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .clip(CircleShape)
-              .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-          ) {
-            Icon(
-              imageVector = Icons.Default.Repeat,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(24.dp),
-            )
-          }
-          Column {
-            Text(
-              text = "Custom Recurrence",
-              style = MaterialTheme.typography.titleLarge,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-              text = "Choose how often this task repeats after completion",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      },
-      text = {
-        Column(
-          modifier = Modifier.fillMaxWidth(),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-          Card(
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            ),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Default.Repeat,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-              )
-              val previewRule = TodoRecurrenceRule(
-                interval = parsedInterval ?: 1,
-                unit = selectedUnit,
-              )
-              Text(
-                text = "$taskTitle • ${previewRule.formatLabel()}",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-
-          OutlinedTextField(
-            value = intervalInput,
-            onValueChange = { input ->
-              if (input.length <= 3 && input.all { it.isDigit() }) {
-                intervalInput = input
-              }
-            },
-            label = { Text("Repeats every") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(
-              keyboardType = KeyboardType.Number,
-              imeAction = ImeAction.Done,
-            ),
-            isError = !canConfirmCustom,
-            supportingText = if (!canConfirmCustom) {
-              { Text("Enter a number from 1 to 365") }
-            } else {
-              null
-            },
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("todo_custom_recurrence_interval_input"),
-          )
-
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            selectableUnits.chunked(3).forEach { unitRow ->
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                unitRow.forEach { unitOption ->
-                  val isUnitSelected = selectedUnit == unitOption
-                  val unitText = if ((parsedInterval ?: 1) == 1) {
-                    unitOption.singularLabel
-                  } else {
-                    unitOption.pluralLabel
-                  }
-                  FilterChip(
-                    selected = isUnitSelected,
-                    onClick = { selectedUnit = unitOption },
-                    shape = RoundedCornerShape(20.dp),
-                    label = {
-                      Text(
-                        text = unitText.replaceFirstChar { it.titlecase(Locale.US) },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (isUnitSelected) FontWeight.Bold else FontWeight.Medium,
-                      )
-                    },
-                    modifier = Modifier
-                      .weight(1f)
-                      .testTag("todo_custom_recurrence_unit_${unitOption.name.lowercase(Locale.US)}"),
-                  )
-                }
-              }
-            }
-          }
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            if (parsedInterval != null) {
-              val customRule = TodoRecurrenceRule(
-                interval = parsedInterval,
-                unit = selectedUnit,
-              )
-              onSelectedPresetChange(customRule)
-              onRecurrenceRuleChange(customRule)
-              onStartMillisChange(customRule.nextScheduledAtMillis(System.currentTimeMillis()))
-              showCustomRecurrenceDialog = false
-            }
-          },
-          enabled = canConfirmCustom,
-          shape = CircleShape,
-          modifier = Modifier.testTag("todo_custom_recurrence_confirm"),
-        ) {
-          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Done")
-        }
-      },
-      dismissButton = {
-        TextButton(
-          onClick = { showCustomRecurrenceDialog = false },
-          shape = CircleShape,
-        ) {
-          Text("Cancel")
-        }
+    CustomRecurrenceDialog(
+      initialRule = initialCustomRule,
+      anchorDay = anchorDay,
+      allowSubDailyUnits = true,
+      confirmButtonTestTag = "todo_custom_recurrence_confirm",
+      intervalInputTestTag = "todo_custom_recurrence_interval_input",
+      onDismiss = { showCustomRecurrenceDialog = false },
+      onConfirm = { customRule ->
+        val todoRule = TodoRecurrenceRule.fromCustomRecurrenceRule(customRule)
+        onRecurrenceRuleChange(todoRule)
+        onStartMillisChange(todoRule.alignStartMillisForSchedule(startMillis))
+        showCustomRecurrenceDialog = false
       },
     )
   }

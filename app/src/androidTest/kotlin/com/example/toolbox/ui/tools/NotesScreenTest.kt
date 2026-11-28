@@ -11,8 +11,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import com.example.toolbox.ui.theme.ToolboxTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -1150,6 +1152,242 @@ class NotesScreenTest {
       titleTopBefore,
       titleTopAfter,
       5f,
+    )
+  }
+
+  @Test
+  fun notesScreen_slidingChecklistDragHandleHorizontally_nestsAndUnnestsItems() {
+    val repo = InMemoryNotesRepository(
+      initialNotes = listOf(
+        NoteItem(
+          id = "chk-nest",
+          title = "Camping Pack",
+          isChecklist = true,
+          checklistItems = listOf(
+            NoteChecklistItem(id = "item-parent", text = "Shelter", isChecked = false),
+            NoteChecklistItem(id = "item-child", text = "Tent poles", isChecked = false),
+            NoteChecklistItem(id = "item-grandchild", text = "Shock cord", isChecked = false),
+          ),
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        NotesScreen(repository = repo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Open checklist note in SingleNoteView
+    composeTestRule.onNodeWithTag("note_card_chk-nest").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("single_note_view").assertIsDisplayed()
+
+    val stepPx = with(composeTestRule.density) { CHECKLIST_INDENT_STEP_DP.dp.toPx() }
+    val parentRowLeft = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-parent")
+      .fetchSemanticsNode()
+      .boundsInRoot
+      .left
+    val childRowInitialLeft = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-child")
+      .fetchSemanticsNode()
+      .boundsInRoot
+      .left
+    assertEquals(parentRowLeft, childRowInitialLeft, 1f)
+
+    // 1. Slide 'Tent poles' drag handle right by ~1.3x indent step -> nests to indentLevel = 1
+    composeTestRule.onNodeWithTag("editor_checklist_drag_item-child").performTouchInput {
+      down(center)
+      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 0.65f, 0f))
+      advanceEventTime(30L)
+      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 0.65f, 0f))
+      advanceEventTime(30L)
+      up()
+    }
+    composeTestRule.waitForIdle()
+
+    val childRowNestedLeft = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-child")
+      .fetchSemanticsNode()
+      .boundsInRoot
+      .left
+    assertEquals(parentRowLeft + stepPx, childRowNestedLeft, 2f)
+
+    // 2. Slide 'Shock cord' drag handle right by ~2.4x indent step -> nests to indentLevel = 2
+    composeTestRule.onNodeWithTag("editor_checklist_drag_item-grandchild").performTouchInput {
+      down(center)
+      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 1.2f, 0f))
+      advanceEventTime(30L)
+      moveBy(androidx.compose.ui.geometry.Offset(stepPx * 1.2f, 0f))
+      advanceEventTime(30L)
+      up()
+    }
+    composeTestRule.waitForIdle()
+
+    val grandchildNestedLeft = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-grandchild")
+      .fetchSemanticsNode()
+      .boundsInRoot
+      .left
+    assertEquals(parentRowLeft + stepPx * 2f, grandchildNestedLeft, 2f)
+
+    // 3. Slide 'Shock cord' drag handle left by ~1.3x indent step -> unnests from level 2 to level 1
+    composeTestRule.onNodeWithTag("editor_checklist_drag_item-grandchild").performTouchInput {
+      down(center)
+      moveBy(androidx.compose.ui.geometry.Offset(-stepPx * 0.65f, 0f))
+      advanceEventTime(30L)
+      moveBy(androidx.compose.ui.geometry.Offset(-stepPx * 0.65f, 0f))
+      advanceEventTime(30L)
+      up()
+    }
+    composeTestRule.waitForIdle()
+
+    val grandchildUnnestedOnceLeft = composeTestRule
+      .onNodeWithTag("editor_checklist_row_item-grandchild")
+      .fetchSemanticsNode()
+      .boundsInRoot
+      .left
+    assertEquals(parentRowLeft + stepPx, grandchildUnnestedOnceLeft, 2f)
+
+    // Save by navigating back and verify persisted indent levels & .text formatting
+    composeTestRule.onNodeWithTag("single_note_back_button").performClick()
+    composeTestRule.waitForIdle()
+
+    val savedNote = repo.loadNotes().single()
+    assertEquals(listOf(0, 1, 1), savedNote.checklistItems.map { it.indentLevel })
+    assertEquals(
+      "# Camping Pack\n\n- Shelter\n\t- Tent poles\n\t- Shock cord",
+      savedNote.toText(),
+    )
+  }
+
+  @Test
+  fun notesScreen_pressingReturnWhileEditingChecklistItem_insertsAndFocusesNewItemAfterCursor() {
+    val repo = InMemoryNotesRepository(
+      initialNotes = listOf(
+        NoteItem(
+          id = "chk-return",
+          title = "Market List",
+          isChecklist = true,
+          checklistItems = listOf(
+            NoteChecklistItem(id = "item-1", text = "Apples Bananas", isChecked = false, indentLevel = 1),
+            NoteChecklistItem(id = "item-last", text = "Dates", isChecked = false, indentLevel = 0),
+          ),
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        NotesScreen(repository = repo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("note_card_chk-return").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("single_note_view").assertIsDisplayed()
+
+    // 1. Place cursor between "Apples" and "Bananas", then press Return ("\n") -> splits into "Apples" and "Bananas"
+    val firstField = composeTestRule.onNodeWithTag("editor_checklist_text_item-1")
+    firstField.performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("editor_checklist_text_item-1").performSemanticsAction(
+      androidx.compose.ui.semantics.SemanticsActions.SetSelection
+    ) { setSelection ->
+      setSelection(6, 7, false)
+    }
+    composeTestRule.waitForIdle()
+    firstField.performTextInput("\n")
+    composeTestRule.waitForIdle()
+
+    // Now Move to end of "Bananas" (which is currently focused!) and press Return ("\n") + type "Cherries"
+    composeTestRule.onNodeWithText("Bananas").assertIsFocused()
+    composeTestRule.onNodeWithText("Bananas").performSemanticsAction(
+      androidx.compose.ui.semantics.SemanticsActions.SetSelection
+    ) { setSelection ->
+      setSelection("Bananas".length, "Bananas".length, false)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Bananas").performTextInput("\n")
+    composeTestRule.waitForIdle()
+
+    // Type into whichever field is now focused (the newly inserted blank checklist item right after "Bananas")
+    composeTestRule.onAllNodes(androidx.compose.ui.test.isFocused())[0].performTextInput("Cherries")
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("single_note_back_button").performClick()
+    composeTestRule.waitForIdle()
+
+    val saved = repo.loadNotes().single()
+    assertEquals(
+      listOf("Apples", "Bananas", "Cherries", "Dates"),
+      saved.checklistItems.map { it.text },
+    )
+    assertEquals(
+      listOf(1, 1, 1, 0),
+      saved.checklistItems.map { it.indentLevel },
+    )
+  }
+
+  @Test
+  fun notesScreen_editingChecklist_floatsListItemInputLikeTakeANoteBar() {
+    val repo = InMemoryNotesRepository(
+      initialNotes = listOf(
+        NoteItem(
+          id = "chk-float",
+          title = "Packing Checklist",
+          isChecklist = true,
+          checklistItems = (1..15).map { idx ->
+            NoteChecklistItem(id = "f-item-$idx", text = "Checklist item $idx")
+          },
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        NotesScreen(repository = repo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    val quickCaptureBounds = composeTestRule
+      .onNodeWithTag("notes_quick_capture_card")
+      .fetchSemanticsNode()
+      .boundsInRoot
+
+    composeTestRule.onNodeWithTag("note_card_chk-float").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("single_note_view").assertIsDisplayed()
+
+    val viewportBounds = composeTestRule
+      .onNodeWithTag("single_note_editor_empty_space")
+      .fetchSemanticsNode()
+      .boundsInRoot
+    val floatingInputCardBounds = composeTestRule
+      .onNodeWithTag("editor_checklist_input_card")
+      .fetchSemanticsNode()
+      .boundsInRoot
+    val bottomColorBarBounds = composeTestRule
+      .onNodeWithTag("single_note_bottom_color_bar")
+      .fetchSemanticsNode()
+      .boundsInRoot
+
+    // Matches "Take a note..." floating width, horizontal margins, and pill height
+    assertEquals(quickCaptureBounds.left, floatingInputCardBounds.left, 1f)
+    assertEquals(quickCaptureBounds.right, floatingInputCardBounds.right, 1f)
+    assertEquals(quickCaptureBounds.width, floatingInputCardBounds.width, 1f)
+    assertEquals(quickCaptureBounds.height, floatingInputCardBounds.height, 1f)
+
+    // Floats inside the scrollable editor viewport above the bottom bar (not docked outside the scroll viewport)
+    assertTrue(
+      "Expected checklist input card to float inside editor viewport above bottom bar",
+      floatingInputCardBounds.top > viewportBounds.top &&
+        floatingInputCardBounds.bottom < viewportBounds.bottom &&
+        viewportBounds.bottom <= bottomColorBarBounds.top + 2f,
     )
   }
 }

@@ -31,7 +31,7 @@ class ElementsScreenTest {
   val composeTestRule = createAndroidComposeRule<ComponentActivity>()
 
   @Test
-  fun elementsScreen_displaysPeriodicTableSpotlightAndOpensInspectorAndMolarMass() {
+  fun elementsScreen_periodicTableOmitsTopCardAndTappingElementOpensFullScreenInspectorAndMolarMass() {
     composeTestRule.setContent {
       ToolboxTheme {
         ElementsScreen(
@@ -43,15 +43,11 @@ class ElementsScreenTest {
 
     composeTestRule.onNodeWithTag("elements_screen").assertIsDisplayed()
     composeTestRule.onNodeWithTag("elements_toolbar_title").assertTextEquals("Elements")
-    composeTestRule.onNodeWithTag("selected_element_spotlight_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("selected_element_spotlight_card").assertDoesNotExist()
     composeTestRule.onNodeWithTag("periodic_table_grid").assertIsDisplayed()
 
-    // Tap Helium or Lithium tile to select it
+    // Tap Lithium tile directly in Periodic Table view -> opens full-screen Element Inspector
     composeTestRule.onNodeWithTag("element_tile_Li").performClick()
-    composeTestRule.waitForIdle()
-
-    // Tap spotlight inspect button to open the full-screen Element Inspector view
-    composeTestRule.onNodeWithTag("spotlight_inspect_button").performClick()
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("element_inspector_view").assertIsDisplayed()
@@ -64,6 +60,16 @@ class ElementsScreenTest {
       .fetchSemanticsNode().boundsInRoot
     assertEquals(screenBounds.width, inspectorBounds.width, 2f)
     assertEquals(screenBounds.height, inspectorBounds.height, 2f)
+
+    composeTestRule.onNodeWithTag("inspector_back_button").performClick()
+    composeTestRule.waitForIdle()
+
+    // Tap an f-block element (Lanthanum) -> also opens full-screen Element Inspector on a single tap
+    composeTestRule.onNodeWithTag("element_tile_La").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("element_inspector_view").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Lanthanum (#57)").assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("inspector_back_button").performClick()
     composeTestRule.waitForIdle()

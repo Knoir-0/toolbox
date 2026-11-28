@@ -758,6 +758,7 @@ object MusicPlayerEngine {
   const val ACTION_MEDIA_CYCLE_REPEAT = "com.example.toolbox.music.ACTION_CYCLE_REPEAT"
   const val ACTION_MEDIA_CYCLE_SHUFFLE = "com.example.toolbox.music.ACTION_CYCLE_SHUFFLE"
   const val ACTION_MEDIA_STOP = "com.example.toolbox.music.ACTION_STOP"
+  const val EXTRA_FROM_INTERNAL_MEDIA_NOTIFICATION = "com.example.toolbox.music.EXTRA_FROM_INTERNAL_NOTIFICATION"
 
   val SYSTEM_MEDIA_PLAYBACK_ACTIONS: Long =
     PlaybackState.ACTION_PLAY or
@@ -7472,11 +7473,14 @@ object MusicPlayerEngine {
    */
   var activeTrackPalette: AlbumArtPalette
     get() {
-      val internalPlaying = activeSessionState?.let { !it.isReleased && it.isPlaying && it.currentTrack != null } == true
+      val internalSession = activeSessionState?.takeIf { !it.isReleased }
+      val internalPlaying = internalSession?.let { it.isPlaying && it.currentTrack != null } == true
+      val internalOwnsSystemMedia = internalSession?.isActiveSystemMediaPlayer == true
       val external = externalSystemMediaInfo?.takeUnless { isIgnoredPhoneOrCallSystemMediaInfo(it) }
       val internalPalette = internalTrackPalette
       if (internalPlaying || isMusicPlayingOverride == true) return internalPalette
       if (external != null && external.isPlaying) return external.palette
+      if (internalOwnsSystemMedia) return internalPalette
       if (external != null) return external.palette
       return internalPalette
     }
@@ -7531,6 +7535,19 @@ object MusicPlayerEngine {
       }
       if (external != null && external.isPlaying && isMusicPlayingOverride != true) {
         return external
+      }
+      if (internalSession != null && internalSession.isActiveSystemMediaPlayer && internalTrack != null) {
+        return SystemMediaPlayingInfo(
+          title = internalTrack.title,
+          artist = internalTrack.artist,
+          album = internalTrack.album,
+          genre = internalTrack.genre,
+          sourcePackage = "com.example.toolbox",
+          sourceAppName = "Toolbox Music",
+          isExternalApp = false,
+          isPlaying = isMusicPlayingOverride == true,
+          palette = internalPalette,
+        )
       }
       if (external != null && isMusicPlayingOverride != true) {
         return external
@@ -8185,6 +8202,10 @@ object MusicPlayerEngine {
       }
       return
     }
+    if (info != null && info.isPlaying) {
+      activeSessionState?.takeIf { !it.isReleased && !it.isPlaying && it.hasSystemAudioFocus }
+        ?.yieldSystemAudioFocusToExternalPlayer()
+    }
     externalSystemMediaInfo = info
     refreshAllWidgetsForMediaStateChange(monitoredAppContext)
   }
@@ -8357,6 +8378,10 @@ object MusicPlayerEngine {
         refreshAllWidgetsForMediaStateChange(monitoredAppContext)
       }
       return info
+    }
+    if (info.isPlaying) {
+      activeSessionState?.takeIf { !it.isReleased && !it.isPlaying && it.hasSystemAudioFocus }
+        ?.yieldSystemAudioFocusToExternalPlayer()
     }
     externalMediaSetFromSystemSync = fromSystemSync
     val isWidgetRelevantStateSame = existing != null &&
@@ -9331,7 +9356,8 @@ object MusicPlayerEngine {
             album = latestNotif.album,
             sourcePackage = latestNotif.packageName,
             sourceAppName = appLabel,
-            isPlaying = latestNotif.isOngoing || systemMusicStreamActive,
+            isPlaying = (latestNotif.isOngoing && (activeSessionState?.hasSystemAudioFocus != true || systemMusicStreamActive)) ||
+              systemMusicStreamActive,
             artworkBitmap = artBmp,
             notificationColorRgb = latestNotif.colorRgb,
             customActions = latestNotif.customActions,
@@ -10823,14 +10849,88 @@ class MusicPlaybackSession(
   private var mediaControlReceiver: BroadcastReceiver? = null
   private var audioDeviceCallback: AudioDeviceCallback? = null
   private var audioFocusRequest: Any? = null
+  private var pausedForTransientFocusLoss: Boolean = false
+
+  /**
+   * Whether this session currently holds Android system audio focus (`AUDIOFOCUS_GAIN`).
+   * Retained while playback is paused so Toolbox Music Player remains the active Android system
+   * media player until another app requests audio focus from the system (or the queue is cleared
+   * or released).
+   */
+  var hasSystemAudioFocus by mutableStateOf(false)
+    internal set
+
+  /**
+   * Whether this built-in Music Player session is currently the active Android system media player
+   * (either actively playing a track, or paused while retaining audio focus and an active
+   * [MediaSession] until another app requests focus).
+   */
+  val isActiveSystemMediaPlayer: Boolean
+    get() = !isReleased && currentTrack != null && (isPlaying || hasSystemAudioFocus)
+
   private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+    handleAudioFocusChange(focusChange)
+  }
+
+  /**
+   * Processes Android system [AudioManager] audio focus transitions, relinquishing audio focus and
+   * active system media ownership when another app requests permanent focus (`AUDIOFOCUS_LOSS`),
+   * while keeping system media ownership across transient interruptions (`AUDIOFOCUS_LOSS_TRANSIENT`
+   * and `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`).
+   */
+  internal fun handleAudioFocusChange(focusChange: Int) {
+    if (isReleased) return
     when (focusChange) {
-      AudioManager.AUDIOFOCUS_LOSS,
-      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+      AudioManager.AUDIOFOCUS_LOSS -> {
+        pausedForTransientFocusLoss = false
+        abandonSystemAudioFocus()
+        try {
+          mediaPlayer?.setVolume(1.0f, 1.0f)
+        } catch (_: Throwable) {}
         if (isPlaying) {
-          setPlayingState(false)
+          applyPlayingState(false)
+        } else {
+          syncSystemMediaControls(forceMetadataUpdate = false)
+          MusicPlayerEngine.refreshAllWidgetsForMediaStateChange(appContext)
+        }
+        appContext?.let { ctx ->
+          MusicPlayerEngine.syncExternalSystemMediaSessions(ctx)
         }
       }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+        if (isPlaying) {
+          pausedForTransientFocusLoss = true
+          applyPlayingState(false)
+        }
+      }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+        try {
+          mediaPlayer?.setVolume(0.25f, 0.25f)
+        } catch (_: Throwable) {}
+      }
+      AudioManager.AUDIOFOCUS_GAIN -> {
+        hasSystemAudioFocus = currentTrack != null
+        try {
+          mediaPlayer?.setVolume(1.0f, 1.0f)
+        } catch (_: Throwable) {}
+        if (pausedForTransientFocusLoss) {
+          pausedForTransientFocusLoss = false
+          if (currentTrack != null && !isPlaying) {
+            applyPlayingState(true)
+          }
+        } else if (currentTrack != null) {
+          syncSystemMediaControls(forceMetadataUpdate = false)
+          MusicPlayerEngine.refreshAllWidgetsForMediaStateChange(appContext)
+        }
+      }
+    }
+  }
+
+  internal fun yieldSystemAudioFocusToExternalPlayer() {
+    if (!hasSystemAudioFocus && !pausedForTransientFocusLoss) return
+    abandonSystemAudioFocus()
+    if (!isReleased) {
+      syncSystemMediaControls(forceMetadataUpdate = false)
     }
   }
 
@@ -12840,9 +12940,9 @@ class MusicPlaybackSession(
 
     if (isPlaying) {
       requestSystemAudioFocus()
-    } else {
-      abandonSystemAudioFocus()
     }
+    // Intentionally retain system audio focus and active MediaSession when paused so the Music
+    // Player stays the active Android system media player until another app requests focus.
 
     if (isInspection) {
       trackDurationMs = track.durationMs.coerceAtLeast(1000L)
@@ -12862,6 +12962,12 @@ class MusicPlaybackSession(
           applyPlaybackSpeed(existingMp)
         } else if (!isPlaying && existingMp.isPlaying) {
           existingMp.pause()
+          try {
+            val pausedPos = existingMp.currentPosition.toLong()
+            if (pausedPos > 0L) {
+              currentPositionMs = pausedPos.coerceAtMost(trackDurationMs)
+            }
+          } catch (_: Throwable) {}
         } else if (isPlaying) {
           applyPlaybackSpeed(existingMp)
         }
@@ -12979,6 +13085,12 @@ class MusicPlaybackSession(
 
   fun setPlayingState(playing: Boolean) {
     if (isReleased) return
+    pausedForTransientFocusLoss = false
+    applyPlayingState(playing)
+  }
+
+  private fun applyPlayingState(playing: Boolean) {
+    if (isReleased) return
     isPlaying = playing
     val activeId = currentTrack?.id
     if (playing && activeId != null && lastCountedPlayTrackId != activeId) {
@@ -13023,6 +13135,7 @@ class MusicPlaybackSession(
     currentPositionMs = 0L
     trackDurationMs = target.durationMs.coerceAtLeast(1000L)
     if (autoPlay) {
+      pausedForTransientFocusLoss = false
       if (target.id == prevId) {
         lastCountedPlayTrackId = target.id
       } else {
@@ -13039,6 +13152,7 @@ class MusicPlaybackSession(
     contextTracks: List<MusicTrack>,
   ) {
     if (isReleased) return
+    pausedForTransientFocusLoss = false
     if (currentTrack?.id != null && currentTrack?.id != track.id) {
       recordSkipIfEligible(requireActivePlayback = true)
     }
@@ -13079,6 +13193,7 @@ class MusicPlaybackSession(
     random: kotlin.random.Random = kotlin.random.Random.Default,
   ) {
     if (isReleased || contextTracks.isEmpty()) return
+    pausedForTransientFocusLoss = false
     val activeMode = if (shuffleMode == MusicShuffleMode.OFF) {
       shuffleMode = MusicShuffleMode.SHUFFLE
       prefs?.edit()
@@ -13128,6 +13243,7 @@ class MusicPlaybackSession(
     if (nextIdx != null) {
       stepToTrack(nextIdx, autoPlay = if (userInitiated) isPlaying else true, recordSkipOnSwitch = false)
     } else {
+      pausedForTransientFocusLoss = false
       activePlayInstanceId++
       isPlaying = false
       currentPositionMs = 0L
@@ -13835,9 +13951,13 @@ class MusicPlaybackSession(
   }
 
   private fun requestSystemAudioFocus() {
-    val am = audioManager ?: return
+    val am = audioManager
+    if (am == null) {
+      hasSystemAudioFocus = true
+      return
+    }
     try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val req = (audioFocusRequest as? AudioFocusRequest) ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
           .setAudioAttributes(
             AudioAttributes.Builder()
@@ -13845,7 +13965,8 @@ class MusicPlaybackSession(
               .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
               .build()
           )
-          .setOnAudioFocusChangeListener(audioFocusListener)
+          .setAcceptsDelayedFocusGain(true)
+          .setOnAudioFocusChangeListener(audioFocusListener, Handler(Looper.getMainLooper()))
           .build()
           .also { audioFocusRequest = it }
         am.requestAudioFocus(req)
@@ -13857,10 +13978,16 @@ class MusicPlaybackSession(
           AudioManager.AUDIOFOCUS_GAIN,
         )
       }
-    } catch (_: Throwable) {}
+      hasSystemAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ||
+        result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
+    } catch (_: Throwable) {
+      hasSystemAudioFocus = true
+    }
   }
 
   private fun abandonSystemAudioFocus() {
+    hasSystemAudioFocus = false
+    pausedForTransientFocusLoss = false
     val am = audioManager ?: return
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -14047,15 +14174,17 @@ class MusicPlaybackSession(
     val snapshotPositionMs = currentPositionMs
     val snapshotDurationMs = trackDurationMs
     val snapshotIsPlaying = isPlaying
+    val snapshotHasAudioFocus = hasSystemAudioFocus
     val snapshotSpeed = playbackSpeed
     val snapshotShuffleMode = shuffleMode
     val snapshotRepeatMode = repeatMode
 
     systemMediaControlState = if (track == null || isReleased) {
-      SystemMediaControlState(isActive = false)
+      SystemMediaControlState(isActive = false, hasAudioFocus = false)
     } else {
       SystemMediaControlState(
         isActive = true,
+        hasAudioFocus = snapshotHasAudioFocus,
         trackId = track.id,
         title = track.title,
         artist = track.artist,
@@ -14274,8 +14403,10 @@ class MusicPlaybackSession(
   }
 
   private fun buildMediaActionPendingIntent(action: String, requestCode: Int): PendingIntent {
-    val intent = Intent(action).apply {
+    val intent = Intent(appContext, MusicMediaControlReceiver::class.java).apply {
+      this.action = action
       setPackage(appContext?.packageName)
+      putExtra(MusicPlayerEngine.EXTRA_FROM_INTERNAL_MEDIA_NOTIFICATION, true)
     }
     return PendingIntent.getBroadcast(
       appContext,
@@ -14384,6 +14515,7 @@ class MusicPlaybackSession(
       .setVisibility(Notification.VISIBILITY_PUBLIC)
       .setCategory(Notification.CATEGORY_TRANSPORT)
       .setOngoing(isPlayingSnapshot)
+      .setAutoCancel(false)
       .setOnlyAlertOnce(true)
       .setColor((0xFF000000 or (notifColorRgb.toLong() and 0xFFFFFFL)).toInt())
       .setStyle(mediaStyle)
@@ -14499,6 +14631,7 @@ class MusicPlaybackSession(
  */
 data class SystemMediaControlState(
   val isActive: Boolean = false,
+  val hasAudioFocus: Boolean = false,
   val trackId: String? = null,
   val title: String = "",
   val artist: String = "",
@@ -14565,7 +14698,15 @@ data class SystemMediaPlayingInfo(
 class MusicMediaControlReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context?, intent: Intent?) {
     val action = intent?.action ?: return
-    MusicPlayerWidgets.handleWidgetAction(context, action)
+    val fromInternalNotification = intent.getBooleanExtra(
+      MusicPlayerEngine.EXTRA_FROM_INTERNAL_MEDIA_NOTIFICATION,
+      false,
+    )
+    MusicPlayerWidgets.handleWidgetAction(
+      context = context,
+      action = action,
+      forceInternalSession = fromInternalNotification,
+    )
   }
 }
 

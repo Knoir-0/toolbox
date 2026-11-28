@@ -50,7 +50,6 @@ import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
@@ -764,17 +763,9 @@ fun ElementsScreen(
                     colorMode = it
                   },
                   activeTemperatureK = activeTempK,
-                  tempUnit = tempUnit,
-                  onSelectElement = { element ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    updateSelectedElement(element.atomicNumber, openInspector = false)
-                  },
                   onInspectElement = { element ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     updateSelectedElement(element.atomicNumber, openInspector = true)
-                  },
-                  onToggleFavorite = { element ->
-                    toggleFavoriteElement(element.atomicNumber)
                   },
                 )
               }
@@ -955,10 +946,7 @@ private fun PeriodicTableInteractiveContent(
   colorMode: ElementsColorMode,
   onColorModeChange: (ElementsColorMode) -> Unit,
   activeTemperatureK: Double,
-  tempUnit: ElementTempUnit,
-  onSelectElement: (ChemicalElement) -> Unit,
   onInspectElement: (ChemicalElement) -> Unit,
-  onToggleFavorite: (ChemicalElement) -> Unit,
 ) {
   val horizontalScrollState = rememberScrollState()
   val verticalScrollState = rememberScrollState()
@@ -968,23 +956,10 @@ private fun PeriodicTableInteractiveContent(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(verticalScrollState)
-      .padding(bottom = 16.dp),
+      .padding(top = 6.dp, bottom = 16.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    // 1. Selected Element Hero Spotlight Card
-    SelectedElementSpotlightCard(
-      element = selectedElement,
-      isFavorite = selectedElement.atomicNumber in favoriteAtomicNumbers,
-      activeTemperatureK = activeTemperatureK,
-      tempUnit = tempUnit,
-      onInspect = { onInspectElement(selectedElement) },
-      onToggleFavorite = { onToggleFavorite(selectedElement) },
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 4.dp),
-    )
-
-    // 2. Color Mode & Legend Row
+    // 1. Color Mode & Legend Row
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -993,7 +968,7 @@ private fun PeriodicTableInteractiveContent(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
-        text = "18-Group IUPAC Periodic Table (Pinch to zoom, tap tile to select, double-tap/Info for details)",
+        text = "18-Group IUPAC Periodic Table (Pinch to zoom, tap element for details)",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
@@ -1192,13 +1167,7 @@ private fun PeriodicTableInteractiveContent(
                   tileWidth = tileWidth,
                   tileHeight = tileHeight,
                   tileScale = tileScale,
-                  onClick = {
-                    if (isSelected) {
-                      onInspectElement(element)
-                    } else {
-                      onSelectElement(element)
-                    }
-                  },
+                  onClick = { onInspectElement(element) },
                 )
               } else if (row == 6 && col == 3) {
                 SeriesPlaceholderTile(
@@ -1271,13 +1240,7 @@ private fun PeriodicTableInteractiveContent(
                   tileWidth = tileWidth,
                   tileHeight = tileHeight,
                   tileScale = tileScale,
-                  onClick = {
-                    if (isSelected) {
-                      onInspectElement(element)
-                    } else {
-                      onSelectElement(element)
-                    }
-                  },
+                  onClick = { onInspectElement(element) },
                 )
               } else if (col == 2) {
                 Box(
@@ -1508,185 +1471,6 @@ private fun SeriesPlaceholderTile(
         color = visualColors.accent,
         maxLines = 1,
       )
-    }
-  }
-}
-
-@Composable
-private fun SelectedElementSpotlightCard(
-  element: ChemicalElement,
-  isFavorite: Boolean,
-  activeTemperatureK: Double,
-  tempUnit: ElementTempUnit,
-  onInspect: () -> Unit,
-  onToggleFavorite: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val visualColors = rememberCategoryVisualColors(element.category)
-  val phaseAtTemp = element.phaseAtTemperature(activeTemperatureK)
-
-  Card(
-    shape = RoundedCornerShape(18.dp),
-    colors = CardDefaults.cardColors(
-      containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
-    ),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-    modifier = modifier
-      .clip(RoundedCornerShape(18.dp))
-      .clickable(onClick = onInspect)
-      .testTag("selected_element_spotlight_card"),
-  ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(14.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-      // Large Element Symbol Badge
-      Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = visualColors.container,
-        border = BorderStroke(1.5.dp, visualColors.border),
-        modifier = Modifier.size(74.dp),
-      ) {
-        Column(
-          modifier = Modifier
-            .fillMaxSize()
-            .padding(6.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Text(
-              text = "#${element.atomicNumber}",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-              fontFamily = FontFamily.Monospace,
-              fontWeight = FontWeight.Bold,
-              color = visualColors.onContainer,
-            )
-            Text(
-              text = phaseAtTemp.badge.uppercase(Locale.ROOT),
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-              fontWeight = FontWeight.ExtraBold,
-              color = visualColors.accent,
-            )
-          }
-          Text(
-            text = element.symbol,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.ExtraBold,
-            color = visualColors.onContainer,
-          )
-          Text(
-            text = element.compactAtomicMass,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-            fontFamily = FontFamily.Monospace,
-            color = visualColors.onContainer.copy(alpha = 0.85f),
-            maxLines = 1,
-          )
-        }
-      }
-
-      // Metadata Column
-      Column(
-        modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text(
-            text = element.name,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = visualColors.container,
-          ) {
-            Text(
-              text = element.category.shortLabel,
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.Bold,
-              color = visualColors.onContainer,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-          }
-        }
-
-        Text(
-          text = "${element.formattedAtomicMass} • Period ${element.period} • ${element.groupLabel} • ${phaseAtTemp.label}",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-
-        Text(
-          text = "Config: ${element.electronConfiguration}  |  Shells: ${element.shellsFormatted}",
-          style = MaterialTheme.typography.labelSmall,
-          fontFamily = FontFamily.Monospace,
-          color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-
-        val meltText = tempUnit.formatKelvin(element.meltingPointK)
-        val boilText = tempUnit.formatKelvin(element.boilingPointK)
-        val enText = element.electronegativity?.toString() ?: "—"
-        Text(
-          text = "Melt: $meltText • Boil: $boilText • EN: $enText",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-
-      // Trailing Favorite + Info Buttons
-      Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-      ) {
-        IconButton(
-          onClick = onToggleFavorite,
-          modifier = Modifier
-            .size(34.dp)
-            .testTag("spotlight_favorite_button"),
-        ) {
-          Icon(
-            imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
-            contentDescription = if (isFavorite) "Remove favorite" else "Favorite element",
-            tint = if (isFavorite) {
-              MaterialTheme.colorScheme.primary
-            } else {
-              MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.size(20.dp),
-          )
-        }
-        IconButton(
-          onClick = onInspect,
-          modifier = Modifier
-            .size(34.dp)
-            .testTag("spotlight_inspect_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Default.Info,
-            contentDescription = "Inspect element details",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
     }
   }
 }
