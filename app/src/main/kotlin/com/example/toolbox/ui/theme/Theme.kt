@@ -29,9 +29,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import com.example.toolbox.ui.main.ACCENT_COLOR_AUTO_ANALOGOUS
@@ -63,6 +65,7 @@ import com.example.toolbox.ui.main.THEME_COLOR_MUSIC_PLAYER
 import com.example.toolbox.ui.main.THEME_COLOR_MUSIC_SECONDARY
 import com.example.toolbox.ui.main.THEME_COLOR_STARS_SIGN
 import com.example.toolbox.ui.main.ThemeMode
+import com.example.toolbox.ui.main.ToolboxThemeSettings
 import com.example.toolbox.ui.tools.AlbumArtPalette
 import com.example.toolbox.ui.tools.HarmonyMode
 import com.example.toolbox.ui.tools.MusicPlayerEngine
@@ -763,7 +766,7 @@ fun createCustomColorScheme(
 }
 
 val LocalIsDarkTheme = compositionLocalOf { false }
-private val LocalHasActiveToolboxThemeMonitor = compositionLocalOf { false }
+internal val LocalHasActiveToolboxThemeMonitor = compositionLocalOf { false }
 
 /**
  * Resolves the complete Material 3 [ColorScheme] for Toolbox according to the user's active
@@ -865,6 +868,25 @@ fun resolveToolboxColorScheme(
 
 @Composable
 fun ToolboxTheme(
+    themeSettings: ToolboxThemeSettings,
+    isMusicPlaying: Boolean? = null,
+    content: @Composable () -> Unit,
+) {
+    ToolboxTheme(
+        themeMode = themeSettings.themeMode,
+        themeColor = themeSettings.themeColor,
+        accentColor = themeSettings.accentColor,
+        musicPlayerThemeEnabled = themeSettings.musicPlayerThemeEnabled,
+        musicPlayerColorOption = themeSettings.musicPlayerColorOption,
+        backgroundTexture = themeSettings.backgroundTexture,
+        hexagonIconButtons = themeSettings.hexagonIconButtons,
+        isMusicPlaying = isMusicPlaying,
+        content = content,
+    )
+}
+
+@Composable
+fun ToolboxTheme(
     themeMode: ThemeMode = NavigationPreferencesBridge.themeMode,
     themeColor: String = DEFAULT_THEME_COLOR_SYSTEM,
     accentColor: String = DEFAULT_ACCENT_COLOR_AUTO,
@@ -872,7 +894,7 @@ fun ToolboxTheme(
     musicPlayerColorOption: String = NavigationPreferencesBridge.musicPlayerColorOption,
     backgroundTexture: BackgroundTexture = NavigationPreferencesBridge.backgroundTexture,
     hexagonIconButtons: Boolean = NavigationPreferencesBridge.hexagonIconButtons,
-    isMusicPlaying: Boolean = MusicPlayerEngine.isMusicPlaying,
+    isMusicPlaying: Boolean? = null,
     darkTheme: Boolean = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
@@ -885,8 +907,12 @@ fun ToolboxTheme(
     val context = LocalContext.current
     val isInspection = LocalInspectionMode.current
     val hasParentThemeMonitor = LocalHasActiveToolboxThemeMonitor.current
-    LaunchedEffect(context, musicPlayerThemeEnabled, themeColor, accentColor, isInspection, hasParentThemeMonitor) {
-        if (!hasParentThemeMonitor && !isInspection && (musicPlayerThemeEnabled || isMusicPlayerThemeColorSetting(themeColor) || isMusicPlayerAccentColorSetting(accentColor))) {
+    val usesMusicColors = musicPlayerThemeEnabled ||
+        isMusicPlayerThemeColorSetting(themeColor) ||
+        isMusicPlayerAccentColorSetting(accentColor)
+
+    LaunchedEffect(context, usesMusicColors, isInspection, hasParentThemeMonitor) {
+        if (!hasParentThemeMonitor && !isInspection && usesMusicColors) {
             MusicPlayerEngine.ensureSystemMediaMonitoring(context)
             if (!MusicPlayerEngine.isInAppVideoPlaybackActive) {
                 MusicPlayerEngine.syncExternalSystemMediaSessions(context)
@@ -894,51 +920,104 @@ fun ToolboxTheme(
         }
     }
 
+    // Only subscribe to MusicPlayerEngine playback/palette state when dynamic media colors are enabled.
+    val effectiveIsMusicPlaying = isMusicPlaying ?: if (usesMusicColors) {
+        MusicPlayerEngine.isMusicPlaying
+    } else {
+        false
+    }
+    val explicitMusicThemeOption = MusicPlayerColorOption.fromPrefValue(themeColor)
+    val activeMusicThemeOption = when {
+        musicPlayerThemeEnabled && effectiveIsMusicPlaying -> {
+            explicitMusicThemeOption
+                ?: MusicPlayerColorOption.fromPrefValue(musicPlayerColorOption)
+                ?: MusicPlayerColorOption.DOMINANT
+        }
+        explicitMusicThemeOption != null && effectiveIsMusicPlaying -> explicitMusicThemeOption
+        else -> null
+    }
+    val usesMusicAccent = isMusicPlayerAccentColorSetting(accentColor)
+    val musicPalette = if (activeMusicThemeOption != null || usesMusicAccent) {
+        MusicPlayerEngine.activeTrackPalette
+    } else {
+        MusicPlayerEngine.defaultFallbackPalette
+    }
+
+    // Only subscribe to StarsEngine sign state when Current Star Sign theme is active.
     val isStarsSignTheme = isStarsSignThemeColorSetting(themeColor)
     LaunchedEffect(context, isStarsSignTheme, isInspection) {
         if (!isInspection && isStarsSignTheme) {
             StarsEngine.resolveCurrentSign(context = context)
         }
     }
-    val activeStarsSign = StarsEngine.activeSignState
-    val musicPalette = MusicPlayerEngine.activeTrackPalette
-    val colorScheme = resolveToolboxColorScheme(
-        context = context,
-        darkTheme = darkTheme,
-        themeColor = themeColor,
-        accentColor = accentColor,
-        musicPlayerThemeEnabled = musicPlayerThemeEnabled,
-        musicPlayerColorOption = musicPlayerColorOption,
-        isMusicPlaying = isMusicPlaying,
-        musicPalette = musicPalette,
-        activeStarsSign = activeStarsSign,
-        dynamicColor = dynamicColor,
-    )
+    val activeStarsSign = if (isStarsSignTheme) {
+        StarsEngine.activeSignState
+    } else {
+        ZodiacSign.ARIES
+    }
 
-    // Ensure all Home Screen AppWidgets refresh whenever effective theme colors, music palette,
-    // dark/light mode, background texture, or Hexagonify state change while the app is active.
+    val usesSystemDynamicPalette = activeMusicThemeOption == null &&
+        !isStarsSignTheme &&
+        dynamicColor &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val systemDynamicConfiguration = if (usesSystemDynamicPalette) {
+        LocalConfiguration.current
+    } else {
+        null
+    }
+
+    val effectivePrimaryKey = when {
+        activeMusicThemeOption != null -> {
+            "MUSIC:${activeMusicThemeOption.name}:${musicPalette.dominantHex}:${musicPalette.secondaryHex}:${musicPalette.accentHex}"
+        }
+        isStarsSignTheme -> "STARS:${activeStarsSign.name}"
+        else -> "STATIC:${themeColor.trim().uppercase()}"
+    }
+    val effectiveAccentKey = if (usesMusicAccent) {
+        "MUSIC_ACCENT:${accentColor.trim().uppercase()}:${musicPalette.dominantHex}:${musicPalette.secondaryHex}:${musicPalette.accentHex}"
+    } else {
+        accentColor.trim().uppercase()
+    }
+
+    // Memoize ColorScheme by its effective color inputs so non-color style toggles
+    // (backgroundTexture, hexagonIconButtons) and inactive media/sign updates preserve
+    // the exact same ColorScheme instance (and its cached Material 3 component colors)
+    // without triggering LocalColorScheme whole-tree invalidations.
+    val colorScheme = remember(
+        usesSystemDynamicPalette,
+        context.takeIf { usesSystemDynamicPalette },
+        systemDynamicConfiguration,
+        darkTheme,
+        dynamicColor,
+        effectivePrimaryKey,
+        effectiveAccentKey,
+    ) {
+        resolveToolboxColorScheme(
+            context = context,
+            darkTheme = darkTheme,
+            themeColor = themeColor,
+            accentColor = accentColor,
+            musicPlayerThemeEnabled = musicPlayerThemeEnabled,
+            musicPlayerColorOption = musicPlayerColorOption,
+            isMusicPlaying = effectiveIsMusicPlaying,
+            musicPalette = musicPalette,
+            activeStarsSign = activeStarsSign,
+            dynamicColor = dynamicColor,
+        )
+    }
+
+    // Refresh Home Screen AppWidgets on a conflated background coroutine only when the
+    // effective theme palette, background texture, or Hexagonify state has actually changed.
     LaunchedEffect(
         context,
         isInspection,
         hasParentThemeMonitor,
-        darkTheme,
-        themeColor,
-        accentColor,
-        musicPlayerThemeEnabled,
-        musicPlayerColorOption,
-        isMusicPlaying,
-        activeStarsSign,
-        musicPalette.dominantHex,
-        musicPalette.secondaryHex,
-        musicPalette.accentHex,
-        colorScheme.primary,
-        colorScheme.tertiary,
-        colorScheme.surface,
+        colorScheme,
         backgroundTexture,
         hexagonIconButtons,
     ) {
         if (!hasParentThemeMonitor && !isInspection) {
-            NavigationPreferencesBridge.refreshAllWidgets(context)
+            NavigationPreferencesBridge.refreshAllWidgetsIfThemeChanged(context)
         }
     }
 

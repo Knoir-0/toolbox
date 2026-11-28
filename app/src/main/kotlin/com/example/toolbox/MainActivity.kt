@@ -321,13 +321,7 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     setContent {
       val preferencesRepository = rememberNavigationPreferencesRepository()
-      val themeMode by preferencesRepository.themeModeFlow.collectAsState()
-      val themeColor by preferencesRepository.themeColorFlow.collectAsState()
-      val musicPlayerThemeEnabled by preferencesRepository.musicPlayerThemeEnabledFlow.collectAsState()
-      val musicPlayerColorOption by preferencesRepository.musicPlayerColorOptionFlow.collectAsState()
-      val accentColor by preferencesRepository.accentColorFlow.collectAsState()
-      val backgroundTexture by preferencesRepository.backgroundTextureFlow.collectAsState()
-      val hexagonIconButtons by preferencesRepository.hexagonIconButtonsFlow.collectAsState()
+      val themeSettings by preferencesRepository.themeSettingsFlow.collectAsState()
       val standaloneTool by standaloneToolState
       val initialFile by initialFileState
       val initialFolder by initialFolderState
@@ -341,21 +335,14 @@ class MainActivity : ComponentActivity() {
         )
       }
 
-      ToolboxTheme(
-        themeMode = themeMode,
-        themeColor = themeColor,
-        accentColor = accentColor,
-        musicPlayerThemeEnabled = musicPlayerThemeEnabled,
-        musicPlayerColorOption = musicPlayerColorOption,
-        backgroundTexture = backgroundTexture,
-        hexagonIconButtons = hexagonIconButtons,
-      ) {
+      ToolboxTheme(themeSettings = themeSettings) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
           MainScreen(
             standaloneTool = standaloneTool,
             initialFile = initialFile,
             initialDirectory = initialFolder?.let { File(it) },
             initialExpandMusicPlayer = expandMusicPlayerInitial,
+            preferencesRepository = preferencesRepository,
           )
         }
       }

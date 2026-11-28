@@ -3,10 +3,12 @@ package com.example.toolbox.ui.main
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import com.example.toolbox.ui.tools.AudioRecorderWidgets
@@ -22,13 +24,20 @@ import com.example.toolbox.ui.tools.PlantScheduleWidgets
 import com.example.toolbox.ui.tools.ScreenRecorderWidgets
 import com.example.toolbox.ui.tools.StarsWidgets
 import com.example.toolbox.ui.tools.TodoListWidgets
+import com.example.toolbox.ui.tools.TodoWidgetPalette
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.WeakHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -367,23 +376,137 @@ fun serializeErrorLogs(logs: List<ErrorLogEntry>): String {
 }
 
 /**
+ * Atomic, immutable snapshot of all user-configurable theme, color, background texture, and
+ * button-shape preferences so multi-field updates emit once rather than cascading per property.
+ */
+@Immutable
+data class ToolboxThemeSettings(
+  val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val themeColor: String = DEFAULT_THEME_COLOR_SYSTEM,
+  val accentColor: String = DEFAULT_ACCENT_COLOR_AUTO,
+  val musicPlayerThemeEnabled: Boolean = DEFAULT_MUSIC_PLAYER_THEME_ENABLED,
+  val musicPlayerColorOption: String = DEFAULT_MUSIC_PLAYER_COLOR_OPTION,
+  val backgroundTexture: BackgroundTexture = DEFAULT_BACKGROUND_TEXTURE,
+  val hexagonIconButtons: Boolean = DEFAULT_HEXAGON_ICON_BUTTONS,
+)
+
+fun sanitizeMusicPlayerColorOption(option: String?): String {
+  return if (
+    option == THEME_COLOR_MUSIC_PLAYER ||
+    option == THEME_COLOR_MUSIC_SECONDARY ||
+    option == THEME_COLOR_MUSIC_ACCENT
+  ) {
+    option
+  } else {
+    DEFAULT_MUSIC_PLAYER_COLOR_OPTION
+  }
+}
+
+fun isExplicitMusicThemeColorOption(color: String?): Boolean {
+  return color == THEME_COLOR_MUSIC_PLAYER ||
+    color == THEME_COLOR_MUSIC_SECONDARY ||
+    color == THEME_COLOR_MUSIC_ACCENT
+}
+
+/**
  * Observable bridge state for Music Player theme and App Permission settings so
  * [com.example.toolbox.ui.theme.ToolboxTheme] and tool screens stay synchronized.
  */
 object NavigationPreferencesBridge {
-  var themeMode by mutableStateOf(ThemeMode.SYSTEM)
-  var themeColor by mutableStateOf(DEFAULT_THEME_COLOR_SYSTEM)
-  var accentColor by mutableStateOf(DEFAULT_ACCENT_COLOR_AUTO)
-  var musicPlayerThemeEnabled by mutableStateOf(DEFAULT_MUSIC_PLAYER_THEME_ENABLED)
-  var musicPlayerColorOption by mutableStateOf(DEFAULT_MUSIC_PLAYER_COLOR_OPTION)
-  var backgroundTexture by mutableStateOf(BackgroundTexture.NONE)
-  var hexagonIconButtons by mutableStateOf(DEFAULT_HEXAGON_ICON_BUTTONS)
+  var themeSettings by mutableStateOf(ToolboxThemeSettings())
+
+  var themeMode: ThemeMode
+    get() = themeSettings.themeMode
+    set(value) {
+      if (themeSettings.themeMode != value) {
+        themeSettings = themeSettings.copy(themeMode = value)
+      }
+    }
+
+  var themeColor: String
+    get() = themeSettings.themeColor
+    set(value) {
+      if (themeSettings.themeColor != value) {
+        themeSettings = themeSettings.copy(themeColor = value)
+      }
+    }
+
+  var accentColor: String
+    get() = themeSettings.accentColor
+    set(value) {
+      if (themeSettings.accentColor != value) {
+        themeSettings = themeSettings.copy(accentColor = value)
+      }
+    }
+
+  var musicPlayerThemeEnabled: Boolean
+    get() = themeSettings.musicPlayerThemeEnabled
+    set(value) {
+      if (themeSettings.musicPlayerThemeEnabled != value) {
+        themeSettings = themeSettings.copy(musicPlayerThemeEnabled = value)
+      }
+    }
+
+  var musicPlayerColorOption: String
+    get() = themeSettings.musicPlayerColorOption
+    set(value) {
+      val sanitized = sanitizeMusicPlayerColorOption(value)
+      if (themeSettings.musicPlayerColorOption != sanitized) {
+        themeSettings = themeSettings.copy(musicPlayerColorOption = sanitized)
+      }
+    }
+
+  var backgroundTexture: BackgroundTexture
+    get() = themeSettings.backgroundTexture
+    set(value) {
+      if (themeSettings.backgroundTexture != value) {
+        themeSettings = themeSettings.copy(backgroundTexture = value)
+      }
+    }
+
+  var hexagonIconButtons: Boolean
+    get() = themeSettings.hexagonIconButtons
+    set(value) {
+      if (themeSettings.hexagonIconButtons != value) {
+        themeSettings = themeSettings.copy(hexagonIconButtons = value)
+      }
+    }
+
   var permissionGrantStates by mutableStateOf(AppPermission.entries.associateWith { true })
   var errorLogs by mutableStateOf<List<ErrorLogEntry>>(emptyList())
   var activeRepository: NavigationPreferencesRepository? = null
 
+  private val widgetRefreshLock = Any()
+  private val widgetRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private var pendingWidgetRefreshJob: Job? = null
+
+  @Volatile
+  internal var lastRefreshedWidgetPalette: TodoWidgetPalette? = null
+
   fun isPermissionGranted(permission: AppPermission): Boolean =
     permissionGrantStates[permission] != false
+
+  /**
+   * Refreshes all pinned Home Screen AppWidgets only when the resolved [TodoWidgetPalette]
+   * (colors, background texture, or Hexagonify state) has actually changed since the last refresh,
+   * coalescing widget Bitmap rendering and AppWidgetManager IPC onto a background coroutine.
+   */
+  fun refreshAllWidgetsIfThemeChanged(context: Context?) {
+    val ctx = context?.applicationContext ?: context ?: return
+    val currentPalette = try {
+      TodoListWidgets.resolveWidgetPalette(ctx)
+    } catch (_: Throwable) {
+      null
+    }
+    if (currentPalette != null && currentPalette == lastRefreshedWidgetPalette) {
+      return
+    }
+    if (currentPalette != null) {
+      lastRefreshedWidgetPalette = currentPalette
+      com.example.toolbox.ui.tools.MusicPlayerEngine.lastSyncedMediaWidgetPalette = currentPalette
+    }
+    dispatchAllWidgetsRefresh(ctx)
+  }
 
   /**
    * Refreshes all pinned Home Screen AppWidgets across every Toolbox tool so theme mode,
@@ -393,22 +516,32 @@ object NavigationPreferencesBridge {
   fun refreshAllWidgets(context: Context?) {
     val ctx = context?.applicationContext ?: context ?: return
     try {
-      com.example.toolbox.ui.tools.MusicPlayerEngine.lastSyncedMediaWidgetPalette =
-        TodoListWidgets.resolveWidgetPalette(ctx)
+      val resolved = TodoListWidgets.resolveWidgetPalette(ctx)
+      lastRefreshedWidgetPalette = resolved
+      com.example.toolbox.ui.tools.MusicPlayerEngine.lastSyncedMediaWidgetPalette = resolved
     } catch (_: Throwable) {}
-    MusicPlayerWidgets.updateAllWidgets(ctx)
-    TodoListWidgets.updateAllWidgets(ctx)
-    NotesWidgets.updateAllWidgets(ctx)
-    AudioRecorderWidgets.updateAllWidgets(ctx)
-    ScreenRecorderWidgets.updateAllWidgets(ctx)
-    PlantScheduleWidgets.updateAllWidgets(ctx)
-    CameraWidgets.updateAllWidgets(ctx)
-    DiceRollerWidgets.updateAllWidgets(ctx)
-    BackgroundTextureWidgets.updateAllWidgets(ctx)
-    GoodWidgets.updateAllWidgets(ctx)
-    StarsWidgets.updateAllWidgets(ctx)
-    CalendarWidgets.updateAllWidgets(ctx)
-    ElementsWidgets.updateAllWidgets(ctx)
+    dispatchAllWidgetsRefresh(ctx)
+  }
+
+  private fun dispatchAllWidgetsRefresh(ctx: Context) {
+    synchronized(widgetRefreshLock) {
+      pendingWidgetRefreshJob?.cancel()
+      pendingWidgetRefreshJob = widgetRefreshScope.launch {
+        MusicPlayerWidgets.updateAllWidgets(ctx)
+        TodoListWidgets.updateAllWidgets(ctx)
+        NotesWidgets.updateAllWidgets(ctx)
+        AudioRecorderWidgets.updateAllWidgets(ctx)
+        ScreenRecorderWidgets.updateAllWidgets(ctx)
+        PlantScheduleWidgets.updateAllWidgets(ctx)
+        CameraWidgets.updateAllWidgets(ctx)
+        DiceRollerWidgets.updateAllWidgets(ctx)
+        BackgroundTextureWidgets.updateAllWidgets(ctx)
+        GoodWidgets.updateAllWidgets(ctx)
+        StarsWidgets.updateAllWidgets(ctx)
+        CalendarWidgets.updateAllWidgets(ctx)
+        ElementsWidgets.updateAllWidgets(ctx)
+      }
+    }
   }
 }
 
@@ -971,6 +1104,41 @@ interface NavigationPreferencesRepository {
   val hexagonIconButtonsFlow: StateFlow<Boolean>
     get() = MutableStateFlow(getHexagonIconButtons()).asStateFlow()
 
+  fun getThemeSettings(): ToolboxThemeSettings = ToolboxThemeSettings(
+    themeMode = getThemeMode(),
+    themeColor = getThemeColor(),
+    accentColor = getAccentColor(),
+    musicPlayerThemeEnabled = getMusicPlayerThemeEnabled(),
+    musicPlayerColorOption = sanitizeMusicPlayerColorOption(getMusicPlayerColorOption()),
+    backgroundTexture = getBackgroundTexture(),
+    hexagonIconButtons = getHexagonIconButtons(),
+  )
+
+  fun updateThemeSettings(transform: (ToolboxThemeSettings) -> ToolboxThemeSettings) {
+    val current = getThemeSettings()
+    val next = transform(current)
+    if (next == current) return
+    if (next.themeMode != current.themeMode) setThemeMode(next.themeMode)
+    if (next.themeColor != current.themeColor) setThemeColor(next.themeColor)
+    if (next.musicPlayerThemeEnabled != getMusicPlayerThemeEnabled()) {
+      setMusicPlayerThemeEnabled(next.musicPlayerThemeEnabled)
+    }
+    val targetMusicOption = sanitizeMusicPlayerColorOption(next.musicPlayerColorOption)
+    if (targetMusicOption != getMusicPlayerColorOption()) {
+      setMusicPlayerColorOption(targetMusicOption)
+    }
+    if (next.accentColor != current.accentColor) setAccentColor(next.accentColor)
+    if (next.backgroundTexture != current.backgroundTexture) {
+      setBackgroundTexture(next.backgroundTexture)
+    }
+    if (next.hexagonIconButtons != current.hexagonIconButtons) {
+      setHexagonIconButtons(next.hexagonIconButtons)
+    }
+  }
+
+  val themeSettingsFlow: StateFlow<ToolboxThemeSettings>
+    get() = MutableStateFlow(getThemeSettings()).asStateFlow()
+
   fun getHiddenTools(): Set<Tool>
   fun setHiddenTools(tools: Set<Tool>)
   val hiddenToolsFlow: StateFlow<Set<Tool>>
@@ -1116,8 +1284,51 @@ class DefaultNavigationPreferencesRepository(
   )
 
   private fun refreshHomeScreenWidgets() {
-    NavigationPreferencesBridge.refreshAllWidgets(appContext)
+    NavigationPreferencesBridge.refreshAllWidgetsIfThemeChanged(appContext)
   }
+
+  private fun readThemeSettingsFromPrefs(): ToolboxThemeSettings {
+    val rawMode = sharedPreferences.getString(PREF_KEY_THEME_MODE, null)
+    val parsedMode = if (rawMode == null) {
+      ThemeMode.SYSTEM
+    } else {
+      try {
+        ThemeMode.valueOf(rawMode)
+      } catch (_: IllegalArgumentException) {
+        ThemeMode.SYSTEM
+      }
+    }
+    val rawThemeColor = sharedPreferences.getString(PREF_KEY_THEME_COLOR, DEFAULT_THEME_COLOR_SYSTEM)
+      ?: DEFAULT_THEME_COLOR_SYSTEM
+    val rawMusicEnabled = sharedPreferences.getBoolean(
+      PREF_KEY_MUSIC_PLAYER_THEME_ENABLED,
+      DEFAULT_MUSIC_PLAYER_THEME_ENABLED,
+    )
+    val rawMusicOption = sanitizeMusicPlayerColorOption(
+      sharedPreferences.getString(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION, null),
+    )
+    val rawAccent = sharedPreferences.getString(PREF_KEY_ACCENT_COLOR, DEFAULT_ACCENT_COLOR_AUTO)
+      ?: DEFAULT_ACCENT_COLOR_AUTO
+    val rawTexture = BackgroundTexture.fromPrefValue(
+      sharedPreferences.getString(PREF_KEY_BACKGROUND_TEXTURE, null),
+    )
+    val rawHexagon = sharedPreferences.getBoolean(
+      PREF_KEY_HEXAGON_ICON_BUTTONS,
+      DEFAULT_HEXAGON_ICON_BUTTONS,
+    )
+    return ToolboxThemeSettings(
+      themeMode = parsedMode,
+      themeColor = rawThemeColor,
+      accentColor = rawAccent,
+      musicPlayerThemeEnabled = rawMusicEnabled,
+      musicPlayerColorOption = rawMusicOption,
+      backgroundTexture = rawTexture,
+      hexagonIconButtons = rawHexagon,
+    )
+  }
+
+  @Volatile
+  private var isApplyingThemePreferencesBatch = false
 
   private val _toolsPerRowFlow = MutableStateFlow(getToolsPerRow())
   override val toolsPerRowFlow: StateFlow<Int> = _toolsPerRowFlow.asStateFlow()
@@ -1125,78 +1336,123 @@ class DefaultNavigationPreferencesRepository(
   private val _toolOrderFlow = MutableStateFlow(getToolOrder())
   override val toolOrderFlow: StateFlow<List<Tool>> = _toolOrderFlow.asStateFlow()
 
-  private val _themeModeFlow = MutableStateFlow(getThemeMode())
+  private val _themeSettingsFlow = MutableStateFlow(readThemeSettingsFromPrefs())
+  override val themeSettingsFlow: StateFlow<ToolboxThemeSettings> = _themeSettingsFlow.asStateFlow()
+
+  private val _themeModeFlow = MutableStateFlow(_themeSettingsFlow.value.themeMode)
   override val themeModeFlow: StateFlow<ThemeMode> = _themeModeFlow.asStateFlow()
 
-  private val _themeColorFlow = MutableStateFlow(getThemeColor())
+  private val _themeColorFlow = MutableStateFlow(_themeSettingsFlow.value.themeColor)
   override val themeColorFlow: StateFlow<String> = _themeColorFlow.asStateFlow()
 
-  private val _musicPlayerThemeEnabledFlow = MutableStateFlow(getMusicPlayerThemeEnabled())
+  private val _musicPlayerThemeEnabledFlow = MutableStateFlow(_themeSettingsFlow.value.musicPlayerThemeEnabled)
   override val musicPlayerThemeEnabledFlow: StateFlow<Boolean> = _musicPlayerThemeEnabledFlow.asStateFlow()
 
-  private val _musicPlayerColorOptionFlow = MutableStateFlow(getMusicPlayerColorOption())
+  private val _musicPlayerColorOptionFlow = MutableStateFlow(_themeSettingsFlow.value.musicPlayerColorOption)
   override val musicPlayerColorOptionFlow: StateFlow<String> = _musicPlayerColorOptionFlow.asStateFlow()
 
-  private val _accentColorFlow = MutableStateFlow(getAccentColor())
+  private val _accentColorFlow = MutableStateFlow(_themeSettingsFlow.value.accentColor)
   override val accentColorFlow: StateFlow<String> = _accentColorFlow.asStateFlow()
 
-  private val _backgroundTextureFlow = MutableStateFlow(getBackgroundTexture())
+  private val _backgroundTextureFlow = MutableStateFlow(_themeSettingsFlow.value.backgroundTexture)
   override val backgroundTextureFlow: StateFlow<BackgroundTexture> = _backgroundTextureFlow.asStateFlow()
 
-  private val _hexagonIconButtonsFlow = MutableStateFlow(getHexagonIconButtons())
+  private val _hexagonIconButtonsFlow = MutableStateFlow(_themeSettingsFlow.value.hexagonIconButtons)
   override val hexagonIconButtonsFlow: StateFlow<Boolean> = _hexagonIconButtonsFlow.asStateFlow()
+
+  private fun applyThemeSettingsSnapshot(
+    target: ToolboxThemeSettings,
+    persistToPrefs: Boolean,
+    refreshWidgets: Boolean,
+  ) {
+    val sanitized = target.copy(
+      musicPlayerColorOption = sanitizeMusicPlayerColorOption(target.musicPlayerColorOption),
+    )
+    val previous = _themeSettingsFlow.value
+    val changed = sanitized != previous
+
+    if (persistToPrefs && changed) {
+      isApplyingThemePreferencesBatch = true
+      try {
+        val editor = sharedPreferences.edit()
+        if (sanitized.themeMode != previous.themeMode) {
+          editor.putString(PREF_KEY_THEME_MODE, sanitized.themeMode.name)
+        }
+        if (sanitized.themeColor != previous.themeColor) {
+          editor.putString(PREF_KEY_THEME_COLOR, sanitized.themeColor)
+        }
+        if (sanitized.musicPlayerThemeEnabled != previous.musicPlayerThemeEnabled) {
+          editor.putBoolean(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED, sanitized.musicPlayerThemeEnabled)
+        }
+        if (sanitized.musicPlayerColorOption != previous.musicPlayerColorOption) {
+          editor.putString(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION, sanitized.musicPlayerColorOption)
+        }
+        if (sanitized.accentColor != previous.accentColor) {
+          editor.putString(PREF_KEY_ACCENT_COLOR, sanitized.accentColor)
+        }
+        if (sanitized.backgroundTexture != previous.backgroundTexture) {
+          editor.putString(PREF_KEY_BACKGROUND_TEXTURE, sanitized.backgroundTexture.name)
+        }
+        if (sanitized.hexagonIconButtons != previous.hexagonIconButtons) {
+          editor.putBoolean(PREF_KEY_HEXAGON_ICON_BUTTONS, sanitized.hexagonIconButtons)
+        }
+        editor.apply()
+      } finally {
+        isApplyingThemePreferencesBatch = false
+      }
+    }
+
+    if (changed || NavigationPreferencesBridge.themeSettings != sanitized) {
+      Snapshot.withMutableSnapshot {
+        NavigationPreferencesBridge.themeSettings = sanitized
+      }
+      _themeSettingsFlow.value = sanitized
+      if (_themeModeFlow.value != sanitized.themeMode) _themeModeFlow.value = sanitized.themeMode
+      if (_themeColorFlow.value != sanitized.themeColor) _themeColorFlow.value = sanitized.themeColor
+      if (_musicPlayerThemeEnabledFlow.value != sanitized.musicPlayerThemeEnabled) {
+        _musicPlayerThemeEnabledFlow.value = sanitized.musicPlayerThemeEnabled
+      }
+      if (_musicPlayerColorOptionFlow.value != sanitized.musicPlayerColorOption) {
+        _musicPlayerColorOptionFlow.value = sanitized.musicPlayerColorOption
+      }
+      if (_accentColorFlow.value != sanitized.accentColor) _accentColorFlow.value = sanitized.accentColor
+      if (_backgroundTextureFlow.value != sanitized.backgroundTexture) {
+        _backgroundTextureFlow.value = sanitized.backgroundTexture
+      }
+      if (_hexagonIconButtonsFlow.value != sanitized.hexagonIconButtons) {
+        _hexagonIconButtonsFlow.value = sanitized.hexagonIconButtons
+      }
+      if (refreshWidgets) {
+        refreshHomeScreenWidgets()
+      }
+    }
+  }
 
   private val sharedPreferenceChangeListener =
     SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
       when (key) {
         PREF_KEY_TOOLS_PER_ROW -> _toolsPerRowFlow.value = getToolsPerRow()
         PREF_KEY_TOOL_ORDER -> _toolOrderFlow.value = getToolOrder()
-        PREF_KEY_THEME_MODE -> {
-          val mode = getThemeMode()
-          _themeModeFlow.value = mode
-          NavigationPreferencesBridge.themeMode = mode
-        }
-        PREF_KEY_THEME_COLOR -> {
-          val color = getThemeColor()
-          _themeColorFlow.value = color
-          NavigationPreferencesBridge.themeColor = color
-        }
-        PREF_KEY_MUSIC_PLAYER_THEME_ENABLED -> {
-          val enabled = getMusicPlayerThemeEnabled()
-          _musicPlayerThemeEnabledFlow.value = enabled
-          NavigationPreferencesBridge.musicPlayerThemeEnabled = enabled
-        }
-        PREF_KEY_MUSIC_PLAYER_COLOR_OPTION -> {
-          val option = getMusicPlayerColorOption()
-          _musicPlayerColorOptionFlow.value = option
-          NavigationPreferencesBridge.musicPlayerColorOption = option
-        }
-        PREF_KEY_ACCENT_COLOR -> {
-          val accent = getAccentColor()
-          _accentColorFlow.value = accent
-          NavigationPreferencesBridge.accentColor = accent
-        }
-        PREF_KEY_BACKGROUND_TEXTURE -> {
-          val texture = getBackgroundTexture()
-          _backgroundTextureFlow.value = texture
-          NavigationPreferencesBridge.backgroundTexture = texture
-        }
+        PREF_KEY_THEME_MODE,
+        PREF_KEY_THEME_COLOR,
+        PREF_KEY_MUSIC_PLAYER_THEME_ENABLED,
+        PREF_KEY_MUSIC_PLAYER_COLOR_OPTION,
+        PREF_KEY_ACCENT_COLOR,
+        PREF_KEY_BACKGROUND_TEXTURE,
         PREF_KEY_HEXAGON_ICON_BUTTONS -> {
-          val enabled = getHexagonIconButtons()
-          _hexagonIconButtonsFlow.value = enabled
-          NavigationPreferencesBridge.hexagonIconButtons = enabled
+          if (!isApplyingThemePreferencesBatch) {
+            applyThemeSettingsSnapshot(
+              target = readThemeSettingsFromPrefs(),
+              persistToPrefs = false,
+              refreshWidgets = false,
+            )
+          }
         }
       }
     }
 
   init {
-    NavigationPreferencesBridge.themeMode = _themeModeFlow.value
-    NavigationPreferencesBridge.themeColor = _themeColorFlow.value
-    NavigationPreferencesBridge.accentColor = _accentColorFlow.value
-    NavigationPreferencesBridge.musicPlayerThemeEnabled = _musicPlayerThemeEnabledFlow.value
-    NavigationPreferencesBridge.musicPlayerColorOption = _musicPlayerColorOptionFlow.value
-    NavigationPreferencesBridge.backgroundTexture = _backgroundTextureFlow.value
-    NavigationPreferencesBridge.hexagonIconButtons = _hexagonIconButtonsFlow.value
+    NavigationPreferencesBridge.themeSettings = _themeSettingsFlow.value
     try {
       sharedPreferences.registerOnSharedPreferenceChangeListener(sharedPreferenceChangeListener)
     } catch (_: Throwable) {}
@@ -1272,6 +1528,18 @@ class DefaultNavigationPreferencesRepository(
     _toolOrderFlow.value = sanitized
   }
 
+  override fun getThemeSettings(): ToolboxThemeSettings = _themeSettingsFlow.value
+
+  override fun updateThemeSettings(transform: (ToolboxThemeSettings) -> ToolboxThemeSettings) {
+    val current = _themeSettingsFlow.value
+    val next = transform(current)
+    applyThemeSettingsSnapshot(
+      target = next,
+      persistToPrefs = true,
+      refreshWidgets = true,
+    )
+  }
+
   override fun getThemeMode(): ThemeMode {
     val raw = sharedPreferences.getString(PREF_KEY_THEME_MODE, null) ?: return ThemeMode.SYSTEM
     return try {
@@ -1282,10 +1550,16 @@ class DefaultNavigationPreferencesRepository(
   }
 
   override fun setThemeMode(mode: ThemeMode) {
-    sharedPreferences.edit().putString(PREF_KEY_THEME_MODE, mode.name).apply()
-    _themeModeFlow.value = mode
-    NavigationPreferencesBridge.themeMode = mode
-    refreshHomeScreenWidgets()
+    // Persist key even if equal to default on first write, while batching state/widget updates
+    if (!sharedPreferences.contains(PREF_KEY_THEME_MODE) && _themeSettingsFlow.value.themeMode == mode) {
+      isApplyingThemePreferencesBatch = true
+      try {
+        sharedPreferences.edit().putString(PREF_KEY_THEME_MODE, mode.name).apply()
+      } finally {
+        isApplyingThemePreferencesBatch = false
+      }
+    }
+    updateThemeSettings { it.copy(themeMode = mode) }
   }
 
   override fun getThemeColor(): String {
@@ -1294,18 +1568,24 @@ class DefaultNavigationPreferencesRepository(
   }
 
   override fun setThemeColor(color: String) {
-    sharedPreferences.edit().putString(PREF_KEY_THEME_COLOR, color).apply()
-    _themeColorFlow.value = color
-    NavigationPreferencesBridge.themeColor = color
-    if (
-      color == THEME_COLOR_MUSIC_PLAYER ||
-      color == THEME_COLOR_MUSIC_SECONDARY ||
-      color == THEME_COLOR_MUSIC_ACCENT
-    ) {
-      setMusicPlayerColorOption(color)
-      setMusicPlayerThemeEnabled(true)
-    } else {
-      refreshHomeScreenWidgets()
+    if (!sharedPreferences.contains(PREF_KEY_THEME_COLOR) && _themeSettingsFlow.value.themeColor == color) {
+      isApplyingThemePreferencesBatch = true
+      try {
+        sharedPreferences.edit().putString(PREF_KEY_THEME_COLOR, color).apply()
+      } finally {
+        isApplyingThemePreferencesBatch = false
+      }
+    }
+    updateThemeSettings { current ->
+      if (isExplicitMusicThemeColorOption(color)) {
+        current.copy(
+          themeColor = color,
+          musicPlayerColorOption = color,
+          musicPlayerThemeEnabled = true,
+        )
+      } else {
+        current.copy(themeColor = color)
+      }
     }
   }
 
@@ -1317,39 +1597,34 @@ class DefaultNavigationPreferencesRepository(
   }
 
   override fun setMusicPlayerThemeEnabled(enabled: Boolean) {
-    sharedPreferences.edit().putBoolean(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED, enabled).apply()
-    _musicPlayerThemeEnabledFlow.value = enabled
-    NavigationPreferencesBridge.musicPlayerThemeEnabled = enabled
-    refreshHomeScreenWidgets()
+    if (!sharedPreferences.contains(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED) && _themeSettingsFlow.value.musicPlayerThemeEnabled == enabled) {
+      isApplyingThemePreferencesBatch = true
+      try {
+        sharedPreferences.edit().putBoolean(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED, enabled).apply()
+      } finally {
+        isApplyingThemePreferencesBatch = false
+      }
+    }
+    updateThemeSettings { it.copy(musicPlayerThemeEnabled = enabled) }
   }
 
   override fun getMusicPlayerColorOption(): String {
-    val raw = sharedPreferences.getString(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION, null)
-    return if (
-      raw == THEME_COLOR_MUSIC_PLAYER ||
-      raw == THEME_COLOR_MUSIC_SECONDARY ||
-      raw == THEME_COLOR_MUSIC_ACCENT
-    ) {
-      raw
-    } else {
-      DEFAULT_MUSIC_PLAYER_COLOR_OPTION
-    }
+    return sanitizeMusicPlayerColorOption(
+      sharedPreferences.getString(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION, null),
+    )
   }
 
   override fun setMusicPlayerColorOption(option: String) {
-    val sanitized = if (
-      option == THEME_COLOR_MUSIC_PLAYER ||
-      option == THEME_COLOR_MUSIC_SECONDARY ||
-      option == THEME_COLOR_MUSIC_ACCENT
-    ) {
-      option
-    } else {
-      DEFAULT_MUSIC_PLAYER_COLOR_OPTION
+    val sanitized = sanitizeMusicPlayerColorOption(option)
+    if (!sharedPreferences.contains(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION) && _themeSettingsFlow.value.musicPlayerColorOption == sanitized) {
+      isApplyingThemePreferencesBatch = true
+      try {
+        sharedPreferences.edit().putString(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION, sanitized).apply()
+      } finally {
+        isApplyingThemePreferencesBatch = false
+      }
     }
-    sharedPreferences.edit().putString(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION, sanitized).apply()
-    _musicPlayerColorOptionFlow.value = sanitized
-    NavigationPreferencesBridge.musicPlayerColorOption = sanitized
-    refreshHomeScreenWidgets()
+    updateThemeSettings { it.copy(musicPlayerColorOption = sanitized) }
   }
 
   override fun getAccentColor(): String {
@@ -1358,10 +1633,15 @@ class DefaultNavigationPreferencesRepository(
   }
 
   override fun setAccentColor(color: String) {
-    sharedPreferences.edit().putString(PREF_KEY_ACCENT_COLOR, color).apply()
-    _accentColorFlow.value = color
-    NavigationPreferencesBridge.accentColor = color
-    refreshHomeScreenWidgets()
+    if (!sharedPreferences.contains(PREF_KEY_ACCENT_COLOR) && _themeSettingsFlow.value.accentColor == color) {
+      isApplyingThemePreferencesBatch = true
+      try {
+        sharedPreferences.edit().putString(PREF_KEY_ACCENT_COLOR, color).apply()
+      } finally {
+        isApplyingThemePreferencesBatch = false
+      }
+    }
+    updateThemeSettings { it.copy(accentColor = color) }
   }
 
   override fun getBackgroundTexture(): BackgroundTexture {
@@ -1370,10 +1650,15 @@ class DefaultNavigationPreferencesRepository(
   }
 
   override fun setBackgroundTexture(texture: BackgroundTexture) {
-    sharedPreferences.edit().putString(PREF_KEY_BACKGROUND_TEXTURE, texture.name).apply()
-    _backgroundTextureFlow.value = texture
-    NavigationPreferencesBridge.backgroundTexture = texture
-    refreshHomeScreenWidgets()
+    if (!sharedPreferences.contains(PREF_KEY_BACKGROUND_TEXTURE) && _themeSettingsFlow.value.backgroundTexture == texture) {
+      isApplyingThemePreferencesBatch = true
+      try {
+        sharedPreferences.edit().putString(PREF_KEY_BACKGROUND_TEXTURE, texture.name).apply()
+      } finally {
+        isApplyingThemePreferencesBatch = false
+      }
+    }
+    updateThemeSettings { it.copy(backgroundTexture = texture) }
   }
 
   override fun getHexagonIconButtons(): Boolean {
@@ -1381,10 +1666,15 @@ class DefaultNavigationPreferencesRepository(
   }
 
   override fun setHexagonIconButtons(enabled: Boolean) {
-    sharedPreferences.edit().putBoolean(PREF_KEY_HEXAGON_ICON_BUTTONS, enabled).apply()
-    _hexagonIconButtonsFlow.value = enabled
-    NavigationPreferencesBridge.hexagonIconButtons = enabled
-    refreshHomeScreenWidgets()
+    if (!sharedPreferences.contains(PREF_KEY_HEXAGON_ICON_BUTTONS) && _themeSettingsFlow.value.hexagonIconButtons == enabled) {
+      isApplyingThemePreferencesBatch = true
+      try {
+        sharedPreferences.edit().putBoolean(PREF_KEY_HEXAGON_ICON_BUTTONS, enabled).apply()
+      } finally {
+        isApplyingThemePreferencesBatch = false
+      }
+    }
+    updateThemeSettings { it.copy(hexagonIconButtons = enabled) }
   }
 
   override fun getHiddenTools(): Set<Tool> {
@@ -1631,6 +1921,20 @@ class DefaultNavigationPreferencesRepository(
     }
     _feedbackDevilAngelLastTriggeredMsFlow.value = sanitized
   }
+
+  companion object {
+    private val instancesLock = Any()
+    private val instancesByContext = WeakHashMap<Context, DefaultNavigationPreferencesRepository>()
+
+    fun getInstance(context: Context): DefaultNavigationPreferencesRepository {
+      val appCtx = context.applicationContext ?: context
+      synchronized(instancesLock) {
+        return instancesByContext.getOrPut(appCtx) {
+          DefaultNavigationPreferencesRepository(appCtx)
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -1675,35 +1979,42 @@ class InMemoryNavigationPreferencesRepository(
   )
   override val toolOrderFlow: StateFlow<List<Tool>> = _toolOrderFlow.asStateFlow()
 
-  private val _themeModeFlow = MutableStateFlow(initialThemeMode)
+  private val _themeSettingsFlow = MutableStateFlow(
+    ToolboxThemeSettings(
+      themeMode = initialThemeMode,
+      themeColor = initialThemeColor,
+      accentColor = initialAccentColor,
+      musicPlayerThemeEnabled = initialMusicPlayerThemeEnabled,
+      musicPlayerColorOption = sanitizeMusicPlayerColorOption(initialMusicPlayerColorOption),
+      backgroundTexture = initialBackgroundTexture,
+      hexagonIconButtons = initialHexagonIconButtons,
+    )
+  )
+  override val themeSettingsFlow: StateFlow<ToolboxThemeSettings> = _themeSettingsFlow.asStateFlow()
+
+  private val _themeModeFlow = MutableStateFlow(_themeSettingsFlow.value.themeMode)
   override val themeModeFlow: StateFlow<ThemeMode> = _themeModeFlow.asStateFlow()
 
-  private val _themeColorFlow = MutableStateFlow(initialThemeColor)
+  private val _themeColorFlow = MutableStateFlow(_themeSettingsFlow.value.themeColor)
   override val themeColorFlow: StateFlow<String> = _themeColorFlow.asStateFlow()
 
-  private val _musicPlayerThemeEnabledFlow = MutableStateFlow(initialMusicPlayerThemeEnabled)
+  private val _musicPlayerThemeEnabledFlow = MutableStateFlow(_themeSettingsFlow.value.musicPlayerThemeEnabled)
   override val musicPlayerThemeEnabledFlow: StateFlow<Boolean> = _musicPlayerThemeEnabledFlow.asStateFlow()
 
-  private val _musicPlayerColorOptionFlow = MutableStateFlow(initialMusicPlayerColorOption)
+  private val _musicPlayerColorOptionFlow = MutableStateFlow(_themeSettingsFlow.value.musicPlayerColorOption)
   override val musicPlayerColorOptionFlow: StateFlow<String> = _musicPlayerColorOptionFlow.asStateFlow()
 
-  private val _accentColorFlow = MutableStateFlow(initialAccentColor)
+  private val _accentColorFlow = MutableStateFlow(_themeSettingsFlow.value.accentColor)
   override val accentColorFlow: StateFlow<String> = _accentColorFlow.asStateFlow()
 
-  private val _backgroundTextureFlow = MutableStateFlow(initialBackgroundTexture)
+  private val _backgroundTextureFlow = MutableStateFlow(_themeSettingsFlow.value.backgroundTexture)
   override val backgroundTextureFlow: StateFlow<BackgroundTexture> = _backgroundTextureFlow.asStateFlow()
 
-  private val _hexagonIconButtonsFlow = MutableStateFlow(initialHexagonIconButtons)
+  private val _hexagonIconButtonsFlow = MutableStateFlow(_themeSettingsFlow.value.hexagonIconButtons)
   override val hexagonIconButtonsFlow: StateFlow<Boolean> = _hexagonIconButtonsFlow.asStateFlow()
 
   init {
-    NavigationPreferencesBridge.themeMode = _themeModeFlow.value
-    NavigationPreferencesBridge.themeColor = _themeColorFlow.value
-    NavigationPreferencesBridge.accentColor = _accentColorFlow.value
-    NavigationPreferencesBridge.musicPlayerThemeEnabled = _musicPlayerThemeEnabledFlow.value
-    NavigationPreferencesBridge.musicPlayerColorOption = _musicPlayerColorOptionFlow.value
-    NavigationPreferencesBridge.backgroundTexture = _backgroundTextureFlow.value
-    NavigationPreferencesBridge.hexagonIconButtons = _hexagonIconButtonsFlow.value
+    NavigationPreferencesBridge.themeSettings = _themeSettingsFlow.value
   }
 
   private val _hiddenToolsFlow = MutableStateFlow(initialHiddenTools.filter { it != Tool.SETTINGS }.toSet())
@@ -1772,70 +2083,87 @@ class InMemoryNavigationPreferencesRepository(
     _toolOrderFlow.value = tools.filter { it != Tool.SETTINGS } + Tool.SETTINGS
   }
 
-  override fun getThemeMode(): ThemeMode = _themeModeFlow.value
+  override fun getThemeSettings(): ToolboxThemeSettings = _themeSettingsFlow.value
+
+  override fun updateThemeSettings(transform: (ToolboxThemeSettings) -> ToolboxThemeSettings) {
+    val current = _themeSettingsFlow.value
+    val next = transform(current)
+    val sanitized = next.copy(
+      musicPlayerColorOption = sanitizeMusicPlayerColorOption(next.musicPlayerColorOption),
+    )
+    if (sanitized == current && NavigationPreferencesBridge.themeSettings == sanitized) return
+    Snapshot.withMutableSnapshot {
+      NavigationPreferencesBridge.themeSettings = sanitized
+    }
+    _themeSettingsFlow.value = sanitized
+    if (_themeModeFlow.value != sanitized.themeMode) _themeModeFlow.value = sanitized.themeMode
+    if (_themeColorFlow.value != sanitized.themeColor) _themeColorFlow.value = sanitized.themeColor
+    if (_musicPlayerThemeEnabledFlow.value != sanitized.musicPlayerThemeEnabled) {
+      _musicPlayerThemeEnabledFlow.value = sanitized.musicPlayerThemeEnabled
+    }
+    if (_musicPlayerColorOptionFlow.value != sanitized.musicPlayerColorOption) {
+      _musicPlayerColorOptionFlow.value = sanitized.musicPlayerColorOption
+    }
+    if (_accentColorFlow.value != sanitized.accentColor) _accentColorFlow.value = sanitized.accentColor
+    if (_backgroundTextureFlow.value != sanitized.backgroundTexture) {
+      _backgroundTextureFlow.value = sanitized.backgroundTexture
+    }
+    if (_hexagonIconButtonsFlow.value != sanitized.hexagonIconButtons) {
+      _hexagonIconButtonsFlow.value = sanitized.hexagonIconButtons
+    }
+  }
+
+  override fun getThemeMode(): ThemeMode = _themeSettingsFlow.value.themeMode
 
   override fun setThemeMode(mode: ThemeMode) {
-    _themeModeFlow.value = mode
-    NavigationPreferencesBridge.themeMode = mode
+    updateThemeSettings { it.copy(themeMode = mode) }
   }
 
-  override fun getThemeColor(): String = _themeColorFlow.value
+  override fun getThemeColor(): String = _themeSettingsFlow.value.themeColor
 
   override fun setThemeColor(color: String) {
-    _themeColorFlow.value = color
-    NavigationPreferencesBridge.themeColor = color
-    if (
-      color == THEME_COLOR_MUSIC_PLAYER ||
-      color == THEME_COLOR_MUSIC_SECONDARY ||
-      color == THEME_COLOR_MUSIC_ACCENT
-    ) {
-      setMusicPlayerColorOption(color)
-      setMusicPlayerThemeEnabled(true)
+    updateThemeSettings { current ->
+      if (isExplicitMusicThemeColorOption(color)) {
+        current.copy(
+          themeColor = color,
+          musicPlayerColorOption = color,
+          musicPlayerThemeEnabled = true,
+        )
+      } else {
+        current.copy(themeColor = color)
+      }
     }
   }
 
-  override fun getMusicPlayerThemeEnabled(): Boolean = _musicPlayerThemeEnabledFlow.value
+  override fun getMusicPlayerThemeEnabled(): Boolean = _themeSettingsFlow.value.musicPlayerThemeEnabled
 
   override fun setMusicPlayerThemeEnabled(enabled: Boolean) {
-    _musicPlayerThemeEnabledFlow.value = enabled
-    NavigationPreferencesBridge.musicPlayerThemeEnabled = enabled
+    updateThemeSettings { it.copy(musicPlayerThemeEnabled = enabled) }
   }
 
-  override fun getMusicPlayerColorOption(): String = _musicPlayerColorOptionFlow.value
+  override fun getMusicPlayerColorOption(): String = _themeSettingsFlow.value.musicPlayerColorOption
 
   override fun setMusicPlayerColorOption(option: String) {
-    val sanitized = if (
-      option == THEME_COLOR_MUSIC_PLAYER ||
-      option == THEME_COLOR_MUSIC_SECONDARY ||
-      option == THEME_COLOR_MUSIC_ACCENT
-    ) {
-      option
-    } else {
-      DEFAULT_MUSIC_PLAYER_COLOR_OPTION
-    }
-    _musicPlayerColorOptionFlow.value = sanitized
-    NavigationPreferencesBridge.musicPlayerColorOption = sanitized
+    val sanitized = sanitizeMusicPlayerColorOption(option)
+    updateThemeSettings { it.copy(musicPlayerColorOption = sanitized) }
   }
 
-  override fun getAccentColor(): String = _accentColorFlow.value
+  override fun getAccentColor(): String = _themeSettingsFlow.value.accentColor
 
   override fun setAccentColor(color: String) {
-    _accentColorFlow.value = color
-    NavigationPreferencesBridge.accentColor = color
+    updateThemeSettings { it.copy(accentColor = color) }
   }
 
-  override fun getBackgroundTexture(): BackgroundTexture = _backgroundTextureFlow.value
+  override fun getBackgroundTexture(): BackgroundTexture = _themeSettingsFlow.value.backgroundTexture
 
   override fun setBackgroundTexture(texture: BackgroundTexture) {
-    _backgroundTextureFlow.value = texture
-    NavigationPreferencesBridge.backgroundTexture = texture
+    updateThemeSettings { it.copy(backgroundTexture = texture) }
   }
 
-  override fun getHexagonIconButtons(): Boolean = _hexagonIconButtonsFlow.value
+  override fun getHexagonIconButtons(): Boolean = _themeSettingsFlow.value.hexagonIconButtons
 
   override fun setHexagonIconButtons(enabled: Boolean) {
-    _hexagonIconButtonsFlow.value = enabled
-    NavigationPreferencesBridge.hexagonIconButtons = enabled
+    updateThemeSettings { it.copy(hexagonIconButtons = enabled) }
   }
 
   override fun getHiddenTools(): Set<Tool> = _hiddenToolsFlow.value
@@ -1982,7 +2310,7 @@ fun rememberNavigationPreferencesRepository(): NavigationPreferencesRepository {
     if (isInspection) {
       InMemoryNavigationPreferencesRepository()
     } else {
-      DefaultNavigationPreferencesRepository(context.applicationContext)
+      DefaultNavigationPreferencesRepository.getInstance(context)
     }
   }
 }
@@ -2062,45 +2390,63 @@ fun importSettingsFromJson(
     if (json.has(PREF_KEY_TOOL_ORDER)) {
       repository.setToolOrder(parseToolOrder(json.optString(PREF_KEY_TOOL_ORDER, "")))
     }
-    if (json.has(PREF_KEY_THEME_MODE)) {
-      val modeName = json.optString(PREF_KEY_THEME_MODE, ThemeMode.SYSTEM.name)
-      val mode = try {
-        ThemeMode.valueOf(modeName)
-      } catch (_: IllegalArgumentException) {
-        ThemeMode.SYSTEM
+    repository.updateThemeSettings { current ->
+      var updated = current
+      if (json.has(PREF_KEY_THEME_MODE)) {
+        val modeName = json.optString(PREF_KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        val mode = try {
+          ThemeMode.valueOf(modeName)
+        } catch (_: IllegalArgumentException) {
+          ThemeMode.SYSTEM
+        }
+        updated = updated.copy(themeMode = mode)
       }
-      repository.setThemeMode(mode)
-    }
-    if (json.has(PREF_KEY_THEME_COLOR)) {
-      val color = json.optString(PREF_KEY_THEME_COLOR, DEFAULT_THEME_COLOR_SYSTEM)
-        .ifBlank { DEFAULT_THEME_COLOR_SYSTEM }
-      repository.setThemeColor(color)
-    }
-    if (json.has(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED)) {
-      repository.setMusicPlayerThemeEnabled(
-        json.optBoolean(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED, DEFAULT_MUSIC_PLAYER_THEME_ENABLED)
-      )
-    }
-    if (json.has(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION)) {
-      val option = json.optString(
-        PREF_KEY_MUSIC_PLAYER_COLOR_OPTION,
-        DEFAULT_MUSIC_PLAYER_COLOR_OPTION
-      ).ifBlank { DEFAULT_MUSIC_PLAYER_COLOR_OPTION }
-      repository.setMusicPlayerColorOption(option)
-    }
-    if (json.has(PREF_KEY_ACCENT_COLOR)) {
-      val accent = json.optString(PREF_KEY_ACCENT_COLOR, DEFAULT_ACCENT_COLOR_AUTO)
-        .ifBlank { DEFAULT_ACCENT_COLOR_AUTO }
-      repository.setAccentColor(accent)
-    }
-    if (json.has(PREF_KEY_BACKGROUND_TEXTURE)) {
-      val rawTexture = json.optString(PREF_KEY_BACKGROUND_TEXTURE, DEFAULT_BACKGROUND_TEXTURE.name)
-      repository.setBackgroundTexture(BackgroundTexture.fromPrefValue(rawTexture))
-    }
-    if (json.has(PREF_KEY_HEXAGON_ICON_BUTTONS)) {
-      repository.setHexagonIconButtons(
-        json.optBoolean(PREF_KEY_HEXAGON_ICON_BUTTONS, DEFAULT_HEXAGON_ICON_BUTTONS)
-      )
+      if (json.has(PREF_KEY_THEME_COLOR)) {
+        val color = json.optString(PREF_KEY_THEME_COLOR, DEFAULT_THEME_COLOR_SYSTEM)
+          .ifBlank { DEFAULT_THEME_COLOR_SYSTEM }
+        updated = if (isExplicitMusicThemeColorOption(color)) {
+          updated.copy(
+            themeColor = color,
+            musicPlayerColorOption = color,
+            musicPlayerThemeEnabled = true,
+          )
+        } else {
+          updated.copy(themeColor = color)
+        }
+      }
+      if (json.has(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED)) {
+        updated = updated.copy(
+          musicPlayerThemeEnabled = json.optBoolean(
+            PREF_KEY_MUSIC_PLAYER_THEME_ENABLED,
+            DEFAULT_MUSIC_PLAYER_THEME_ENABLED,
+          ),
+        )
+      }
+      if (json.has(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION)) {
+        val option = json.optString(
+          PREF_KEY_MUSIC_PLAYER_COLOR_OPTION,
+          DEFAULT_MUSIC_PLAYER_COLOR_OPTION,
+        ).ifBlank { DEFAULT_MUSIC_PLAYER_COLOR_OPTION }
+        updated = updated.copy(musicPlayerColorOption = sanitizeMusicPlayerColorOption(option))
+      }
+      if (json.has(PREF_KEY_ACCENT_COLOR)) {
+        val accent = json.optString(PREF_KEY_ACCENT_COLOR, DEFAULT_ACCENT_COLOR_AUTO)
+          .ifBlank { DEFAULT_ACCENT_COLOR_AUTO }
+        updated = updated.copy(accentColor = accent)
+      }
+      if (json.has(PREF_KEY_BACKGROUND_TEXTURE)) {
+        val rawTexture = json.optString(PREF_KEY_BACKGROUND_TEXTURE, DEFAULT_BACKGROUND_TEXTURE.name)
+        updated = updated.copy(backgroundTexture = BackgroundTexture.fromPrefValue(rawTexture))
+      }
+      if (json.has(PREF_KEY_HEXAGON_ICON_BUTTONS)) {
+        updated = updated.copy(
+          hexagonIconButtons = json.optBoolean(
+            PREF_KEY_HEXAGON_ICON_BUTTONS,
+            DEFAULT_HEXAGON_ICON_BUTTONS,
+          ),
+        )
+      }
+      updated
     }
     if (json.has(PREF_KEY_HIDDEN_TOOLS)) {
       repository.setHiddenTools(parseHiddenTools(json.optString(PREF_KEY_HIDDEN_TOOLS, "")))
@@ -2178,13 +2524,7 @@ fun importSettingsFromJson(
  */
 fun resetAllSettingsToDefaults(repository: NavigationPreferencesRepository) {
   repository.setToolsPerRow(DEFAULT_TOOLS_PER_ROW)
-  repository.setThemeMode(ThemeMode.SYSTEM)
-  repository.setThemeColor(DEFAULT_THEME_COLOR_SYSTEM)
-  repository.setMusicPlayerThemeEnabled(DEFAULT_MUSIC_PLAYER_THEME_ENABLED)
-  repository.setMusicPlayerColorOption(DEFAULT_MUSIC_PLAYER_COLOR_OPTION)
-  repository.setAccentColor(DEFAULT_ACCENT_COLOR_AUTO)
-  repository.setBackgroundTexture(DEFAULT_BACKGROUND_TEXTURE)
-  repository.setHexagonIconButtons(DEFAULT_HEXAGON_ICON_BUTTONS)
+  repository.updateThemeSettings { ToolboxThemeSettings() }
   repository.setHiddenTools(DEFAULT_HIDDEN_TOOLS)
   repository.setToolOrder(Tool.entries)
   repository.setToolSorting(ToolSortingOption.USER_CHOICE)

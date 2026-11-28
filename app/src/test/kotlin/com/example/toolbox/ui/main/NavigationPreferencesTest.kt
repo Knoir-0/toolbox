@@ -3,6 +3,10 @@ package com.example.toolbox.ui.main
 import android.content.SharedPreferences
 import junit.framework.TestCase.assertEquals
 import junit.framework.TestCase.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
 class NavigationPreferencesTest {
@@ -1027,6 +1031,96 @@ class NavigationPreferencesTest {
     assertTrue(reloadedRepo.getErrorLogs().isEmpty())
     assertTrue(DefaultNavigationPreferencesRepository(fakePrefs).getErrorLogs().isEmpty())
   }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun themeSettingsFlow_batchesMultiPropertyUpdatesIntoSingleEmissionAndSingleApply() = runTest {
+    val fakePrefs = FakeSharedPreferences()
+    val repo = DefaultNavigationPreferencesRepository(fakePrefs)
+    val emissions = mutableListOf<ToolboxThemeSettings>()
+    val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+      repo.themeSettingsFlow.collect { emissions.add(it) }
+    }
+
+    try {
+      // Initial collector emission
+      assertEquals(1, emissions.size)
+      val baselineApplyCount = fakePrefs.applyCount
+
+      // 1. Selecting an explicit Music Player theme color updates themeColor, musicPlayerColorOption,
+      //    and musicPlayerThemeEnabled in a SINGLE emission and a SINGLE SharedPreferences apply().
+      repo.setMusicPlayerThemeEnabled(false)
+      val countAfterDisable = emissions.size
+      val applyAfterDisable = fakePrefs.applyCount
+
+      repo.setThemeColor(THEME_COLOR_MUSIC_SECONDARY)
+      assertEquals(countAfterDisable + 1, emissions.size)
+      assertEquals(applyAfterDisable + 1, fakePrefs.applyCount)
+      assertEquals(
+        ToolboxThemeSettings(
+          themeMode = ThemeMode.SYSTEM,
+          themeColor = THEME_COLOR_MUSIC_SECONDARY,
+          accentColor = DEFAULT_ACCENT_COLOR_AUTO,
+          musicPlayerThemeEnabled = true,
+          musicPlayerColorOption = THEME_COLOR_MUSIC_SECONDARY,
+          backgroundTexture = BackgroundTexture.NONE,
+          hexagonIconButtons = false,
+        ),
+        emissions.last(),
+      )
+      assertEquals(emissions.last(), NavigationPreferencesBridge.themeSettings)
+
+      // 2. Importing a JSON backup with all 7 theme fields emits ONCE and applies theme prefs ONCE.
+      val backupJson = """
+        {
+          "format": "toolbox_settings_v1",
+          "theme_mode": "DARK",
+          "theme_color": "#00668B",
+          "music_player_theme_enabled": false,
+          "music_player_color_option": "MUSIC_PLAYER_ACCENT",
+          "accent_color": "#E65100",
+          "background_texture": "AURORA",
+          "hexagon_icon_buttons": true
+        }
+      """.trimIndent()
+      val countBeforeImport = emissions.size
+      val applyBeforeImport = fakePrefs.applyCount
+
+      assertTrue(importSettingsFromJson(backupJson, repo))
+      assertEquals(countBeforeImport + 1, emissions.size)
+      assertEquals(applyBeforeImport + 1, fakePrefs.applyCount)
+      assertEquals(
+        ToolboxThemeSettings(
+          themeMode = ThemeMode.DARK,
+          themeColor = "#00668B",
+          accentColor = "#E65100",
+          musicPlayerThemeEnabled = false,
+          musicPlayerColorOption = THEME_COLOR_MUSIC_ACCENT,
+          backgroundTexture = BackgroundTexture.AURORA,
+          hexagonIconButtons = true,
+        ),
+        emissions.last(),
+      )
+
+      // 3. Resetting all settings to defaults emits a single default ToolboxThemeSettings snapshot.
+      val countBeforeReset = emissions.size
+      resetAllSettingsToDefaults(repo)
+      assertEquals(countBeforeReset + 1, emissions.size)
+      assertEquals(ToolboxThemeSettings(), emissions.last())
+      assertEquals(ToolboxThemeSettings(), NavigationPreferencesBridge.themeSettings)
+
+      // 4. Redundant updates with identical values do not emit duplicate theme snapshots.
+      val countBeforeNoOp = emissions.size
+      val applyBeforeNoOp = fakePrefs.applyCount
+      repo.updateThemeSettings { it.copy() }
+      assertEquals(countBeforeNoOp, emissions.size)
+      assertEquals(applyBeforeNoOp, fakePrefs.applyCount)
+      assertTrue(fakePrefs.applyCount > baselineApplyCount)
+    } finally {
+      collectJob.cancel()
+      NavigationPreferencesBridge.themeSettings = ToolboxThemeSettings()
+    }
+  }
 }
 
 /**
@@ -1034,6 +1128,9 @@ class NavigationPreferencesTest {
  */
 private class FakeSharedPreferences : SharedPreferences {
   private val map = mutableMapOf<String, Any?>()
+  private val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
+  var applyCount: Int = 0
+    private set
 
   override fun getAll(): MutableMap<String, *> = HashMap(map)
 
@@ -1058,13 +1155,22 @@ private class FakeSharedPreferences : SharedPreferences {
 
   override fun contains(key: String?): Boolean = map.containsKey(key)
 
-  override fun edit(): SharedPreferences.Editor = FakeEditor(map)
+  override fun edit(): SharedPreferences.Editor = FakeEditor(this, map, listeners) { applyCount++ }
 
-  override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+  override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+    if (listener != null) listeners.add(listener)
+  }
 
-  override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+  override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+    if (listener != null) listeners.remove(listener)
+  }
 
-  private class FakeEditor(private val backingMap: MutableMap<String, Any?>) : SharedPreferences.Editor {
+  private class FakeEditor(
+    private val prefs: SharedPreferences,
+    private val backingMap: MutableMap<String, Any?>,
+    private val listeners: Set<SharedPreferences.OnSharedPreferenceChangeListener>,
+    private val onApply: () -> Unit,
+  ) : SharedPreferences.Editor {
     private val pending = mutableMapOf<String, Any?>()
     private val removals = mutableSetOf<String>()
     private var clearAll = false
@@ -1115,9 +1221,25 @@ private class FakeSharedPreferences : SharedPreferences {
     }
 
     override fun apply() {
-      if (clearAll) backingMap.clear()
-      for (key in removals) backingMap.remove(key)
-      backingMap.putAll(pending)
+      onApply()
+      val changedKeys = LinkedHashSet<String>()
+      if (clearAll) {
+        changedKeys.addAll(backingMap.keys)
+        backingMap.clear()
+      }
+      for (key in removals) {
+        if (backingMap.containsKey(key)) changedKeys.add(key)
+        backingMap.remove(key)
+      }
+      for ((key, value) in pending) {
+        if (backingMap[key] != value) changedKeys.add(key)
+        backingMap[key] = value
+      }
+      for (key in changedKeys) {
+        for (listener in listeners.toList()) {
+          listener.onSharedPreferenceChanged(prefs, key)
+        }
+      }
     }
   }
 }

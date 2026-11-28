@@ -1993,13 +1993,16 @@ fun SettingsScreen(
   onOpenUrl: ((String) -> Unit)? = null,
   onSelectTool: ((Tool) -> Unit)? = null,
 ) {
-  val themeMode by preferencesRepository.themeModeFlow.collectAsState()
-  val themeColor by preferencesRepository.themeColorFlow.collectAsState()
-  val musicPlayerThemeEnabled by preferencesRepository.musicPlayerThemeEnabledFlow.collectAsState()
-  val musicPlayerColorOption by preferencesRepository.musicPlayerColorOptionFlow.collectAsState()
-  val accentColor by preferencesRepository.accentColorFlow.collectAsState()
-  val backgroundTexture by preferencesRepository.backgroundTextureFlow.collectAsState()
-  val hexagonIconButtons by preferencesRepository.hexagonIconButtonsFlow.collectAsState()
+  val themeSettings by preferencesRepository.themeSettingsFlow.collectAsState()
+  val (
+    themeMode,
+    themeColor,
+    accentColor,
+    musicPlayerThemeEnabled,
+    musicPlayerColorOption,
+    backgroundTexture,
+    hexagonIconButtons,
+  ) = themeSettings
   val hiddenTools by preferencesRepository.hiddenToolsFlow.collectAsState()
   val toolSorting by preferencesRepository.toolSortingFlow.collectAsState()
   val toolSortOrder by preferencesRepository.toolSortOrderFlow.collectAsState()
@@ -2683,25 +2686,6 @@ fun SettingsScreen(
         isSystemMediaListenerEnabled = MusicPlayerEngine.isSystemMediaListenerEnabled(localContext)
         MusicPlayerEngine.syncExternalSystemMediaSessions(localContext)
         StarsEngine.resolveCurrentSign(context = localContext)
-      }
-    }
-    LaunchedEffect(
-      localContext,
-      isInspection,
-      themeMode,
-      themeColor,
-      accentColor,
-      musicPlayerThemeEnabled,
-      musicPlayerColorOption,
-      backgroundTexture,
-      hexagonIconButtons,
-      isMusicPlaying,
-      currentMusicPalette.dominantHex,
-      currentMusicPalette.secondaryHex,
-      currentMusicPalette.accentHex,
-    ) {
-      if (!isInspection) {
-        TodoListWidgets.refreshAllToolboxWidgets(localContext)
       }
     }
     DisposableEffect(lifecycleOwner, localContext, isInspection) {
@@ -4135,7 +4119,6 @@ fun SettingsScreen(
                   onValueChange = { checked ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     preferencesRepository.setHexagonIconButtons(checked)
-                    TodoListWidgets.refreshAllToolboxWidgets(localContext)
                   },
                 )
                 .testTag("hexagon_icon_buttons_toggle"),

@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.CompositionLocalProvider
 import com.example.toolbox.ui.theme.LocalBackgroundTexture
+import com.example.toolbox.ui.theme.LocalHasActiveToolboxThemeMonitor
 import com.example.toolbox.ui.theme.ToolboxTheme
 import com.example.toolbox.ui.theme.currentBackgroundTexture
 import com.example.toolbox.ui.theme.toolboxScreenBackground
@@ -595,64 +596,80 @@ fun MainScreen(
   modifier: Modifier = Modifier,
   preferencesRepository: NavigationPreferencesRepository = rememberNavigationPreferencesRepository(),
 ) {
-  val themeMode by preferencesRepository.themeModeFlow.collectAsState()
-  val themeColor by preferencesRepository.themeColorFlow.collectAsState()
-  val musicPlayerThemeEnabled by preferencesRepository.musicPlayerThemeEnabledFlow.collectAsState()
-  val musicPlayerColorOption by preferencesRepository.musicPlayerColorOptionFlow.collectAsState()
-  val accentColor by preferencesRepository.accentColorFlow.collectAsState()
-  val backgroundTexture by preferencesRepository.backgroundTextureFlow.collectAsState()
-  val hexagonIconButtons by preferencesRepository.hexagonIconButtonsFlow.collectAsState()
-
-  ToolboxTheme(
-    themeMode = themeMode,
-    themeColor = themeColor,
-    accentColor = accentColor,
-    musicPlayerThemeEnabled = musicPlayerThemeEnabled,
-    musicPlayerColorOption = musicPlayerColorOption,
-    backgroundTexture = backgroundTexture,
-    hexagonIconButtons = hexagonIconButtons,
-  ) {
-    if (standaloneTool != null) {
-      StandaloneToolScreen(
-        tool = standaloneTool,
+  if (LocalHasActiveToolboxThemeMonitor.current) {
+    MainScreenContent(
+      standaloneTool = standaloneTool,
+      initialFile = initialFile,
+      initialDirectory = initialDirectory,
+      initialExpandMusicPlayer = initialExpandMusicPlayer,
+      preferencesRepository = preferencesRepository,
+      modifier = modifier,
+    )
+  } else {
+    val themeSettings by preferencesRepository.themeSettingsFlow.collectAsState()
+    ToolboxTheme(themeSettings = themeSettings) {
+      MainScreenContent(
+        standaloneTool = standaloneTool,
         initialFile = initialFile,
         initialDirectory = initialDirectory,
         initialExpandMusicPlayer = initialExpandMusicPlayer,
         preferencesRepository = preferencesRepository,
         modifier = modifier,
       )
-    } else {
-      val toolOrder by preferencesRepository.toolOrderFlow.collectAsState()
-      val hiddenTools by preferencesRepository.hiddenToolsFlow.collectAsState()
-      val lastOpenedTool by preferencesRepository.lastOpenedToolFlow.collectAsState()
-
-      val initialTool = remember(toolOrder, hiddenTools, initialDirectory, lastOpenedTool) {
-        if (initialDirectory != null) {
-          Tool.FILES
-        } else {
-          lastOpenedTool
-            ?: toolOrder.firstOrNull { it !in hiddenTools }
-            ?: Tool.SETTINGS
-        }
-      }
-
-      var selectedTool by rememberSaveable { mutableStateOf(initialTool) }
-
-      LaunchedEffect(selectedTool) {
-        preferencesRepository.setLastOpenedTool(selectedTool)
-      }
-
-      ToolboxScaffold(
-        selectedTool = selectedTool,
-        onSelectTool = { tool ->
-          selectedTool = tool
-          preferencesRepository.setLastOpenedTool(tool)
-        },
-        initialDirectory = initialDirectory,
-        preferencesRepository = preferencesRepository,
-        modifier = modifier,
-      )
     }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainScreenContent(
+  standaloneTool: Tool?,
+  initialFile: File?,
+  initialDirectory: File?,
+  initialExpandMusicPlayer: Boolean,
+  preferencesRepository: NavigationPreferencesRepository,
+  modifier: Modifier = Modifier,
+) {
+  if (standaloneTool != null) {
+    StandaloneToolScreen(
+      tool = standaloneTool,
+      initialFile = initialFile,
+      initialDirectory = initialDirectory,
+      initialExpandMusicPlayer = initialExpandMusicPlayer,
+      preferencesRepository = preferencesRepository,
+      modifier = modifier,
+    )
+  } else {
+    val toolOrder by preferencesRepository.toolOrderFlow.collectAsState()
+    val hiddenTools by preferencesRepository.hiddenToolsFlow.collectAsState()
+    val lastOpenedTool by preferencesRepository.lastOpenedToolFlow.collectAsState()
+
+    val initialTool = remember(toolOrder, hiddenTools, initialDirectory, lastOpenedTool) {
+      if (initialDirectory != null) {
+        Tool.FILES
+      } else {
+        lastOpenedTool
+          ?: toolOrder.firstOrNull { it !in hiddenTools }
+          ?: Tool.SETTINGS
+      }
+    }
+
+    var selectedTool by rememberSaveable { mutableStateOf(initialTool) }
+
+    LaunchedEffect(selectedTool) {
+      preferencesRepository.setLastOpenedTool(selectedTool)
+    }
+
+    ToolboxScaffold(
+      selectedTool = selectedTool,
+      onSelectTool = { tool ->
+        selectedTool = tool
+        preferencesRepository.setLastOpenedTool(tool)
+      },
+      initialDirectory = initialDirectory,
+      preferencesRepository = preferencesRepository,
+      modifier = modifier,
+    )
   }
 }
 

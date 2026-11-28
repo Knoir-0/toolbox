@@ -7457,7 +7457,10 @@ object MusicPlayerEngine {
   var activeTrack by mutableStateOf<MusicTrack?>(DEFAULT_SAMPLE_TRACKS.firstOrNull())
     internal set
 
-  private var internalTrackPalette by mutableStateOf(resolveTrackPalette(DEFAULT_SAMPLE_TRACKS.firstOrNull()))
+  internal val defaultFallbackPalette: AlbumArtPalette =
+    resolveTrackPalette(DEFAULT_SAMPLE_TRACKS.firstOrNull())
+
+  private var internalTrackPalette by mutableStateOf(defaultFallbackPalette)
 
   /**
    * Currently active external app media session reported by the Android system media player
@@ -7647,8 +7650,10 @@ object MusicPlayerEngine {
     palette: AlbumArtPalette = resolveTrackPalette(track),
   ) {
     val changed = activeTrack?.id != track?.id || internalTrackPalette != palette
-    activeTrack = track
-    internalTrackPalette = palette
+    Snapshot.withMutableSnapshot {
+      if (activeTrack != track) activeTrack = track
+      if (internalTrackPalette != palette) internalTrackPalette = palette
+    }
     if (changed) {
       refreshAllWidgetsForMediaStateChange(monitoredAppContext)
     }
