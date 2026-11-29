@@ -563,6 +563,7 @@ data class CalendarEvent(
   val isFavorite: Boolean = false,
   val linkedTodoTaskId: String? = null,
   val isCompletedTask: Boolean = false,
+  val todoSubtasksSummary: String = "",
   val notifiedTriggerMillis: Long? = null,
   val deviceCalendarId: Long? = null,
   val deviceEventId: Long? = null,
@@ -748,6 +749,7 @@ data class CalendarEventOccurrence(
     if (occurrenceDay < today) return true
     if (occurrenceDay > today) return false
     if (event.isAllDay) return false
+    if (event.isTodoTask && !event.isCompletedTask) return false
     return nowMillis > 0L && instanceEndMillis <= nowMillis
   }
 
@@ -1160,6 +1162,41 @@ object CalendarEngine {
   }
 
   /**
+   * Formats flattened [subtasks] into a single-line summary for the third line of Calendar cards
+   * (e.g. `"✓ Buy milk • ○ Pick up dry cleaning"`), or `""` when there are no subtasks.
+   */
+  fun formatTodoSubtasksSingleLine(subtasks: List<TodoSubTask>): String {
+    val flattened = flattenTodoSubTasks(subtasks).filter { it.subtask.title.isNotBlank() }
+    if (flattened.isEmpty()) return ""
+    return flattened.joinToString(" • ") { (sub, _) ->
+      val mark = if (sub.isCompleted) "✓" else "○"
+      "$mark ${sub.title.trim()}"
+    }
+  }
+
+  /**
+   * Builds the detail description for a projected [TodoItem] from its notes and subtasks without
+   * repeating the task title or scheduled timestamp when empty.
+   */
+  private fun formatTodoCalendarDescription(task: TodoItem): String {
+    val parts = mutableListOf<String>()
+    val trimmedNotes = task.notes.trim()
+    if (trimmedNotes.isNotEmpty()) {
+      parts.add(trimmedNotes)
+    }
+    val flattened = flattenTodoSubTasks(task.subtasks).filter { it.subtask.title.isNotBlank() }
+    if (flattened.isNotEmpty()) {
+      val subtasksText = flattened.joinToString("\n") { (sub, depth) ->
+        val indent = "  ".repeat(depth.coerceAtLeast(0))
+        val prefix = if (sub.isCompleted) "✓" else "•"
+        "$indent$prefix ${sub.title.trim()}"
+      }
+      parts.add(subtasksText)
+    }
+    return parts.joinToString("\n")
+  }
+
+  /**
    * Projects scheduled [TodoItem]s from the To Do tool into [CalendarEvent]s so scheduled tasks
    * appear seamlessly on the Calendar views and widgets following the active theme color.
    */
@@ -1173,7 +1210,7 @@ object CalendarEngine {
 
     val activeProjected = tasks.mapNotNull { task ->
       val scheduledAt = task.scheduledAtMillis ?: return@mapNotNull null
-      val endAt = task.scheduledEndMillis?.takeIf { it > scheduledAt } ?: (scheduledAt + 1_800_000L)
+      val endAt = task.scheduledEndMillis?.takeIf { it > scheduledAt } ?: scheduledAt
       val taskDay = CalendarDay.fromMillis(scheduledAt)
       val rule = task.recurrenceRule
       val (calRecurrence, customRecurrence) = if (rule == null) {
@@ -1184,8 +1221,8 @@ object CalendarEngine {
       CalendarEvent(
         id = "todo_task_${task.id}",
         title = task.title,
-        description = task.buildNotificationContent(),
-        location = "To Do Task",
+        description = formatTodoCalendarDescription(task),
+        location = "",
         startMillis = scheduledAt,
         endMillis = endAt,
         isAllDay = false,
@@ -1195,17 +1232,18 @@ object CalendarEngine {
         reminderMinutesBefore = CalendarReminderOption.NONE.minutesBefore,
         linkedTodoTaskId = task.id,
         isCompletedTask = false,
+        todoSubtasksSummary = formatTodoSubtasksSingleLine(task.subtasks),
       )
     }
 
     val completedProjected = completedTasks.mapNotNull { task ->
       val scheduledAt = task.scheduledAtMillis ?: return@mapNotNull null
-      val endAt = task.scheduledEndMillis?.takeIf { it > scheduledAt } ?: (scheduledAt + 1_800_000L)
+      val endAt = task.scheduledEndMillis?.takeIf { it > scheduledAt } ?: scheduledAt
       CalendarEvent(
         id = "todo_completed_${task.id}",
         title = "✓ ${task.title}",
-        description = task.notes,
-        location = "Completed To Do Task",
+        description = formatTodoCalendarDescription(task),
+        location = "",
         startMillis = scheduledAt,
         endMillis = endAt,
         isAllDay = false,
@@ -1214,6 +1252,7 @@ object CalendarEngine {
         reminderMinutesBefore = CalendarReminderOption.NONE.minutesBefore,
         linkedTodoTaskId = task.id,
         isCompletedTask = true,
+        todoSubtasksSummary = formatTodoSubtasksSingleLine(task.subtasks),
       )
     }
 
@@ -1281,7 +1320,7 @@ object CalendarEngine {
     val startCal = Calendar.getInstance().apply { timeInMillis = event.startMillis }
     val startHour = startCal.get(Calendar.HOUR_OF_DAY)
     val startMinute = startCal.get(Calendar.MINUTE)
-    val duration = (event.endMillis - event.startMillis).coerceAtLeast(if (event.isAllDay) 86_400_000L else 1_800_000L)
+    val duration = (event.endMillis - event.startMillis).coerceAtLeast(if (event.isAllDay) 86_400_000L else 0L)
 
     // Pre-expanded device calendar instances match only their concrete [eventStartDay..eventEndDay]
     if (event.isPreExpandedInstance) {
@@ -1530,6 +1569,8 @@ object CalendarEngine {
           append(event.title.lowercase(Locale.ROOT))
           append(' ')
           append(event.description.lowercase(Locale.ROOT))
+          append(' ')
+          append(event.todoSubtasksSummary.lowercase(Locale.ROOT))
           append(' ')
           append(event.location.lowercase(Locale.ROOT))
           append(' ')

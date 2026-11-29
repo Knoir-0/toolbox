@@ -207,8 +207,23 @@ class CalendarEngineTest {
       id = "task_123",
       title = "Submit Q4 tax estimate",
       notes = "Include form 1040-ES",
+      subtasks = listOf(
+        TodoSubTask(id = "sub_1", title = "Gather 1099s", isCompleted = true),
+        TodoSubTask(id = "sub_2", title = "Pay online", isCompleted = false),
+      ),
       scheduledAtMillis = day.withTime(14, 0),
       recurrenceRule = TodoRecurrenceRule.WEEKLY,
+    )
+    val simpleTaskNoSubtasks = TodoItem(
+      id = "task_simple",
+      title = "Water plants",
+      scheduledAtMillis = day.withTime(9, 0),
+    )
+    val rangedTask = TodoItem(
+      id = "task_ranged",
+      title = "Deep work block",
+      scheduledAtMillis = day.withTime(10, 0),
+      scheduledEndMillis = day.withTime(11, 30),
     )
     val completedTask = TodoItem(
       id = "task_456",
@@ -219,23 +234,41 @@ class CalendarEngineTest {
     // Theme primary set to a warm Tomato-red (#D50000) -> both active & completed To Do tasks follow theme color
     val tomatoThemeArgb = 0xFFD50000.toInt()
     val projected = CalendarEngine.projectTodoTasksToCalendarEvents(
-      tasks = listOf(activeTask),
+      tasks = listOf(activeTask, simpleTaskNoSubtasks, rangedTask),
       completedTasks = listOf(completedTask),
       themeColorArgb = tomatoThemeArgb,
     )
-    assertEquals(2, projected.size)
+    assertEquals(4, projected.size)
 
     val activeEvent = projected[0]
     assertEquals("Submit Q4 tax estimate", activeEvent.title)
     assertTrue(activeEvent.isTodoTask)
     assertEquals("To Do Tasks", activeEvent.calendarSourceLabel)
+    assertEquals("", activeEvent.location)
+    assertEquals(activeEvent.startMillis, activeEvent.endMillis)
+    assertEquals("2:00 PM • To Do Tasks • Weekly", CalendarWidgets.buildScheduleItemMetadata(activeEvent))
+    assertEquals("✓ Gather 1099s • ○ Pay online", activeEvent.todoSubtasksSummary)
     assertEquals(CalendarEventColor.TOMATO, activeEvent.color)
     assertEquals(CalendarRecurrence.WEEKLY, activeEvent.recurrence)
     assertEquals("task_123", activeEvent.linkedTodoTaskId)
 
-    val completedEvent = projected[1]
+    val simpleEvent = projected[1]
+    assertEquals("", simpleEvent.location)
+    assertEquals("", simpleEvent.description)
+    assertEquals("", simpleEvent.todoSubtasksSummary)
+    val simpleOcc = CalendarEngine.occurrenceForDay(simpleEvent, day)
+    assertNotNull(simpleOcc)
+    assertEquals("9:00 AM • To Do Tasks", CalendarWidgets.buildScheduleItemMetadata(simpleEvent, simpleOcc))
+    // Uncompleted To Do task scheduled earlier today stays visible in Schedule view
+    assertFalse(simpleOcc!!.isPast(today = day, nowMillis = day.withTime(12, 0)))
+
+    val rangedEvent = projected[2]
+    assertEquals("10:00 AM – 11:30 AM • To Do Tasks", CalendarWidgets.buildScheduleItemMetadata(rangedEvent))
+
+    val completedEvent = projected[3]
     assertTrue(completedEvent.isTodoTask)
     assertTrue(completedEvent.isCompletedTask)
+    assertEquals("", completedEvent.location)
     assertEquals(CalendarEventColor.TOMATO, completedEvent.color)
 
     // Filtering showTodos = false hides To Do tasks while keeping device calendar events
@@ -255,7 +288,7 @@ class CalendarEngineTest {
       showTodos = true,
       enabledDeviceCalendarIds = setOf(5L),
     )
-    assertEquals(3, withTodos.size)
+    assertEquals(5, withTodos.size)
 
     val withoutTodos = CalendarEngine.occurrencesForDay(
       events = listOf(deviceEv) + projected,

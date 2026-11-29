@@ -12843,6 +12843,14 @@ class MusicPlaybackSession(
     selectedAlbumKey = albumKey
   }
 
+  fun navigateToGenre(genreName: String) {
+    val normalized = genreName.trim().ifEmpty { return }
+    clearDrillDown()
+    selectedCustomFolderPath = null
+    selectedTab = MusicLibraryTab.GENRES
+    selectedGenreName = libraryGenres.find { it.name.trim().equals(normalized, ignoreCase = true) }?.name ?: normalized
+  }
+
   // Library Tracks & Playback Queue State
   var allTracks by mutableStateOf<List<MusicTrack>>(emptyList())
   var unshuffledQueue by mutableStateOf<List<MusicTrack>>(emptyList())

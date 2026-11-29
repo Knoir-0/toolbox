@@ -1362,7 +1362,7 @@ fun MusicPlayerScreen(
         }
       }
       val activeGenre = selectedGenreName?.let { name ->
-        baseGenres.find { it.name.equals(name, ignoreCase = true) }?.let { genre ->
+        baseGenres.find { it.name.trim().equals(name.trim(), ignoreCase = true) }?.let { genre ->
           if (searchQuery.isBlank()) {
             genre
           } else {
@@ -2496,6 +2496,21 @@ fun MusicPlayerScreen(
               clearDrillDown()
               updateTab(MusicLibraryTab.ALBUMS)
               selectedAlbumKey = "${currentTrack.album}|${currentTrack.artist}"
+              sectionFocusVersion++
+            }
+          },
+          onNavigateToGenre = {
+            if (ext == null && currentTrack != null) {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              isPlayerExpanded = false
+              if (isSearchActive) {
+                isSearchActive = false
+                searchQuery = ""
+              }
+              clearDrillDown()
+              updateTab(MusicLibraryTab.GENRES)
+              val targetGenre = currentTrack.genre.trim().ifBlank { "Unknown Genre" }
+              selectedGenreName = baseGenres.find { it.name.trim().equals(targetGenre, ignoreCase = true) }?.name ?: targetGenre
               sectionFocusVersion++
             }
           },
@@ -9079,6 +9094,7 @@ private fun ExpandedMusicPlayerOverlay(
   onTriggerExternalCustomAction: (SystemMediaCustomAction) -> Unit = {},
   onNavigateToArtist: () -> Unit,
   onNavigateToAlbum: () -> Unit,
+  onNavigateToGenre: () -> Unit = {},
 ) {
   val isExternal = externalMedia != null
   val queueSize = queue.size
@@ -9468,24 +9484,28 @@ private fun ExpandedMusicPlayerOverlay(
             }
           }
           Spacer(modifier = Modifier.height(2.dp))
+          val displayGenre = track.genre.trim().ifBlank { "Unknown Genre" }
           val badgeText = if (externalMedia != null) {
             listOf(
               externalMedia.sourceAppName.ifBlank { "Android Media Player" },
               externalMedia.genre,
             ).filter { it.isNotBlank() }.distinct().joinToString(" • ")
           } else {
-            "${track.genre} • ${track.year}"
+            "$displayGenre • ${track.year}"
           }
+          val hexagonEnabled = currentHexagonIconButtons()
+          val badgePillShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(12.dp)
+          val badgeHorizontalPadding = if (hexagonEnabled) 10.dp else 8.dp
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Surface(
-              shape = RoundedCornerShape(12.dp),
+              shape = badgePillShape,
               color = Color.White.copy(alpha = 0.15f),
               modifier = if (isExternal) {
                 Modifier
-                  .clip(RoundedCornerShape(12.dp))
+                  .clip(badgePillShape)
                   .then(
                     if (onOpenExternalApp != null) {
                       Modifier.clickable(onClick = onOpenExternalApp)
@@ -9500,22 +9520,25 @@ private fun ExpandedMusicPlayerOverlay(
                   .testTag("expanded_player_external_source_badge")
               } else {
                 Modifier
+                  .clip(badgePillShape)
+                  .clickable(onClick = onNavigateToGenre)
+                  .testTag("expanded_player_genre_pill")
               },
             ) {
               Text(
                 text = badgeText,
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = badgeHorizontalPadding, vertical = 2.dp),
               )
             }
             if (isExternal && !isSystemMediaListenerEnabled && onGrantSystemMediaAccess != null) {
               Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = badgePillShape,
                 color = Color.White.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
                 modifier = Modifier
-                  .clip(RoundedCornerShape(12.dp))
+                  .clip(badgePillShape)
                   .clickable(onClick = onGrantSystemMediaAccess)
                   .testTag("expanded_player_grant_media_access_banner"),
               ) {
@@ -9525,7 +9548,7 @@ private fun ExpandedMusicPlayerOverlay(
                   fontWeight = FontWeight.Bold,
                   color = accentColor,
                   maxLines = 1,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                  modifier = Modifier.padding(horizontal = badgeHorizontalPadding, vertical = 2.dp),
                 )
               }
             }
@@ -10111,7 +10134,7 @@ private fun ExpandedPlayerSyncedLyricsCard(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Surface(
-          shape = CircleShape,
+          shape = if (currentHexagonIconButtons()) HorizontalHexagonShape else CircleShape,
           color = Color.White.copy(alpha = 0.14f),
         ) {
           val badgeLabel = when {

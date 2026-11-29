@@ -1127,6 +1127,11 @@ class MusicPlayerEngineTest {
       assertEquals(MusicLibraryTab.ALBUMS, session.selectedTab)
       assertEquals(albumKey, session.selectedAlbumKey)
 
+      session.navigateToGenre(t0.genre)
+      assertEquals(MusicLibraryTab.GENRES, session.selectedTab)
+      assertEquals(t0.genre, session.selectedGenreName)
+      assertEquals(null, session.selectedAlbumKey)
+
       // Duplicate, rename, and delete track
       val initialCount = session.allTracks.size
       val duplicated = session.duplicateTrack(t0)

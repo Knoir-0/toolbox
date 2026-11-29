@@ -749,6 +749,7 @@ fun CalendarScreen(
         id = UUID.randomUUID().toString(),
         linkedTodoTaskId = null,
         isCompletedTask = false,
+        todoSubtasksSummary = "",
         deviceCalendarId = null,
         deviceEventId = null,
         deviceCalendarName = null,
@@ -784,6 +785,7 @@ fun CalendarScreen(
         title = "${orig.title} (Copy)",
         linkedTodoTaskId = null,
         isCompletedTask = false,
+        todoSubtasksSummary = "",
         notifiedTriggerMillis = null,
         isPreExpandedInstance = false,
       )
@@ -2422,6 +2424,7 @@ private fun GoogleCalendarMonthView(
           CalendarEventListCard(
             event = ev,
             occurrenceDay = occurrence.occurrenceDay,
+            occurrence = occurrence,
             isDarkTheme = isDarkTheme,
             isSelected = ev.id in selectedEventIds,
             isSelectionMode = isSelectionMode && !ev.isReadOnlyBuiltIn,
@@ -2886,6 +2889,7 @@ private fun GoogleCalendarScheduleAgendaView(
               CalendarEventListCard(
                 event = ev,
                 occurrenceDay = day,
+                occurrence = occ,
                 isDarkTheme = isDarkTheme,
                 isSelected = ev.id in selectedEventIds,
                 isSelectionMode = isSelectionMode && !ev.isReadOnlyBuiltIn,
@@ -2925,6 +2929,7 @@ private fun CalendarEventListCard(
   onClick: () -> Unit,
   onLongClick: () -> Unit,
   onToggleFavorite: () -> Unit,
+  occurrence: CalendarEventOccurrence? = null,
 ) {
   val eventAccent = resolveCalendarEventAccentColor(event)
   val eventContainer = resolveCalendarEventContainerColor(event, isDarkTheme)
@@ -2940,12 +2945,14 @@ private fun CalendarEventListCard(
     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
   }
 
-  val metadataParts = remember(event, occurrenceDay, showDateInSubtitle) {
+  val metadataParts = remember(event, occurrenceDay, occurrence, showDateInSubtitle) {
+    val startMillis = occurrence?.instanceStartMillis ?: event.startMillis
+    val endMillis = occurrence?.instanceEndMillis ?: event.endMillis
     buildList {
       if (showDateInSubtitle) {
         add("${occurrenceDay.monthShortName} ${occurrenceDay.dayOfMonth}, ${occurrenceDay.year}")
       }
-      add(CalendarEngine.formatTimeRange(event.startMillis, event.endMillis, event.isAllDay))
+      add(CalendarEngine.formatTimeRange(startMillis, endMillis, event.isAllDay))
       add(event.calendarSourceLabel)
       if (event.isRecurring) {
         add(event.recurrenceShortLabel)
@@ -2954,6 +2961,12 @@ private fun CalendarEventListCard(
         add(event.location)
       }
     }.joinToString(" • ")
+  }
+
+  val thirdLineText = if (event.isTodoTask) {
+    event.todoSubtasksSummary
+  } else {
+    event.description
   }
 
   Card(
@@ -3024,9 +3037,9 @@ private fun CalendarEventListCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        if (event.description.isNotBlank()) {
+        if (thirdLineText.isNotBlank()) {
           Text(
-            text = event.description,
+            text = thirdLineText,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
             maxLines = 1,
@@ -4269,9 +4282,10 @@ private fun CalendarEventDetailView(
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (ev.description.isNotBlank()) {
+                val evThirdLine = if (ev.isTodoTask) ev.todoSubtasksSummary else ev.description
+                if (evThirdLine.isNotBlank()) {
                   Text(
-                    text = ev.description,
+                    text = evThirdLine,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                   )

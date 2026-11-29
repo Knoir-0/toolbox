@@ -2058,4 +2058,40 @@ class MusicPlayerScreenTest {
       tempMusicDir.deleteRecursively()
     }
   }
+
+  @Test
+  fun musicPlayer_expandedPlayerGenreYearPill_navigatesToGenreAndHexagonifies() {
+    val sampleTracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS
+    val targetTrack = sampleTracks.first()
+    composeTestRule.setContent {
+      ToolboxTheme(hexagonIconButtons = true) {
+        MusicPlayerScreen(
+          initialTracks = sampleTracks,
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Start playing the first sample track from Songs tab and open Expanded Player
+    composeTestRule.onNodeWithTag("music_tab_SONGS").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("song_item_${targetTrack.id}").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("mini_player_album_art").performClick()
+    composeTestRule.waitForIdle()
+
+    // Verify genre • year pill is displayed in the player view and tappable
+    composeTestRule
+      .onNodeWithTag("expanded_player_genre_pill")
+      .assertIsDisplayed()
+      .assertTextEquals("${targetTrack.genre} • ${targetTrack.year}")
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    // Player collapses and navigates directly into the track's Genre detail view
+    val session = MusicPlayerEngine.getActivePlaybackSession()!!
+    assertEquals(MusicLibraryTab.GENRES, session.selectedTab)
+    assertEquals(targetTrack.genre, session.selectedGenreName)
+    composeTestRule.onNodeWithTag("genre_detail_view").assertIsDisplayed()
+  }
 }

@@ -1017,12 +1017,17 @@ object CalendarWidgets {
     views.setTextViewText(R.id.widget_calendar_schedule_event_meta, metaText)
     views.setTextColor(R.id.widget_calendar_schedule_event_meta, palette.onSurfaceVariantArgb)
 
-    // Optional Description Row
-    if (event.description.isNotBlank()) {
+    // Optional Third Row (Subtasks for To Do tasks; Description for regular calendar events)
+    val thirdLineText = if (event.isTodoTask) {
+      event.todoSubtasksSummary
+    } else {
+      event.description.replace("\n", " ")
+    }
+    if (thirdLineText.isNotBlank()) {
       views.setViewVisibility(R.id.widget_calendar_schedule_event_desc, View.VISIBLE)
       views.setTextViewText(
         R.id.widget_calendar_schedule_event_desc,
-        event.description.replace("\n", " "),
+        thirdLineText,
       )
       views.setTextColor(
         R.id.widget_calendar_schedule_event_desc,
