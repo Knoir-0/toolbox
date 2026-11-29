@@ -1127,6 +1127,15 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+        <receiver
+            android:name=".ui.tools.WirelessAdbPairingReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.toolbox.terminal.ACTION_SUBMIT_PAIRING_CODE" />
+                <action android:name="com.example.toolbox.terminal.ACTION_CANCEL_PAIRING" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".ui.tools.ToolboxMediaListenerService"
             android:exported="true"

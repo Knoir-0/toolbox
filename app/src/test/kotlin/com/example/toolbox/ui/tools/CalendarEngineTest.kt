@@ -867,4 +867,142 @@ class CalendarEngineTest {
       java.util.TimeZone.setDefault(savedTz)
     }
   }
+
+  @Test
+  fun calendarEventColors_roundTripAll11SwatchesAcrossClassicModernLocalAndResetToCalendarDefault() {
+    // 1. Every swatch's modern UI hex and classic Google SyncAdapter hex maps back to itself 1-to-1
+    CalendarEventColor.entries.forEach { swatch ->
+      assertEquals(
+        "Modern hex for $swatch should map to itself",
+        swatch,
+        CalendarEventColor.closestToArgb(swatch.argb),
+      )
+      assertEquals(
+        "Classic SyncAdapter hex for $swatch should map to itself",
+        swatch,
+        CalendarEventColor.closestToArgb(swatch.classicArgb),
+      )
+      assertEquals(
+        swatch,
+        CalendarEventColor.resolveDeviceInstanceColor(
+          displayColorArgb = 0xFF5484ED.toInt(),
+          eventColorKey = swatch.googleColorKey,
+          accountType = "com.google",
+        ),
+      )
+    }
+
+    // 2. Classic Google Calendar Colors table ("1".."11") round-trips every single swatch losslessly
+    val googleClassicEntries = CalendarEventColor.entries.map { swatch ->
+      DeviceCalendarHelper.AccountEventColorEntry(
+        colorKey = swatch.googleColorKey,
+        colorArgb = swatch.classicArgb,
+      )
+    }
+    CalendarEventColor.entries.forEach { desired ->
+      val picked = DeviceCalendarHelper.pickBestAccountEventColor(
+        entries = googleClassicEntries,
+        accountType = "com.google",
+        desiredSwatch = desired,
+      )
+      assertNotNull(picked)
+      assertEquals(desired.googleColorKey, picked!!.colorKey)
+      val readBack = CalendarEventColor.resolveDeviceInstanceColor(
+        displayColorArgb = picked.colorArgb,
+        eventColorKey = picked.colorKey,
+        accountType = "com.google",
+      )
+      assertEquals("Google Calendar round-trip failed for $desired", desired, readBack)
+    }
+
+    // 3. Non-Google CalDAV account with arbitrary keys ("caldav_0"..) and classic pastel colors still round-trips all 11
+    val caldavClassicEntries = CalendarEventColor.entries.mapIndexed { idx, swatch ->
+      DeviceCalendarHelper.AccountEventColorEntry(
+        colorKey = "caldav_$idx",
+        colorArgb = swatch.classicArgb,
+      )
+    }
+    CalendarEventColor.entries.forEach { desired ->
+      val picked = DeviceCalendarHelper.pickBestAccountEventColor(
+        entries = caldavClassicEntries,
+        accountType = "at.bitfire.davdroid",
+        desiredSwatch = desired,
+      )
+      assertNotNull(picked)
+      assertEquals(
+        "CalDAV color round-trip failed for $desired",
+        desired,
+        CalendarEventColor.closestToArgb(picked!!.colorArgb),
+      )
+    }
+
+    // 4. Updating an event back to the calendar's default swatch explicitly clears EVENT_COLOR_KEY and EVENT_COLOR
+    val peacockCalendar = DeviceCalendarInfo(
+      id = 1L,
+      displayName = "Personal",
+      accountName = "user@gmail.com",
+      accountType = "com.google",
+      colorArgb = CalendarEventColor.PEACOCK.argb,
+    )
+    val resetOnUpdate = DeviceCalendarHelper.computeEventColorMutation(
+      eventColor = CalendarEventColor.PEACOCK,
+      targetCalendar = peacockCalendar,
+      matchedAccountColor = null,
+      isUpdate = true,
+      colorWriteMode = DeviceCalendarHelper.ColorWriteMode.FULL,
+    )
+    assertEquals("", resetOnUpdate.eventColorKey)
+    assertTrue(resetOnUpdate.clearEventColorToNull)
+    assertNull(resetOnUpdate.eventColorArgb)
+
+    val defaultOnInsert = DeviceCalendarHelper.computeEventColorMutation(
+      eventColor = CalendarEventColor.PEACOCK,
+      targetCalendar = peacockCalendar,
+      matchedAccountColor = null,
+      isUpdate = false,
+      colorWriteMode = DeviceCalendarHelper.ColorWriteMode.FULL,
+    )
+    assertNull(defaultOnInsert.eventColorKey)
+    assertFalse(defaultOnInsert.clearEventColorToNull)
+    assertNull(defaultOnInsert.eventColorArgb)
+
+    // 5. Local/on-device calendar with no Colors table writes EVENT_COLOR directly
+    val localCalendar = DeviceCalendarInfo(
+      id = 2L,
+      displayName = "On-device",
+      colorArgb = CalendarEventColor.PEACOCK.argb,
+    )
+    val localGrapeUpdate = DeviceCalendarHelper.computeEventColorMutation(
+      eventColor = CalendarEventColor.GRAPE,
+      targetCalendar = localCalendar,
+      matchedAccountColor = null,
+      isUpdate = true,
+      colorWriteMode = DeviceCalendarHelper.ColorWriteMode.FULL,
+    )
+    assertEquals("", localGrapeUpdate.eventColorKey)
+    assertFalse(localGrapeUpdate.clearEventColorToNull)
+    assertEquals(CalendarEventColor.GRAPE.argb, localGrapeUpdate.eventColorArgb)
+
+    // 6. Restrictive provider override preserves user swatch until provider color changes externally
+    val override = DeviceEventColorOverride(
+      color = CalendarEventColor.GRAPE,
+      providerDisplayColorArgb = 0xFF0078D4.toInt(),
+    )
+    assertEquals(
+      CalendarEventColor.GRAPE,
+      DeviceCalendarHelper.resolveEffectiveInstanceSwatch(
+        providerSwatch = CalendarEventColor.PEACOCK,
+        displayColorArgb = 0xFF0078D4.toInt(),
+        override = override,
+      ),
+    )
+    assertEquals(
+      CalendarEventColor.TOMATO,
+      DeviceCalendarHelper.resolveEffectiveInstanceSwatch(
+        providerSwatch = CalendarEventColor.TOMATO,
+        displayColorArgb = 0xFFD50000.toInt(),
+        override = override,
+      ),
+    )
+  }
 }

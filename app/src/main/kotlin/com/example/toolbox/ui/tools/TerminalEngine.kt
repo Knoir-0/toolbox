@@ -3,16 +3,21 @@ package com.example.toolbox.ui.tools
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.ssl.SSLSockets
 import android.os.Build
 import android.os.Environment
 import androidx.compose.runtime.Immutable
 import java.io.BufferedReader
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.io.InputStreamReader
 import java.math.BigInteger
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -21,9 +26,11 @@ import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Signature
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
@@ -34,13 +41,18 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
+import kotlin.coroutines.resume
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +64,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -951,6 +964,7 @@ class TerminalPreferencesRepository(
   private var inMemoryAdbPaired = false
   private var inMemoryFontSizeSp = DEFAULT_TERMINAL_FONT_SIZE_SP
   private var cachedKeyPair: KeyPair? = null
+  private var cachedCertificate: X509Certificate? = null
 
   fun loadBackendMode(): TerminalBackendMode {
     val raw = prefs?.getString(PREF_KEY_TERMINAL_BACKEND, null)
@@ -1124,20 +1138,602 @@ class TerminalPreferencesRepository(
     kpg.initialize(2048, SecureRandom())
     val kp = kpg.generateKeyPair()
     cachedKeyPair = kp
+    cachedCertificate = null
     prefs?.edit()
       ?.putString(PREF_KEY_TERMINAL_RSA_PUBLIC_KEY, Base64.getEncoder().encodeToString(kp.public.encoded))
       ?.putString(PREF_KEY_TERMINAL_RSA_PRIVATE_KEY, Base64.getEncoder().encodeToString(kp.private.encoded))
       ?.apply()
     return kp
   }
+
+  /**
+   * Returns a self-signed X.509 v3 certificate wrapping [getOrCreateAdbRsaKeyPair], required by
+   * `adbd` (`SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT`) for both TLS 1.3 SPAKE2 pairing
+   * and `STLS` shell connections.
+   */
+  fun getOrCreateAdbCertificate(): X509Certificate {
+    cachedCertificate?.let { return it }
+    val kp = getOrCreateAdbRsaKeyPair()
+    val cert = AdbX509CertificateGenerator.generateSelfSignedCertificate(kp)
+    cachedCertificate = cert
+    return cert
+  }
 }
 
 /**
- * Executes shell commands over a loopback TCP/TLS connection to Android's on-device `adbd`
- * (Option 3: Wireless ADB / Local ADB daemon).
+ * Pure-Kotlin ASN.1 DER builder for a self-signed 2048-bit RSA `SHA256withRSA` X.509 v3
+ * certificate (`CN=Toolbox ADB, O=Android`). Avoids external BouncyCastle dependencies while
+ * satisfying BoringSSL / Conscrypt / JSSE mutual TLS 1.3 (`adbd_tls_verify_cert`).
+ */
+internal object AdbX509CertificateGenerator {
+
+  // OID 1.2.840.113549.1.1.11 (sha256WithRSAEncryption) + NULL parameters
+  private val SHA256_WITH_RSA_ALG_ID = byteArrayOf(
+    0x30, 0x0d,
+    0x06, 0x09, 0x2a, 0x86.toByte(), 0x48, 0x86.toByte(), 0xf7.toByte(), 0x0d, 0x01, 0x01, 0x0b,
+    0x05, 0x00,
+  )
+
+  fun generateSelfSignedCertificate(
+    keyPair: KeyPair,
+    commonName: String = "Toolbox ADB",
+  ): X509Certificate {
+    val spkiBytes = keyPair.public.encoded
+    val keyDigest = MessageDigest.getInstance("SHA-256").digest(spkiBytes)
+    val serial = BigInteger(1, keyDigest.copyOfRange(0, 16)).setBit(126)
+
+    val versionExplicit = derTlv(0xA0, derTlv(0x02, byteArrayOf(0x02))) // v3 (2)
+    val serialInt = derTlv(0x02, serial.toByteArray())
+    val nameSeq = buildDistinguishedName(commonName = commonName, organization = "Android")
+    val validitySeq = derTlv(
+      0x30,
+      derTlv(0x17, "240101000000Z".toByteArray(StandardCharsets.US_ASCII)) +
+        derTlv(0x18, "20991231235959Z".toByteArray(StandardCharsets.US_ASCII)),
+    )
+    val extensionsExplicit = buildV3Extensions()
+
+    val tbsBody = versionExplicit +
+      serialInt +
+      SHA256_WITH_RSA_ALG_ID +
+      nameSeq +
+      validitySeq +
+      nameSeq +
+      spkiBytes +
+      extensionsExplicit
+    val tbsCert = derTlv(0x30, tbsBody)
+
+    val signature = Signature.getInstance("SHA256withRSA").run {
+      initSign(keyPair.private)
+      update(tbsCert)
+      sign()
+    }
+    val sigBitString = derTlv(0x03, byteArrayOf(0x00) + signature)
+    val certDer = derTlv(0x30, tbsCert + SHA256_WITH_RSA_ALG_ID + sigBitString)
+
+    val cf = CertificateFactory.getInstance("X.509")
+    return cf.generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
+  }
+
+  private fun buildDistinguishedName(commonName: String, organization: String): ByteArray {
+    // O = 2.5.4.10 (55 04 0A), CN = 2.5.4.3 (55 04 03)
+    val orgAttr = derTlv(
+      0x31,
+      derTlv(
+        0x30,
+        byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x0a) +
+          derTlv(0x0c, organization.toByteArray(StandardCharsets.UTF_8)),
+      ),
+    )
+    val cnAttr = derTlv(
+      0x31,
+      derTlv(
+        0x30,
+        byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x03) +
+          derTlv(0x0c, commonName.toByteArray(StandardCharsets.UTF_8)),
+      ),
+    )
+    return derTlv(0x30, orgAttr + cnAttr)
+  }
+
+  private fun buildV3Extensions(): ByteArray {
+    // BasicConstraints (2.5.29.19): cA = FALSE (empty SEQUENCE)
+    val basicConstraints = derTlv(
+      0x30,
+      byteArrayOf(0x06, 0x03, 0x55, 0x1d, 0x13) +
+        derTlv(0x04, byteArrayOf(0x30, 0x00)),
+    )
+    // KeyUsage (2.5.29.15): digitalSignature (bit 0) | keyEncipherment (bit 2) -> 0xA0 (5 unused bits)
+    val keyUsage = derTlv(
+      0x30,
+      byteArrayOf(0x06, 0x03, 0x55, 0x1d, 0x0f) +
+        derTlv(0x04, byteArrayOf(0x03, 0x02, 0x05, 0xa0.toByte())),
+    )
+    // ExtKeyUsage (2.5.29.37): serverAuth (1.3.6.1.5.5.7.3.1) + clientAuth (1.3.6.1.5.5.7.3.2)
+    val serverAuthOid = byteArrayOf(0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01)
+    val clientAuthOid = byteArrayOf(0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02)
+    val extKeyUsage = derTlv(
+      0x30,
+      byteArrayOf(0x06, 0x03, 0x55, 0x1d, 0x25) +
+        derTlv(0x04, derTlv(0x30, serverAuthOid + clientAuthOid)),
+    )
+    return derTlv(0xA3, derTlv(0x30, basicConstraints + keyUsage + extKeyUsage))
+  }
+
+  private fun derTlv(tag: Int, value: ByteArray): ByteArray {
+    val lenBytes = derLength(value.size)
+    val out = ByteArray(1 + lenBytes.size + value.size)
+    out[0] = tag.toByte()
+    System.arraycopy(lenBytes, 0, out, 1, lenBytes.size)
+    System.arraycopy(value, 0, out, 1 + lenBytes.size, value.size)
+    return out
+  }
+
+  private fun derLength(length: Int): ByteArray = when {
+    length < 0x80 -> byteArrayOf(length.toByte())
+    length <= 0xFF -> byteArrayOf(0x81.toByte(), length.toByte())
+    length <= 0xFFFF -> byteArrayOf(
+      0x82.toByte(),
+      (length ushr 8).toByte(),
+      (length and 0xFF).toByte(),
+    )
+    else -> byteArrayOf(
+      0x83.toByte(),
+      (length ushr 16).toByte(),
+      (length ushr 8).toByte(),
+      (length and 0xFF).toByte(),
+    )
+  }
+}
+
+/**
+ * Pure-Kotlin implementation of BoringSSL's Ed25519 SPAKE2 (`crypto/curve25519/spake25519.cc`)
+ * as parameterized by AOSP's `packages/modules/adb/pairing_auth/pairing_auth.cpp`.
+ */
+internal class AdbSpake2(
+  val role: Role = Role.CLIENT,
+  private val myName: ByteArray = if (role == Role.CLIENT) CLIENT_NAME_BYTES else SERVER_NAME_BYTES,
+  private val theirName: ByteArray = if (role == Role.CLIENT) SERVER_NAME_BYTES else CLIENT_NAME_BYTES,
+) {
+  enum class Role {
+    CLIENT, // spake2_role_alice
+    SERVER, // spake2_role_bob
+  }
+
+  data class EdPoint(
+    val x: BigInteger,
+    val y: BigInteger,
+    val z: BigInteger,
+    val t: BigInteger,
+  ) {
+    fun toAffine(): Pair<BigInteger, BigInteger> {
+      val zInv = z.modInverse(P)
+      return Pair(x.multiply(zInv).mod(P), y.multiply(zInv).mod(P))
+    }
+  }
+
+  companion object {
+    const val MSG_SIZE = 32
+    const val KEY_SIZE = 64
+
+    // In AOSP pairing_auth.cpp, sizeof(kClientName) and sizeof(kServerName) include the trailing NUL byte.
+    val CLIENT_NAME_BYTES: ByteArray = "adb pair client\u0000".toByteArray(StandardCharsets.US_ASCII)
+    val SERVER_NAME_BYTES: ByteArray = "adb pair server\u0000".toByteArray(StandardCharsets.US_ASCII)
+
+    // Field prime p = 2^255 - 19
+    val P: BigInteger = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
+
+    // Twisted Edwards curve constant d = -121665 / 121666 mod p
+    val D: BigInteger = P.subtract(BigInteger.valueOf(121665))
+      .multiply(BigInteger.valueOf(121666).modInverse(P))
+      .mod(P)
+    private val TWO_D: BigInteger = D.shiftLeft(1).mod(P)
+
+    // Subgroup order L = 2^252 + 27742317777372353535851937790883648493
+    val L: BigInteger = BigInteger.ONE.shiftLeft(252)
+      .add(BigInteger("27742317777372353535851937790883648493"))
+
+    // sqrt(-1) mod p = 2^((p - 1) / 4) mod p
+    private val SQRT_M1: BigInteger = BigInteger.TWO.modPow(
+      P.subtract(BigInteger.ONE).shiftRight(2),
+      P,
+    )
+
+    private val NEUTRAL = EdPoint(BigInteger.ZERO, BigInteger.ONE, BigInteger.ONE, BigInteger.ZERO)
+
+    // Ed25519 base point B (y = 4/5 mod p, even x)
+    val B: EdPoint = run {
+      val by = BigInteger.valueOf(4).multiply(BigInteger.valueOf(5).modInverse(P)).mod(P)
+      decodePoint(encodeLittleEndian32(by)) ?: error("Failed to initialize Ed25519 base point B")
+    }
+
+    // BoringSSL spake25519.cc generator points M (Alice mask) and N (Bob mask)
+    const val M_ENCODED_HEX = "5ada7e4bf6ddd9adb6626d32131c6b5c51a1e347a3478f53cfcf441b88eed12e"
+    const val N_ENCODED_HEX = "10e3df0ae37d8e7a99b5fe74b44672103dbddcbd06af680d71329a11693bc778"
+
+    val M: EdPoint = decodePoint(hexToBytes(M_ENCODED_HEX))
+      ?: error("Failed to decode BoringSSL SPAKE2 point M")
+    val N: EdPoint = decodePoint(hexToBytes(N_ENCODED_HEX))
+      ?: error("Failed to decode BoringSSL SPAKE2 point N")
+
+    internal fun hexToBytes(hex: String): ByteArray {
+      require(hex.length % 2 == 0)
+      return ByteArray(hex.length / 2) { idx ->
+        hex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+      }
+    }
+
+    internal fun fromLittleEndianUnsigned(bytes: ByteArray): BigInteger =
+      BigInteger(1, bytes.reversedArray())
+
+    internal fun encodeLittleEndian32(value: BigInteger): ByteArray {
+      val be = value.toByteArray()
+      val out = ByteArray(32)
+      for (i in be.indices) {
+        val leIndex = be.lastIndex - i
+        if (leIndex in 0..31) {
+          out[leIndex] = be[i]
+        }
+      }
+      return out
+    }
+
+    fun encodePoint(pt: EdPoint): ByteArray {
+      val (x, y) = pt.toAffine()
+      val out = encodeLittleEndian32(y)
+      if (x.testBit(0)) {
+        out[31] = (out[31].toInt() or 0x80).toByte()
+      }
+      return out
+    }
+
+    fun decodePoint(bytes: ByteArray): EdPoint? {
+      if (bytes.size != 32) return null
+      val xSign = (bytes[31].toInt() ushr 7) and 1
+      val yBytes = bytes.copyOf()
+      yBytes[31] = (yBytes[31].toInt() and 0x7F).toByte()
+      val y = fromLittleEndianUnsigned(yBytes)
+      if (y >= P) return null
+
+      val y2 = y.multiply(y).mod(P)
+      val u = y2.subtract(BigInteger.ONE).mod(P)
+      val v = D.multiply(y2).add(BigInteger.ONE).mod(P)
+
+      // x = u * v^3 * (u * v^7)^((p - 5) / 8) mod p
+      val v3 = v.modPow(BigInteger.valueOf(3), P)
+      val v7 = v3.multiply(v3).mod(P).multiply(v).mod(P)
+      val uv7 = u.multiply(v7).mod(P)
+      var x = u.multiply(v3).mod(P)
+        .multiply(uv7.modPow(P.subtract(BigInteger.valueOf(5)).shiftRight(3), P))
+        .mod(P)
+
+      val vx2 = v.multiply(x).mod(P).multiply(x).mod(P)
+      if (vx2 != u) {
+        val negU = P.subtract(u).mod(P)
+        if (vx2 == negU) {
+          x = x.multiply(SQRT_M1).mod(P)
+        } else {
+          return null
+        }
+      }
+
+      if (x == BigInteger.ZERO && xSign == 1) {
+        return null
+      }
+      if ((if (x.testBit(0)) 1 else 0) != xSign) {
+        x = P.subtract(x)
+      }
+      return EdPoint(x, y, BigInteger.ONE, x.multiply(y).mod(P))
+    }
+
+    // Complete Hisil-Wong-Carter-Dawson unified addition on a = -1 twisted Edwards curve
+    fun addPoints(p1: EdPoint, p2: EdPoint): EdPoint {
+      val a = p1.y.subtract(p1.x).multiply(p2.y.subtract(p2.x)).mod(P)
+      val b = p1.y.add(p1.x).multiply(p2.y.add(p2.x)).mod(P)
+      val c = p1.t.multiply(TWO_D).mod(P).multiply(p2.t).mod(P)
+      val d = p1.z.multiply(p2.z).shiftLeft(1).mod(P)
+      val e = b.subtract(a).mod(P)
+      val f = d.subtract(c).mod(P)
+      val g = d.add(c).mod(P)
+      val h = b.add(a).mod(P)
+      val x3 = e.multiply(f).mod(P)
+      val y3 = g.multiply(h).mod(P)
+      val t3 = e.multiply(h).mod(P)
+      val z3 = f.multiply(g).mod(P)
+      return EdPoint(x3, y3, z3, t3)
+    }
+
+    fun negatePoint(pt: EdPoint): EdPoint = EdPoint(
+      x = P.subtract(pt.x).mod(P),
+      y = pt.y,
+      z = pt.z,
+      t = P.subtract(pt.t).mod(P),
+    )
+
+    fun scalarMult(base: EdPoint, scalar: BigInteger): EdPoint {
+      if (scalar.signum() == 0) return NEUTRAL
+      var result = NEUTRAL
+      var addend = base
+      val bitLen = scalar.bitLength()
+      for (i in 0 until bitLen) {
+        if (scalar.testBit(i)) {
+          result = addPoints(result, addend)
+        }
+        addend = addPoints(addend, addend)
+      }
+      return result
+    }
+  }
+
+  private var privateScalar: BigInteger = BigInteger.ZERO
+  private var passwordScalar: BigInteger = BigInteger.ZERO
+  private var passwordHash: ByteArray = ByteArray(0)
+  private var myMsg: ByteArray = ByteArray(0)
+  private var state: Int = 0 // 0 = init, 1 = msg_generated, 2 = key_generated
+
+  fun generateMessage(
+    password: ByteArray,
+    random: SecureRandom = SecureRandom(),
+  ): ByteArray {
+    check(state == 0) { "SPAKE2 message already generated" }
+    require(password.isNotEmpty()) { "SPAKE2 password must be non-empty" }
+
+    val privateTmp = ByteArray(64)
+    random.nextBytes(privateTmp)
+    // Reduce 64-byte random scalar mod L, then multiply by cofactor 8 (left_shift_3)
+    privateScalar = fromLittleEndianUnsigned(privateTmp).mod(L).shiftLeft(3)
+    val pPoint = scalarMult(B, privateScalar)
+
+    passwordHash = MessageDigest.getInstance("SHA-512").digest(password)
+    var pwScalar = fromLittleEndianUnsigned(passwordHash).mod(L)
+
+    // BoringSSL cofactor-clearing adjustment: add multiples of odd subgroup order L so
+    // (pwScalar & 7) == 0 without changing pwScalar mod L.
+    if (pwScalar.testBit(0)) pwScalar = pwScalar.add(L)
+    if (pwScalar.testBit(1)) pwScalar = pwScalar.add(L.shiftLeft(1))
+    if (pwScalar.testBit(2)) pwScalar = pwScalar.add(L.shiftLeft(2))
+    passwordScalar = pwScalar
+
+    val maskPoint = scalarMult(if (role == Role.CLIENT) M else N, passwordScalar)
+    val pStar = addPoints(pPoint, maskPoint)
+    myMsg = encodePoint(pStar)
+    state = 1
+    return myMsg.copyOf()
+  }
+
+  fun processMessage(theirMsg: ByteArray): ByteArray? {
+    if (state != 1 || theirMsg.size != MSG_SIZE) return null
+    val qStar = decodePoint(theirMsg) ?: return null
+
+    val peersMask = scalarMult(if (role == Role.CLIENT) N else M, passwordScalar)
+    val qExt = addPoints(qStar, negatePoint(peersMask))
+    val dhShared = scalarMult(qExt, privateScalar)
+    val dhSharedEncoded = encodePoint(dhShared)
+
+    val sha = MessageDigest.getInstance("SHA-512")
+    fun updateWithLengthPrefix(data: ByteArray) {
+      val lenLe = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(data.size.toLong()).array()
+      sha.update(lenLe)
+      sha.update(data)
+    }
+
+    if (role == Role.CLIENT) {
+      updateWithLengthPrefix(myName)
+      updateWithLengthPrefix(theirName)
+      updateWithLengthPrefix(myMsg)
+      updateWithLengthPrefix(theirMsg)
+    } else {
+      updateWithLengthPrefix(theirName)
+      updateWithLengthPrefix(myName)
+      updateWithLengthPrefix(theirMsg)
+      updateWithLengthPrefix(myMsg)
+    }
+    updateWithLengthPrefix(dhSharedEncoded)
+    updateWithLengthPrefix(passwordHash)
+
+    state = 2
+    return sha.digest()
+  }
+}
+
+/**
+ * HKDF-SHA256 + AES-128-GCM cipher matching AOSP `packages/modules/adb/pairing_auth/aes_128_gcm.cpp`.
+ */
+internal class AdbPairingCipher(
+  spake2KeyMaterial: ByteArray,
+) {
+  companion object {
+    private const val AES_KEY_SIZE = 16
+    private const val GCM_NONCE_SIZE = 12
+    private const val GCM_TAG_BITS = 128
+
+    // In aes_128_gcm.cpp: sizeof(info) - 1 (32 ASCII bytes, NO trailing NUL)
+    private val HKDF_INFO = "adb pairing_auth aes-128-gcm key".toByteArray(StandardCharsets.US_ASCII)
+
+    internal fun hkdfSha256(
+      ikm: ByteArray,
+      info: ByteArray = HKDF_INFO,
+      outLen: Int = AES_KEY_SIZE,
+    ): ByteArray {
+      require(ikm.isNotEmpty()) { "HKDF input key material must be non-empty" }
+      require(outLen in 1..32) { "Single-block HKDF output length must be 1..32" }
+      val mac = Mac.getInstance("HmacSHA256")
+      // RFC 5869 Extract with zero-filled salt when salt is omitted
+      mac.init(SecretKeySpec(ByteArray(32), "HmacSHA256"))
+      val prk = mac.doFinal(ikm)
+      // RFC 5869 Expand (counter = 0x01)
+      mac.init(SecretKeySpec(prk, "HmacSHA256"))
+      mac.update(info)
+      mac.update(0x01.toByte())
+      return mac.doFinal().copyOf(outLen)
+    }
+  }
+
+  private val secretKey = SecretKeySpec(hkdfSha256(spake2KeyMaterial), "AES")
+  private var encSequence: Long = 0L
+  private var decSequence: Long = 0L
+
+  fun encrypt(plaintext: ByteArray): ByteArray {
+    val nonce = ByteArray(GCM_NONCE_SIZE)
+    ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putLong(0, encSequence)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, nonce))
+    val out = cipher.doFinal(plaintext)
+    encSequence++
+    return out
+  }
+
+  fun decrypt(ciphertext: ByteArray): ByteArray {
+    val nonce = ByteArray(GCM_NONCE_SIZE)
+    ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putLong(0, decSequence)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, nonce))
+    val out = cipher.doFinal(ciphertext)
+    decSequence++
+    return out
+  }
+}
+
+/**
+ * Packet framing & `PeerInfo` encoder for Android 11+ Wireless Debugging pairing
+ * (`packages/modules/adb/pairing_connection/pairing_connection.cpp`).
+ */
+internal object AdbPairingProtocol {
+  const val HEADER_VERSION: Byte = 1
+  const val TYPE_SPAKE2_MSG: Byte = 0
+  const val TYPE_PEER_INFO: Byte = 1
+
+  const val PEER_INFO_SIZE = 8192
+  const val MAX_PAYLOAD_SIZE = PEER_INFO_SIZE * 2
+  const val PEER_INFO_TYPE_RSA_PUB_KEY: Byte = 0
+  const val PEER_INFO_TYPE_DEVICE_GUID: Byte = 1
+
+  // In tls_connection.cpp: sizeof(kExportedKeyLabel) includes the trailing NUL byte ("adb-label\0")
+  const val EXPORTED_KEY_LABEL = "adb-label\u0000"
+  const val EXPORTED_KEY_SIZE = 64
+
+  fun buildRsaPeerInfo(
+    publicKey: RSAPublicKey,
+    comment: String = "toolbox@android",
+  ): ByteArray {
+    val out = ByteArray(PEER_INFO_SIZE)
+    out[0] = PEER_INFO_TYPE_RSA_PUB_KEY
+    val pubKeyBytes = AdbProtocol.encodeAndroidRsaPublicKey(publicKey, comment)
+    val copyLen = pubKeyBytes.size.coerceAtMost(PEER_INFO_SIZE - 1)
+    System.arraycopy(pubKeyBytes, 0, out, 1, copyLen)
+    return out
+  }
+
+  fun writePacket(out: DataOutputStream, type: Byte, payload: ByteArray) {
+    val header = ByteBuffer.allocate(6).order(ByteOrder.BIG_ENDIAN)
+      .put(HEADER_VERSION)
+      .put(type)
+      .putInt(payload.size)
+      .array()
+    out.write(header)
+    out.write(payload)
+    out.flush()
+  }
+
+  fun readPacket(input: DataInputStream): Pair<Byte, ByteArray> {
+    val header = ByteArray(6)
+    input.readFully(header)
+    val buf = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+    val version = buf.get()
+    if (version != HEADER_VERSION) {
+      throw IOException("Unsupported ADB PairingPacketHeader version: $version")
+    }
+    val type = buf.get()
+    if (type != TYPE_SPAKE2_MSG && type != TYPE_PEER_INFO) {
+      throw IOException("Unknown ADB PairingPacket type: $type")
+    }
+    val payloadSize = buf.int
+    if (payloadSize <= 0 || payloadSize > MAX_PAYLOAD_SIZE) {
+      throw IOException("Invalid ADB PairingPacket payload size: $payloadSize")
+    }
+    val payload = ByteArray(payloadSize)
+    input.readFully(payload)
+    return type to payload
+  }
+}
+
+/**
+ * Parses an input host string that may optionally contain an inline `:port` suffix
+ * (e.g. `"192.168.1.42:37891"` copied directly from Android's Wireless Debugging screen).
+ */
+internal fun parseHostPortInput(rawHost: String, fallbackPort: Int): Pair<String, Int> {
+  val trimmed = rawHost.trim()
+  if (trimmed.isEmpty()) return DEFAULT_TERMINAL_ADB_HOST to fallbackPort
+  val firstColon = trimmed.indexOf(':')
+  val lastColon = trimmed.lastIndexOf(':')
+  if (firstColon > 0 && firstColon == lastColon) {
+    val hostPart = trimmed.substring(0, firstColon).trim()
+    val portPart = trimmed.substring(firstColon + 1).trim().toIntOrNull()
+    if (hostPart.isNotEmpty() && portPart != null && portPart in 1..65535) {
+      return hostPart to portPart
+    }
+  }
+  return trimmed to fallbackPort
+}
+
+internal fun defaultExportTlsKeyingMaterial(sslSocket: SSLSocket, length: Int): ByteArray {
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (runCatching { SSLSockets.isSupportedSocket(sslSocket) }.getOrDefault(false)) {
+      SSLSockets.exportKeyingMaterial(sslSocket, AdbPairingProtocol.EXPORTED_KEY_LABEL, null, length)
+        ?.let { return it }
+    }
+  }
+
+  // Fallback for Android 11 (API 30 Conscrypt) or standalone Conscrypt / JDK 25+ providers
+  for (conscryptClass in listOf("com.android.org.conscrypt.Conscrypt", "org.conscrypt.Conscrypt")) {
+    val exported = runCatching {
+      val cls = Class.forName(conscryptClass)
+      val method = cls.getMethod(
+        "exportKeyingMaterial",
+        SSLSocket::class.java,
+        String::class.java,
+        ByteArray::class.java,
+        Int::class.javaPrimitiveType,
+      )
+      method.invoke(null, sslSocket, AdbPairingProtocol.EXPORTED_KEY_LABEL, null, length) as? ByteArray
+    }.getOrNull()
+    if (exported != null && exported.size == length) return exported
+  }
+
+  val socketExported = runCatching {
+    val method = sslSocket.javaClass.getMethod(
+      "exportKeyingMaterial",
+      String::class.java,
+      ByteArray::class.java,
+      Int::class.javaPrimitiveType,
+    )
+    method.invoke(sslSocket, AdbPairingProtocol.EXPORTED_KEY_LABEL, null, length) as? ByteArray
+  }.getOrNull()
+  if (socketExported != null && socketExported.size == length) return socketExported
+
+  val sessionExported = runCatching {
+    val session = sslSocket.session
+    val method = session.javaClass.getMethod(
+      "exportKeyingMaterialData",
+      String::class.java,
+      ByteArray::class.java,
+      Int::class.javaPrimitiveType,
+    )
+    method.invoke(session, AdbPairingProtocol.EXPORTED_KEY_LABEL, null, length) as? ByteArray
+  }.getOrNull()
+  if (sessionExported != null && sessionExported.size == length) return sessionExported
+
+  throw IllegalStateException("TLS 1.3 keying material exporter unavailable on this SSLSocket provider")
+}
+
+/**
+ * Executes shell commands and completes SPAKE2 + TLS 1.3 Wireless Debugging pairing directly
+ * against Android's on-device `adbd` daemon (Option 3: Wireless ADB / Local ADB daemon) without
+ * requiring an external `adb` binary.
  */
 class WirelessAdbClient(
   private val repository: TerminalPreferencesRepository,
+  private val fallbackHostProvider: () -> String? = { null },
+  private val keyingMaterialExporter: (SSLSocket, Int) -> ByteArray = ::defaultExportTlsKeyingMaterial,
 ) {
 
   companion object {
@@ -1157,9 +1753,10 @@ class WirelessAdbClient(
     port: Int,
   ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
+      val (resolvedHost, resolvedPort) = parseHostPortInput(host, port)
       val output = executeSingleShellCommand(
-        host = host,
-        port = port,
+        host = resolvedHost,
+        port = resolvedPort,
         shellCommand = "id",
       )
       output.trim().ifEmpty { "uid=2000(shell)" }
@@ -1168,8 +1765,7 @@ class WirelessAdbClient(
 
   /**
    * Pairs with Android 11+ Wireless Debugging on `[host]:[pairPort]` using the user's 6-digit
-   * pairing code. Also checks if a native `adb` helper binary is available on `PATH` or performs
-   * a TLS pairing handshake.
+   * pairing code via AOSP's native TLS 1.3 + BoringSSL SPAKE2 + AES-128-GCM `PeerInfo` protocol.
    */
   suspend fun pairWithCode(
     host: String,
@@ -1177,57 +1773,129 @@ class WirelessAdbClient(
     pairingCode: String,
   ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-      val sanitizedCode = pairingCode.trim()
+      val (cleanHost, effectivePairPort) = parseHostPortInput(host, pairPort)
+      val sanitizedCode = pairingCode.trim().replace(" ", "").replace("-", "")
       require(sanitizedCode.length in 6..16) { "Enter the 6-digit Wireless Debugging pairing code" }
-      require(pairPort in 1..65535) { "Enter a valid Wireless Debugging pairing port (1–65535)" }
+      require(effectivePairPort in 1..65535) { "Enter a valid Wireless Debugging pairing port (1–65535)" }
 
-      // 1. Check if system/local adb binary is accessible on PATH
-      val systemAdbResult = tryRunLocalAdbPairBinary(host, pairPort, sanitizedCode)
-      if (systemAdbResult != null) {
-        repository.saveAdbConfig(host = host, pairPort = pairPort, isPaired = true)
-        return@runCatching systemAdbResult
+      val keyPair = repository.getOrCreateAdbRsaKeyPair()
+      val clientCert = repository.getOrCreateAdbCertificate()
+      val rsaPubKey = keyPair.public as RSAPublicKey
+
+      val (rawSocket, connectedHost) = connectSocketWithFallback(cleanHost, effectivePairPort)
+      rawSocket.soTimeout = READ_TIMEOUT_MS
+
+      try {
+        val sslSocket = upgradeSocketToTls(
+          rawSocket = rawSocket,
+          host = connectedHost,
+          port = effectivePairPort,
+          keyPair = keyPair,
+          certificate = clientCert,
+        )
+        try {
+          val exportedKey = keyingMaterialExporter(sslSocket, AdbPairingProtocol.EXPORTED_KEY_SIZE)
+          val codeBytes = sanitizedCode.toByteArray(StandardCharsets.UTF_8)
+          val fullPassword = ByteArray(codeBytes.size + exportedKey.size)
+          System.arraycopy(codeBytes, 0, fullPassword, 0, codeBytes.size)
+          System.arraycopy(exportedKey, 0, fullPassword, codeBytes.size, exportedKey.size)
+
+          val tlsIn = DataInputStream(sslSocket.inputStream)
+          val tlsOut = DataOutputStream(sslSocket.outputStream)
+
+          // Phase 1: SPAKE2 message exchange
+          val spake = AdbSpake2(AdbSpake2.Role.CLIENT)
+          val ourSpakeMsg = spake.generateMessage(fullPassword)
+          AdbPairingProtocol.writePacket(tlsOut, AdbPairingProtocol.TYPE_SPAKE2_MSG, ourSpakeMsg)
+
+          val (spakeReplyType, theirSpakeMsg) = try {
+            AdbPairingProtocol.readPacket(tlsIn)
+          } catch (eof: EOFException) {
+            throw IllegalStateException(
+              "Pairing session closed by $connectedHost:$effectivePairPort during SPAKE2 handshake. " +
+                "Re-open 'Pair device with pairing code' and try again.",
+              eof,
+            )
+          }
+          if (spakeReplyType != AdbPairingProtocol.TYPE_SPAKE2_MSG) {
+            error("Unexpected packet type during SPAKE2 handshake: $spakeReplyType")
+          }
+          val sharedSecret = spake.processMessage(theirSpakeMsg)
+            ?: error("Invalid SPAKE2 curve point received from $connectedHost:$effectivePairPort")
+
+          // Phase 2: Encrypted 8192-byte PeerInfo (ADB_RSA_PUB_KEY) exchange over AES-128-GCM
+          val cipher = AdbPairingCipher(sharedSecret)
+          val ourPeerInfo = AdbPairingProtocol.buildRsaPeerInfo(rsaPubKey)
+          val encryptedPeerInfo = cipher.encrypt(ourPeerInfo)
+          AdbPairingProtocol.writePacket(tlsOut, AdbPairingProtocol.TYPE_PEER_INFO, encryptedPeerInfo)
+
+          val (peerInfoType, encryptedServerPeerInfo) = try {
+            AdbPairingProtocol.readPacket(tlsIn)
+          } catch (eof: EOFException) {
+            throw IllegalStateException(
+              "Pairing code rejected by $connectedHost:$effectivePairPort. " +
+                "Verify the 6-digit Wi-Fi pairing code and active pairing port.",
+              eof,
+            )
+          }
+          if (peerInfoType != AdbPairingProtocol.TYPE_PEER_INFO) {
+            error("Unexpected packet type waiting for PeerInfo: $peerInfoType")
+          }
+          val serverPeerInfo = try {
+            cipher.decrypt(encryptedServerPeerInfo)
+          } catch (badTag: AEADBadTagException) {
+            throw IllegalStateException(
+              "Pairing code mismatch on $connectedHost:$effectivePairPort. " +
+                "Verify the 6-digit Wi-Fi pairing code and try again.",
+              badTag,
+            )
+          }
+          if (serverPeerInfo.size != AdbPairingProtocol.PEER_INFO_SIZE) {
+            error("Unexpected decrypted PeerInfo size: ${serverPeerInfo.size}")
+          }
+
+          repository.saveAdbConfig(
+            host = connectedHost,
+            pairPort = effectivePairPort,
+            isPaired = true,
+          )
+          "Successfully paired with $connectedHost:$effectivePairPort"
+        } finally {
+          runCatching { sslSocket.close() }
+        }
+      } finally {
+        runCatching { rawSocket.close() }
       }
-
-      // 2. Verify the Wireless Debugging pairing socket is reachable on host:pairPort. A bare TCP
-      //    connect does NOT complete the SPAKE2 pairing handshake, so never report success
-      //    (or persist isPaired) from it.
-      Socket().use { rawSocket ->
-        rawSocket.connect(InetSocketAddress(host, pairPort), CONNECT_TIMEOUT_MS)
-        rawSocket.soTimeout = CONNECT_TIMEOUT_MS
-      }
-
-      throw IllegalStateException(
-        "Pairing port $host:$pairPort is reachable, but SPAKE2 pairing requires an adb binary. " +
-          "Pair once from a computer (adb pair $host:$pairPort <code>) or authorize this device, " +
-          "then tap Connect using the Wireless Debugging port.",
-      )
     }
   }
 
-  private fun tryRunLocalAdbPairBinary(
-    host: String,
-    pairPort: Int,
-    pairingCode: String,
-  ): String? {
-    return try {
-      val process = ProcessBuilder("adb", "pair", "$host:$pairPort", pairingCode)
-        .redirectErrorStream(true)
-        .start()
-      val finished = process.waitFor(6, TimeUnit.SECONDS)
-      if (!finished) {
-        process.destroyForcibly()
-        null
-      } else {
-        val out = process.inputStream.bufferedReader().readText().trim()
-        if (process.exitValue() == 0 && out.contains("Successfully paired", ignoreCase = true)) {
-          out
-        } else {
-          null
-        }
+  /**
+   * Connects to `[host]:[port]`, automatically falling back to `127.0.0.1` (if a LAN IP is
+   * blocked by VPN/routing) or to an mDNS-discovered local interface IP (if loopback isn't bound).
+   */
+  private fun connectSocketWithFallback(host: String, port: Int): Pair<Socket, String> {
+    val candidates = buildList {
+      add(host)
+      if (host != DEFAULT_TERMINAL_ADB_HOST) {
+        add(DEFAULT_TERMINAL_ADB_HOST)
       }
-    } catch (_: Throwable) {
-      null
+      val discoveredHost = fallbackHostProvider()?.trim()
+      if (!discoveredHost.isNullOrEmpty() && discoveredHost !in this) {
+        add(discoveredHost)
+      }
     }
+    var lastError: Throwable? = null
+    for (candidate in candidates) {
+      val sock = Socket()
+      try {
+        sock.connect(InetSocketAddress(candidate, port), CONNECT_TIMEOUT_MS)
+        return sock to candidate
+      } catch (err: Throwable) {
+        runCatching { sock.close() }
+        if (lastError == null) lastError = err
+      }
+    }
+    throw lastError ?: IOException("Unable to connect to $host:$port")
   }
 
   /**
@@ -1242,6 +1910,7 @@ class WirelessAdbClient(
   ): Result<TerminalCommandResult> = withContext(Dispatchers.IO) {
     val startMs = System.currentTimeMillis()
     runCatching {
+      val (resolvedHost, resolvedPort) = parseHostPortInput(host, port)
       val wrapped = buildString {
         append("cd ")
         append(shellEscapeSingleQuoted(workingDirectory))
@@ -1253,7 +1922,7 @@ class WirelessAdbClient(
         append(PWD_SENTINEL)
         append("/'")
       }
-      val rawOutput = executeSingleShellCommand(host, port, wrapped)
+      val rawOutput = executeSingleShellCommand(resolvedHost, resolvedPort, wrapped)
       parseWrappedShellOutput(
         command = command,
         rawStdout = rawOutput,
@@ -1271,10 +1940,11 @@ class WirelessAdbClient(
     shellCommand: String,
   ): String {
     val keyPair = repository.getOrCreateAdbRsaKeyPair()
+    val clientCert = repository.getOrCreateAdbCertificate()
     val rsaPubKey = keyPair.public as RSAPublicKey
 
-    var socket = Socket()
-    socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+    val (connectedSocket, connectedHost) = connectSocketWithFallback(host, port)
+    var socket: Socket = connectedSocket
     socket.soTimeout = READ_TIMEOUT_MS
 
     try {
@@ -1302,13 +1972,13 @@ class WirelessAdbClient(
           arg1 = 0,
         )
         writePacket(output, stlsReply)
-        socket = upgradeSocketToTls(socket, host, port, keyPair)
+        socket = upgradeSocketToTls(socket, connectedHost, port, keyPair, clientCert)
         input = DataInputStream(socket.getInputStream())
         output = DataOutputStream(socket.getOutputStream())
         response = readPacket(input)
       }
 
-      // Handle AUTH_TOKEN challenge if adbd requests RSA authentication
+      // Handle AUTH_TOKEN challenge if adbd requests legacy TCP RSA authentication (e.g. port 5555)
       if (response.command == AdbProtocol.CMD_AUTH && response.arg0 == AdbProtocol.AUTH_TOKEN) {
         val signature = AdbProtocol.signAdbToken(keyPair.private, response.payload)
         val authSig = AdbProtocol.AdbPacket(
@@ -1354,7 +2024,7 @@ class WirelessAdbClient(
       while (true) {
         val pkt = try {
           readPacket(input)
-        } catch (_: java.io.EOFException) {
+        } catch (_: EOFException) {
           break
         }
         when (pkt.command) {
@@ -1397,6 +2067,7 @@ class WirelessAdbClient(
     host: String,
     port: Int,
     keyPair: KeyPair,
+    certificate: X509Certificate,
   ): SSLSocket {
     val trustAll = arrayOf<X509TrustManager>(
       object : X509TrustManager {
@@ -1405,6 +2076,7 @@ class WirelessAdbClient(
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
       },
     )
+    val certChain = arrayOf(certificate)
     val keyManagers = arrayOf<KeyManager>(
       object : X509ExtendedKeyManager() {
         override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String> =
@@ -1426,7 +2098,7 @@ class WirelessAdbClient(
           issuers: Array<out java.security.Principal>?,
           socket: Socket?,
         ): String? = null
-        override fun getCertificateChain(alias: String?): Array<X509Certificate> = emptyArray()
+        override fun getCertificateChain(alias: String?): Array<X509Certificate> = certChain
         override fun getPrivateKey(alias: String?): PrivateKey = keyPair.private
       },
     )
@@ -1434,7 +2106,17 @@ class WirelessAdbClient(
     sslContext.init(keyManagers, trustAll, SecureRandom())
     val sslSocket = sslContext.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket
     sslSocket.useClientMode = true
-    sslSocket.startHandshake()
+    if ("TLSv1.3" in sslSocket.supportedProtocols) {
+      sslSocket.enabledProtocols = arrayOf("TLSv1.3")
+    }
+    try {
+      sslSocket.startHandshake()
+    } catch (sslErr: javax.net.ssl.SSLHandshakeException) {
+      throw IllegalStateException(
+        "TLS 1.3 authentication rejected by $host:$port. Pair this device first under '2. Pair Code'.",
+        sslErr,
+      )
+    }
     return sslSocket
   }
 
@@ -1527,7 +2209,16 @@ class TerminalController(
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val executionMutex = Mutex()
-  private val wirelessAdbClient = WirelessAdbClient(repository)
+  private val nsdResolveMutex = Mutex()
+  private val wirelessAdbClient = WirelessAdbClient(
+    repository = repository,
+    fallbackHostProvider = {
+      _discoveredEndpoints.value.firstOrNull { it.host != DEFAULT_TERMINAL_ADB_HOST }?.host
+    },
+  )
+
+  @Volatile
+  private var isNotificationPairingSessionActive: Boolean = false
 
   @Volatile
   private var activeProcess: Process? = null
@@ -1690,7 +2381,8 @@ class TerminalController(
   }
 
   fun updateAdbEndpoint(host: String, connectPort: Int, pairPort: Int = _adbPairPort.value) {
-    val cleanHost = host.trim().ifEmpty { DEFAULT_TERMINAL_ADB_HOST }
+    val (parsedHost, _) = parseHostPortInput(host, connectPort)
+    val cleanHost = parsedHost.trim().ifEmpty { DEFAULT_TERMINAL_ADB_HOST }
     val cleanConnectPort = connectPort.coerceIn(1, 65535)
     val cleanPairPort = pairPort.coerceIn(1, 65535)
     _adbHost.value = cleanHost
@@ -1704,7 +2396,63 @@ class TerminalController(
   }
 
   /**
-   * Pairs with Wireless Debugging on `[host]:[pairPort]` using the 6-digit pairing code.
+   * Starts a background-friendly notification pairing session so the user can open Android Settings
+   * → Wireless Debugging → "Pair device with pairing code" and submit the 6-digit code directly
+   * from the system notification shade without split-screen.
+   */
+  fun startNotificationPairingSession(): Boolean {
+    val ctx = context ?: return false
+    WirelessAdbPairingNotificationHelper.activeController = this
+    isNotificationPairingSessionActive = true
+    if (nsdConnectDiscoveryListener == null && nsdPairingDiscoveryListener == null) {
+      startAdbMdnsDiscovery()
+    }
+    val hasDetectedPairing = _discoveredEndpoints.value.any { it.isPairingService }
+    val shown = WirelessAdbPairingNotificationHelper.showPairingReadyNotification(
+      context = ctx,
+      host = _adbHost.value,
+      pairPort = _adbPairPort.value,
+      hasDetectedPairingService = hasDetectedPairing,
+    )
+    if (!shown) {
+      isNotificationPairingSessionActive = false
+    } else {
+      _adbStatusMessage.value = "Notification pairing active — open Wireless Debugging and enter the 6-digit code in the notification shade."
+    }
+    return shown
+  }
+
+  fun stopNotificationPairingSession() {
+    isNotificationPairingSessionActive = false
+    if (WirelessAdbPairingNotificationHelper.activeController === this) {
+      WirelessAdbPairingNotificationHelper.activeController = null
+    }
+    context?.let { WirelessAdbPairingNotificationHelper.cancelNotification(it) }
+  }
+
+  internal fun submitNotificationPairingCode(rawCode: String) {
+    val ctx = context
+    val pairEndpoint = _discoveredEndpoints.value.firstOrNull { it.isPairingService }
+    val targetPairPort = pairEndpoint?.port ?: _adbPairPort.value
+    val targetHost = _adbHost.value
+    if (ctx != null) {
+      WirelessAdbPairingNotificationHelper.showPairingProgressNotification(
+        context = ctx,
+        host = targetHost,
+        pairPort = targetPairPort,
+      )
+    }
+    pairWirelessAdb(
+      host = targetHost,
+      pairPort = targetPairPort,
+      pairingCode = rawCode,
+    )
+  }
+
+  /**
+   * Pairs with Wireless Debugging on `[host]:[pairPort]` using the 6-digit pairing code via
+   * built-in SPAKE2 + TLS 1.3, then automatically connects to the Wireless Debugging port if
+   * available.
    */
   fun pairWirelessAdb(
     host: String = _adbHost.value,
@@ -1712,15 +2460,14 @@ class TerminalController(
     pairingCode: String,
     onResult: ((Boolean, String) -> Unit)? = null,
   ) {
-    updateAdbEndpoint(host = host, connectPort = _adbConnectPort.value, pairPort = pairPort)
+    val (cleanHost, effectivePairPort) = parseHostPortInput(host, pairPort)
+    updateAdbEndpoint(host = cleanHost, connectPort = _adbConnectPort.value, pairPort = effectivePairPort)
     _adbConnectionState.value = AdbConnectionState.PAIRING
-    _adbStatusMessage.value = "Pairing with $host:$pairPort..."
+    _adbStatusMessage.value = "Pairing with $cleanHost:$effectivePairPort..."
     scope.launch {
-      val result = wirelessAdbClient.pairWithCode(host, pairPort, pairingCode)
+      val result = wirelessAdbClient.pairWithCode(cleanHost, effectivePairPort, pairingCode)
       result.fold(
         onSuccess = { msg ->
-          _adbConnectionState.value = AdbConnectionState.DISCONNECTED
-          _adbStatusMessage.value = msg
           appendOutput(
             TerminalOutputEntry(
               kind = TerminalLineKind.STATUS,
@@ -1729,10 +2476,68 @@ class TerminalController(
               backendMode = TerminalBackendMode.WIRELESS_ADB,
             ),
           )
-          onResult?.invoke(true, msg)
+
+          // Automatically attempt shell connection right after pairing succeeds
+          val discoveredConnectPort = _discoveredEndpoints.value.firstOrNull { !it.isPairingService }?.port
+          val targetConnectPort = discoveredConnectPort ?: _adbConnectPort.value
+          _adbConnectionState.value = AdbConnectionState.CONNECTING
+          _adbStatusMessage.value = "Paired! Connecting to $cleanHost:$targetConnectPort..."
+
+          val autoConnectRes = wirelessAdbClient.testConnection(cleanHost, targetConnectPort)
+          autoConnectRes.fold(
+            onSuccess = { idOutput ->
+              updateAdbEndpoint(host = cleanHost, connectPort = targetConnectPort, pairPort = effectivePairPort)
+              _adbConnectionState.value = AdbConnectionState.CONNECTED
+              val connectedMsg = "Paired & connected to $cleanHost:$targetConnectPort • $idOutput"
+              _adbStatusMessage.value = connectedMsg
+              _backendMode.value = TerminalBackendMode.WIRELESS_ADB
+              repository.saveBackendMode(TerminalBackendMode.WIRELESS_ADB)
+              appendOutput(
+                TerminalOutputEntry(
+                  kind = TerminalLineKind.STATUS,
+                  rawText = "\u001B[1;32m[Wireless ADB Connected]\u001B[0m $cleanHost:$targetConnectPort ($idOutput)",
+                  workingDirectory = _workingDirectory.value,
+                  backendMode = TerminalBackendMode.WIRELESS_ADB,
+                ),
+              )
+              if (isNotificationPairingSessionActive) {
+                isNotificationPairingSessionActive = false
+                context?.let { ctx ->
+                  WirelessAdbPairingNotificationHelper.showPairingResultNotification(
+                    context = ctx,
+                    success = true,
+                    title = "Wireless ADB Connected (uid=2000)",
+                    message = "Paired & connected on $cleanHost:$targetConnectPort ($idOutput). Tap to open Terminal.",
+                    host = cleanHost,
+                    pairPort = effectivePairPort,
+                  )
+                }
+              }
+              onResult?.invoke(true, connectedMsg)
+            },
+            onFailure = {
+              _adbConnectionState.value = AdbConnectionState.DISCONNECTED
+              val readyMsg = "$msg — confirm the Wireless Debugging port and tap Connect Shell."
+              _adbStatusMessage.value = readyMsg
+              if (isNotificationPairingSessionActive) {
+                isNotificationPairingSessionActive = false
+                context?.let { ctx ->
+                  WirelessAdbPairingNotificationHelper.showPairingResultNotification(
+                    context = ctx,
+                    success = true,
+                    title = "Wireless ADB Paired",
+                    message = "$msg. Tap to return to Terminal and connect.",
+                    host = cleanHost,
+                    pairPort = effectivePairPort,
+                  )
+                }
+              }
+              onResult?.invoke(true, readyMsg)
+            },
+          )
         },
         onFailure = { err ->
-          val msg = err.message ?: "Pairing failed on $host:$pairPort"
+          val msg = err.message ?: "Pairing failed on $cleanHost:$effectivePairPort"
           _adbConnectionState.value = AdbConnectionState.ERROR
           _adbStatusMessage.value = msg
           appendOutput(
@@ -1743,6 +2548,18 @@ class TerminalController(
               backendMode = TerminalBackendMode.WIRELESS_ADB,
             ),
           )
+          if (isNotificationPairingSessionActive) {
+            context?.let { ctx ->
+              WirelessAdbPairingNotificationHelper.showPairingResultNotification(
+                context = ctx,
+                success = false,
+                title = "Wireless ADB Pairing Failed",
+                message = msg,
+                host = cleanHost,
+                pairPort = effectivePairPort,
+              )
+            }
+          }
           onResult?.invoke(false, msg)
         },
       )
@@ -1757,21 +2574,23 @@ class TerminalController(
     connectPort: Int = _adbConnectPort.value,
     onResult: ((Boolean, String) -> Unit)? = null,
   ) {
-    updateAdbEndpoint(host = host, connectPort = connectPort)
+    val (cleanHost, effectiveConnectPort) = parseHostPortInput(host, connectPort)
+    updateAdbEndpoint(host = cleanHost, connectPort = effectiveConnectPort)
     _adbConnectionState.value = AdbConnectionState.CONNECTING
-    _adbStatusMessage.value = "Connecting to $host:$connectPort..."
+    _adbStatusMessage.value = "Connecting to $cleanHost:$effectiveConnectPort..."
     scope.launch {
-      val result = wirelessAdbClient.testConnection(host, connectPort)
+      val result = wirelessAdbClient.testConnection(cleanHost, effectiveConnectPort)
       result.fold(
         onSuccess = { idOutput ->
           _adbConnectionState.value = AdbConnectionState.CONNECTED
-          _adbStatusMessage.value = "Connected to $host:$connectPort • $idOutput"
+          _adbStatusMessage.value = "Connected to $cleanHost:$effectiveConnectPort • $idOutput"
           _backendMode.value = TerminalBackendMode.WIRELESS_ADB
           repository.saveBackendMode(TerminalBackendMode.WIRELESS_ADB)
+          stopNotificationPairingSession()
           appendOutput(
             TerminalOutputEntry(
               kind = TerminalLineKind.STATUS,
-              rawText = "\u001B[1;32m[Wireless ADB Connected]\u001B[0m $host:$connectPort ($idOutput)",
+              rawText = "\u001B[1;32m[Wireless ADB Connected]\u001B[0m $cleanHost:$effectiveConnectPort ($idOutput)",
               workingDirectory = _workingDirectory.value,
               backendMode = TerminalBackendMode.WIRELESS_ADB,
             ),
@@ -1779,7 +2598,7 @@ class TerminalController(
           onResult?.invoke(true, idOutput)
         },
         onFailure = { err ->
-          val msg = "Could not connect to $host:$connectPort (${err.message ?: "Connection refused"}). " +
+          val msg = "Could not connect to $cleanHost:$effectiveConnectPort (${err.message ?: "Connection refused"}). " +
             "Ensure Wireless Debugging is enabled in Developer Options and the port matches."
           _adbConnectionState.value = AdbConnectionState.ERROR
           _adbStatusMessage.value = msg
@@ -1813,6 +2632,8 @@ class TerminalController(
   /**
    * Starts mDNS (`NsdManager`) discovery for `_adb-tls-connect._tcp` and `_adb-tls-pairing._tcp`
    * so Android 11+ Wireless Debugging ports on the local device are automatically detected.
+   * Serializes `resolveService` calls so simultaneous pairing + connect discoveries never fail
+   * with `NsdManager.FAILURE_ALREADY_ACTIVE`.
    */
   fun startAdbMdnsDiscovery() {
     val ctx = context ?: return
@@ -1820,38 +2641,101 @@ class TerminalController(
     stopAdbMdnsDiscovery()
     _discoveredEndpoints.value = emptyList()
 
+    suspend fun resolveServiceSerial(info: NsdServiceInfo): NsdServiceInfo? =
+      nsdResolveMutex.withLock {
+        suspendCancellableCoroutine { cont ->
+          try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+              val callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                  if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onServiceUpdated(updatedInfo: NsdServiceInfo) {
+                  runCatching { nsdManager.unregisterServiceInfoCallback(this) }
+                  if (cont.isActive) cont.resume(updatedInfo)
+                }
+
+                override fun onServiceLost() {
+                  runCatching { nsdManager.unregisterServiceInfoCallback(this) }
+                  if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onServiceInfoCallbackUnregistered() = Unit
+              }
+              cont.invokeOnCancellation {
+                runCatching { nsdManager.unregisterServiceInfoCallback(callback) }
+              }
+              nsdManager.registerServiceInfoCallback(info, { it.run() }, callback)
+            } else {
+              @Suppress("DEPRECATION")
+              nsdManager.resolveService(
+                info,
+                object : NsdManager.ResolveListener {
+                  override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
+                    if (cont.isActive) cont.resume(null)
+                  }
+
+                  override fun onServiceResolved(resolvedInfo: NsdServiceInfo?) {
+                    if (cont.isActive) cont.resume(resolvedInfo)
+                  }
+                },
+              )
+            }
+          } catch (_: Throwable) {
+            if (cont.isActive) cont.resume(null)
+          }
+        }
+      }
+
+    fun extractResolvedHost(resolved: NsdServiceInfo): String {
+      val addr = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+          resolved.hostAddresses.firstOrNull { !it.isLoopbackAddress && it is Inet4Address }?.hostAddress
+            ?: resolved.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
+        } else {
+          @Suppress("DEPRECATION")
+          resolved.host?.hostAddress
+        }
+      }.getOrNull()?.substringBefore('%')?.trim()
+      return if (!addr.isNullOrEmpty() && addr != "0.0.0.0") addr else DEFAULT_TERMINAL_ADB_HOST
+    }
+
     fun createListener(isPairing: Boolean): NsdManager.DiscoveryListener {
       return object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(regType: String?) = Unit
         override fun onServiceFound(service: NsdServiceInfo?) {
           val info = service ?: return
-          runCatching {
-            nsdManager.resolveService(
-              info,
-              object : NsdManager.ResolveListener {
-                override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) = Unit
-                override fun onServiceResolved(resolvedInfo: NsdServiceInfo?) {
-                  val resolved = resolvedInfo ?: return
-                  val port = resolved.port
-                  if (port <= 0) return
-                  val endpoint = AdbDiscoveredEndpoint(
-                    serviceName = resolved.serviceName ?: if (isPairing) "ADB Pairing" else "ADB Connect",
-                    host = DEFAULT_TERMINAL_ADB_HOST,
-                    port = port,
-                    isPairingService = isPairing,
-                  )
-                  _discoveredEndpoints.update { list ->
-                    (list.filterNot { it.port == endpoint.port && it.isPairingService == endpoint.isPairingService } + endpoint)
-                      .sortedBy { it.isPairingService }
-                  }
-                  if (isPairing) {
-                    _adbPairPort.value = port
-                  } else {
-                    _adbConnectPort.value = port
-                  }
-                }
-              },
+          scope.launch {
+            val resolved = resolveServiceSerial(info) ?: return@launch
+            val port = resolved.port
+            if (port <= 0) return@launch
+            val resolvedHost = extractResolvedHost(resolved)
+            val endpoint = AdbDiscoveredEndpoint(
+              serviceName = resolved.serviceName ?: if (isPairing) "ADB Pairing" else "ADB Connect",
+              host = resolvedHost,
+              port = port,
+              isPairingService = isPairing,
             )
+            _discoveredEndpoints.update { list ->
+              (list.filterNot { it.port == endpoint.port && it.isPairingService == endpoint.isPairingService } + endpoint)
+                .sortedBy { it.isPairingService }
+            }
+            if (isPairing) {
+              _adbPairPort.value = port
+              repository.saveAdbConfig(pairPort = port)
+              if (isNotificationPairingSessionActive) {
+                WirelessAdbPairingNotificationHelper.showPairingReadyNotification(
+                  context = ctx,
+                  host = _adbHost.value,
+                  pairPort = port,
+                  hasDetectedPairingService = true,
+                )
+              }
+            } else {
+              _adbConnectPort.value = port
+              repository.saveAdbConfig(connectPort = port)
+            }
           }
         }
         override fun onServiceLost(service: NsdServiceInfo?) = Unit
@@ -1922,6 +2806,7 @@ class TerminalController(
     activeProcess = null
     activeCommandJob?.cancel()
     activeCommandJob = null
+    stopNotificationPairingSession()
     runCatching { stopAdbMdnsDiscovery() }
     scope.cancel()
   }

@@ -561,6 +561,7 @@ fun CalendarScreen(
             calendarsById = cals.associateBy { it.id },
             enabledCalendarIds = enabledIds,
             favoriteKeys = favoriteEventKeys,
+            colorOverrides = repo.getDeviceEventColorOverrides(),
           )
           cals to evs
         }

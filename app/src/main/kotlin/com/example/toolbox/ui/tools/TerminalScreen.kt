@@ -1,12 +1,16 @@
 package com.example.toolbox.ui.tools
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -19,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +64,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -202,8 +208,8 @@ fun TerminalScreen(
     }
   }
 
-  LaunchedEffect(showAdbSetupDialog) {
-    if (showAdbSetupDialog) {
+  LaunchedEffect(showAdbSetupDialog, backendMode) {
+    if (showAdbSetupDialog || backendMode == TerminalBackendMode.WIRELESS_ADB) {
       controller.startAdbMdnsDiscovery()
     } else {
       controller.stopAdbMdnsDiscovery()
@@ -944,6 +950,23 @@ fun TerminalScreen(
     }
   }
 
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted) {
+      val started = controller.startNotificationPairingSession()
+      if (started) {
+        openDeveloperOptionsSettings(context)
+      }
+    } else {
+      Toast.makeText(
+        context,
+        "Notification permission is needed for notification-shade pairing (split-screen still works).",
+        Toast.LENGTH_LONG,
+      ).show()
+    }
+  }
+
   // Dialog 1: Option 3 Wireless ADB Pairing & Loopback Connection Dialog (DESIGN_LANGUAGE.md Section 5.2)
   if (showAdbSetupDialog) {
     WirelessAdbSetupDialog(
@@ -952,12 +975,43 @@ fun TerminalScreen(
       initialHost = adbHost,
       initialConnectPort = adbConnectPort,
       initialPairPort = adbPairPort,
+      isAlreadyPaired = controller.repository.loadAdbPaired(),
       discoveredEndpoints = discoveredEndpoints,
       onConnect = { host, port ->
-        controller.connectWirelessAdb(host = host, connectPort = port)
+        controller.connectWirelessAdb(host = host, connectPort = port) { success, _ ->
+          if (success) showAdbSetupDialog = false
+        }
       },
-      onPair = { host, pairPort, code ->
-        controller.pairWirelessAdb(host = host, pairPort = pairPort, pairingCode = code)
+      onPair = { host, pairPort, code, onPairedCallback ->
+        controller.pairWirelessAdb(host = host, pairPort = pairPort, pairingCode = code) { success, _ ->
+          onPairedCallback(success)
+          if (success && controller.adbConnectionState.value == AdbConnectionState.CONNECTED) {
+            showAdbSetupDialog = false
+          }
+        }
+      },
+      onStartNotificationPairing = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (TodoNotificationHelper.hasNotificationPermission(context)) {
+          val started = controller.startNotificationPairingSession()
+          if (started) {
+            openDeveloperOptionsSettings(context)
+          } else {
+            Toast.makeText(
+              context,
+              "Enable Notifications in Settings to pair from the notification shade.",
+              Toast.LENGTH_SHORT,
+            ).show()
+          }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+          Toast.makeText(
+            context,
+            "Enable Notifications in Toolbox Settings → Permissions first, or use split-screen.",
+            Toast.LENGTH_LONG,
+          ).show()
+        }
       },
       onDisconnect = {
         controller.disconnectWirelessAdb()
@@ -1466,14 +1520,16 @@ private fun WirelessAdbSetupDialog(
   initialHost: String,
   initialConnectPort: Int,
   initialPairPort: Int,
+  isAlreadyPaired: Boolean,
   discoveredEndpoints: List<AdbDiscoveredEndpoint>,
   onConnect: (host: String, port: Int) -> Unit,
-  onPair: (host: String, pairPort: Int, code: String) -> Unit,
+  onPair: (host: String, pairPort: Int, code: String, onPaired: (Boolean) -> Unit) -> Unit,
+  onStartNotificationPairing: () -> Unit,
   onDisconnect: () -> Unit,
   onOpenDeveloperOptions: () -> Unit,
   onDismiss: () -> Unit,
 ) {
-  var isPairingMode by rememberSaveable { mutableStateOf(false) }
+  var isPairingMode by rememberSaveable { mutableStateOf(!isAlreadyPaired && connectionState != AdbConnectionState.CONNECTED) }
   var hostField by remember {
     mutableStateOf(TextFieldValue(initialHost, TextRange(0, initialHost.length)))
   }
@@ -1504,20 +1560,29 @@ private fun WirelessAdbSetupDialog(
     discoveredEndpoints.firstOrNull { it.isPairingService }?.let { ep ->
       val p = ep.port.toString()
       pairPortField = TextFieldValue(p, TextRange(p.length))
+      isPairingMode = true
     }
   }
 
-  val parsedHost = hostField.text.trim()
-  val parsedConnectPort = connectPortField.text.trim().toIntOrNull()
-  val parsedPairPort = pairPortField.text.trim().toIntOrNull()
-  val parsedPairingCode = pairingCodeField.text.trim()
+  val rawHostText = hostField.text.trim()
+  val parsedHost = rawHostText.substringBefore(':').trim()
+  val inlineHostPort = if (rawHostText.count { it == ':' } == 1) {
+    rawHostText.substringAfter(':').trim().toIntOrNull()?.takeIf { it in 1..65535 }
+  } else {
+    null
+  }
+  val parsedConnectPort = inlineHostPort ?: connectPortField.text.trim().toIntOrNull()
+  val parsedPairPort = inlineHostPort ?: pairPortField.text.trim().toIntOrNull()
+  val parsedPairingCode = pairingCodeField.text.trim().replace(" ", "").replace("-", "")
 
+  val isBusy = connectionState == AdbConnectionState.PAIRING ||
+    connectionState == AdbConnectionState.CONNECTING
   val isHostValid = parsedHost.isNotEmpty()
   val isConnectPortValid = parsedConnectPort != null && parsedConnectPort in 1..65535
   val isPairPortValid = parsedPairPort != null && parsedPairPort in 1..65535
   val isPairingCodeValid = parsedPairingCode.length in 6..16
 
-  val canSubmit = if (isPairingMode) {
+  val canSubmit = !isBusy && if (isPairingMode) {
     isHostValid && isPairPortValid && isPairingCodeValid
   } else {
     isHostValid && isConnectPortValid
@@ -1556,7 +1621,7 @@ private fun WirelessAdbSetupDialog(
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
-            text = "Loopback adbd (uid=2000)",
+            text = "Built-in SPAKE2 pairing • uid=2000",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -1565,7 +1630,9 @@ private fun WirelessAdbSetupDialog(
     },
     text = {
       Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         // Context / Status Preview Card
@@ -1682,10 +1749,49 @@ private fun WirelessAdbSetupDialog(
           )
         }
 
+        if (isPairingMode) {
+          FilledTonalButton(
+            onClick = onStartNotificationPairing,
+            shape = CircleShape,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("action_pair_via_notification"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Notifications,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "Pair via Notification & Open Settings",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
+
         OutlinedTextField(
           value = hostField,
-          onValueChange = { hostField = it },
-          label = { Text("Loopback Host") },
+          onValueChange = { next ->
+            val txt = next.text.trim()
+            if (txt.count { it == ':' } == 1 && !txt.endsWith(':')) {
+              val h = txt.substringBefore(':').trim()
+              val p = txt.substringAfter(':').trim().toIntOrNull()
+              if (h.isNotEmpty() && p != null && p in 1..65535) {
+                hostField = TextFieldValue(h, TextRange(h.length))
+                val pStr = p.toString()
+                if (isPairingMode) {
+                  pairPortField = TextFieldValue(pStr, TextRange(pStr.length))
+                } else {
+                  connectPortField = TextFieldValue(pStr, TextRange(pStr.length))
+                }
+                return@OutlinedTextField
+              }
+            }
+            hostField = next
+          },
+          label = { Text("Host (127.0.0.1 or Wi-Fi IP)") },
           singleLine = true,
           shape = RoundedCornerShape(14.dp),
           isError = !isHostValid,
@@ -1714,6 +1820,13 @@ private fun WirelessAdbSetupDialog(
               keyboardType = KeyboardType.Number,
               imeAction = ImeAction.Done,
             ),
+            keyboardActions = KeyboardActions(
+              onDone = {
+                if (canSubmit) {
+                  onConnect(parsedHost, parsedConnectPort ?: DEFAULT_TERMINAL_ADB_PORT)
+                }
+              },
+            ),
             leadingIcon = {
               Icon(Icons.Default.Terminal, contentDescription = null)
             },
@@ -1729,7 +1842,7 @@ private fun WirelessAdbSetupDialog(
                 text = if (!isConnectPortValid) {
                   "Enter a valid TCP port between 1 and 65535"
                 } else {
-                  "Shown under Wireless Debugging → IP address & Port"
+                  "Shown under Wireless Debugging → IP address & Port (auto-detected via mDNS)"
                 },
               )
             },
@@ -1769,6 +1882,18 @@ private fun WirelessAdbSetupDialog(
               keyboardType = KeyboardType.Number,
               imeAction = ImeAction.Done,
             ),
+            keyboardActions = KeyboardActions(
+              onDone = {
+                if (canSubmit) {
+                  onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode) { paired ->
+                    if (paired) {
+                      pairingCodeField = TextFieldValue("")
+                      isPairingMode = false
+                    }
+                  }
+                }
+              },
+            ),
             leadingIcon = {
               Icon(Icons.Default.Key, contentDescription = null)
             },
@@ -1780,7 +1905,7 @@ private fun WirelessAdbSetupDialog(
               }
             },
             supportingText = {
-              Text("Tap 'Pair device with pairing code' in Wireless Debugging (split-screen works best)")
+              Text("Use 'Pair via Notification' above, or split-screen with Wireless Debugging")
             },
             modifier = Modifier
               .fillMaxWidth()
@@ -1793,7 +1918,12 @@ private fun WirelessAdbSetupDialog(
       Button(
         onClick = {
           if (isPairingMode) {
-            onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode)
+            onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode) { paired ->
+              if (paired) {
+                pairingCodeField = TextFieldValue("")
+                isPairingMode = false
+              }
+            }
           } else {
             onConnect(parsedHost, parsedConnectPort ?: DEFAULT_TERMINAL_ADB_PORT)
           }

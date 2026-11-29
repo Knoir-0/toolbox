@@ -507,6 +507,7 @@ object SearchEngine {
       favoriteKeys = repository.getFavoriteEventKeys(),
       recordUsage = recordUsage,
       tool = Tool.SEARCH,
+      colorOverrides = repository.getDeviceEventColorOverrides(),
     )
   }
 

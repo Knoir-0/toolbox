@@ -41,12 +41,16 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import kotlin.math.cbrt
+import kotlin.math.min
+import kotlin.math.pow
 
 const val CALENDAR_PREFS_NAME = "calendar_tool_preferences"
 const val KEY_CALENDAR_EVENTS_JSON = "calendar_events_json"
 const val KEY_CALENDAR_VIEW_MODE = "calendar_view_mode"
 const val KEY_CALENDAR_SHOW_TODOS = "calendar_show_todos"
 const val KEY_CALENDAR_FAVORITE_EVENT_IDS = "calendar_favorite_event_ids"
+const val KEY_CALENDAR_DEVICE_EVENT_COLOR_OVERRIDES = "calendar_device_event_color_overrides"
 const val KEY_CALENDAR_SYNC_DEVICE_CALENDARS = "calendar_sync_device_calendars"
 const val KEY_CALENDAR_ENABLED_DEVICE_CALENDAR_IDS = "calendar_enabled_device_calendar_ids"
 const val KEY_CALENDAR_DEFAULT_DEVICE_CALENDAR_ID = "calendar_default_device_calendar_id"
@@ -75,11 +79,16 @@ enum class CalendarViewMode(
 }
 
 /**
- * Official 11 Google Calendar event color swatches with adaptive light and dark mode hex palettes.
+ * Official 11 Google Calendar event color swatches with adaptive light and dark mode hex palettes,
+ * paired with both modern Material UI hex codes and classic Google Calendar API / SyncAdapter hex
+ * codes (`COLOR_KEY` `"1"`..`"11"`) so reading and writing Android [CalendarContract] event colors
+ * round-trips losslessly across all 11 swatches.
  */
 enum class CalendarEventColor(
   val displayName: String,
+  val googleColorKey: String,
   val hex: String,
+  val classicHex: String,
   val lightContainerHex: String,
   val lightTextHex: String,
   val darkContainerHex: String,
@@ -87,7 +96,9 @@ enum class CalendarEventColor(
 ) {
   TOMATO(
     displayName = "Tomato",
+    googleColorKey = "11",
     hex = "#D50000",
+    classicHex = "#DC2127",
     lightContainerHex = "#FAD2CF",
     lightTextHex = "#750000",
     darkContainerHex = "#5C1010",
@@ -95,7 +106,9 @@ enum class CalendarEventColor(
   ),
   FLAMINGO(
     displayName = "Flamingo",
+    googleColorKey = "4",
     hex = "#E67C73",
+    classicHex = "#FF887C",
     lightContainerHex = "#FCE8E6",
     lightTextHex = "#7A271F",
     darkContainerHex = "#5D2A27",
@@ -103,7 +116,9 @@ enum class CalendarEventColor(
   ),
   TANGERINE(
     displayName = "Tangerine",
+    googleColorKey = "6",
     hex = "#F4511E",
+    classicHex = "#FFB878",
     lightContainerHex = "#FEDFC8",
     lightTextHex = "#7D2507",
     darkContainerHex = "#5F2410",
@@ -111,7 +126,9 @@ enum class CalendarEventColor(
   ),
   BANANA(
     displayName = "Banana",
+    googleColorKey = "5",
     hex = "#F6BF26",
+    classicHex = "#FBD75B",
     lightContainerHex = "#FEF3D6",
     lightTextHex = "#654800",
     darkContainerHex = "#574108",
@@ -119,7 +136,9 @@ enum class CalendarEventColor(
   ),
   SAGE(
     displayName = "Sage",
+    googleColorKey = "2",
     hex = "#33B679",
+    classicHex = "#7AE7BF",
     lightContainerHex = "#CEEAD6",
     lightTextHex = "#0D522C",
     darkContainerHex = "#164A32",
@@ -127,7 +146,9 @@ enum class CalendarEventColor(
   ),
   BASIL(
     displayName = "Basil",
+    googleColorKey = "10",
     hex = "#0B8043",
+    classicHex = "#51B749",
     lightContainerHex = "#C6E7D1",
     lightTextHex = "#064724",
     darkContainerHex = "#0E4226",
@@ -135,7 +156,9 @@ enum class CalendarEventColor(
   ),
   PEACOCK(
     displayName = "Peacock",
+    googleColorKey = "7",
     hex = "#039BE5",
+    classicHex = "#46D6DB",
     lightContainerHex = "#D2E3FC",
     lightTextHex = "#01476B",
     darkContainerHex = "#0C3F5C",
@@ -143,7 +166,9 @@ enum class CalendarEventColor(
   ),
   BLUEBERRY(
     displayName = "Blueberry",
+    googleColorKey = "9",
     hex = "#3F51B5",
+    classicHex = "#5484ED",
     lightContainerHex = "#D8DEF8",
     lightTextHex = "#1C276B",
     darkContainerHex = "#242D63",
@@ -151,7 +176,9 @@ enum class CalendarEventColor(
   ),
   LAVENDER(
     displayName = "Lavender",
+    googleColorKey = "1",
     hex = "#7986CB",
+    classicHex = "#A4BDFC",
     lightContainerHex = "#E8EAFA",
     lightTextHex = "#2C356E",
     darkContainerHex = "#303865",
@@ -159,7 +186,9 @@ enum class CalendarEventColor(
   ),
   GRAPE(
     displayName = "Grape",
+    googleColorKey = "3",
     hex = "#8E24AA",
+    classicHex = "#DBADFF",
     lightContainerHex = "#F3D9FA",
     lightTextHex = "#540F66",
     darkContainerHex = "#4C195B",
@@ -167,13 +196,19 @@ enum class CalendarEventColor(
   ),
   GRAPHITE(
     displayName = "Graphite",
+    googleColorKey = "8",
     hex = "#616161",
+    classicHex = "#E1E1E1",
     lightContainerHex = "#E3E3E3",
     lightTextHex = "#2B2B2B",
     darkContainerHex = "#383838",
     darkTextHex = "#E2E2E2",
   ),
   ;
+
+  val argb: Int = 0xFF000000.toInt() or (hex.removePrefix("#").toIntOrNull(16) ?: 0x039BE5)
+
+  val classicArgb: Int = 0xFF000000.toInt() or (classicHex.removePrefix("#").toIntOrNull(16) ?: 0x46D6DB)
 
   val accentColor: Color
     get() = parseCalendarColorHex(hex)
@@ -183,6 +218,17 @@ enum class CalendarEventColor(
 
   fun contentColor(darkTheme: Boolean): Color =
     parseCalendarColorHex(if (darkTheme) darkTextHex else lightTextHex)
+
+  /**
+   * Perceptual CIELAB squared distance from [candidateArgb] to either this swatch's modern UI hex
+   * or classic Google Calendar API / SyncAdapter hex.
+   */
+  internal fun distanceToArgb(candidateArgb: Int): Double {
+    return min(
+      cielabDistanceSquared(candidateArgb, argb),
+      cielabDistanceSquared(candidateArgb, classicArgb),
+    )
+  }
 
   companion object {
     fun fromNameOrDefault(
@@ -196,25 +242,72 @@ enum class CalendarEventColor(
       } ?: fallback
     }
 
+    fun fromGoogleColorKey(colorKey: String?): CalendarEventColor? {
+      val trimmed = colorKey?.trim().orEmpty()
+      if (trimmed.isEmpty()) return null
+      return entries.firstOrNull { it.googleColorKey == trimmed }
+    }
+
     /**
      * Maps any raw ARGB calendar or event color from Android's [CalendarContract] to the closest
-     * Google Calendar [CalendarEventColor] swatch so light and dark theme container/content contrast
-     * tokens remain legible.
+     * Google Calendar [CalendarEventColor] swatch in perceptual CIELAB color space across both
+     * modern UI and classic SyncAdapter palettes.
      */
     fun closestToArgb(argb: Int): CalendarEventColor {
-      val r = (argb shr 16) and 0xFF
-      val g = (argb shr 8) and 0xFF
-      val b = argb and 0xFF
-      return entries.minByOrNull { swatch ->
-        val swatchRgb = swatch.hex.removePrefix("#").toIntOrNull(16) ?: 0x039BE5
-        val sr = (swatchRgb shr 16) and 0xFF
-        val sg = (swatchRgb shr 8) and 0xFF
-        val sb = swatchRgb and 0xFF
-        val dr = r - sr
-        val dg = g - sg
-        val db = b - sb
-        dr * dr + dg * dg + db * db
-      } ?: PEACOCK
+      return entries.minByOrNull { swatch -> swatch.distanceToArgb(argb) } ?: PEACOCK
+    }
+
+    /**
+     * Resolves an event instance's [CalendarEventColor] from Android's [CalendarContract.Instances],
+     * honoring canonical Google Calendar `EVENT_COLOR_KEY` IDs (`"1"`..`"11"`) when present and
+     * falling back to perceptual [closestToArgb] matching on [displayColorArgb].
+     */
+    fun resolveDeviceInstanceColor(
+      displayColorArgb: Int,
+      eventColorKey: String? = null,
+      accountType: String? = null,
+    ): CalendarEventColor {
+      if (!eventColorKey.isNullOrBlank() && accountType.equals("com.google", ignoreCase = true)) {
+        fromGoogleColorKey(eventColorKey)?.let { return it }
+      }
+      return closestToArgb(displayColorArgb)
+    }
+
+    private fun srgbChannelToLinear(channel: Int): Double {
+      val c = (channel and 0xFF) / 255.0
+      return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+    }
+
+    private fun xyzToLabComponent(t: Double): Double {
+      return if (t > 0.008856) cbrt(t) else (7.787 * t) + (16.0 / 116.0)
+    }
+
+    private fun cielabDistanceSquared(argb1: Int, argb2: Int): Double {
+      if ((argb1 and 0xFFFFFF) == (argb2 and 0xFFFFFF)) return 0.0
+      val r1 = srgbChannelToLinear((argb1 shr 16) and 0xFF)
+      val g1 = srgbChannelToLinear((argb1 shr 8) and 0xFF)
+      val b1 = srgbChannelToLinear(argb1 and 0xFF)
+      val fx1 = xyzToLabComponent((r1 * 0.4124564 + g1 * 0.3575761 + b1 * 0.1804375) / 0.95047)
+      val fy1 = xyzToLabComponent(r1 * 0.2126729 + g1 * 0.7151522 + b1 * 0.0721750)
+      val fz1 = xyzToLabComponent((r1 * 0.0193339 + g1 * 0.1191920 + b1 * 0.9503041) / 1.08883)
+      val l1 = 116.0 * fy1 - 16.0
+      val a1 = 500.0 * (fx1 - fy1)
+      val bLab1 = 200.0 * (fy1 - fz1)
+
+      val r2 = srgbChannelToLinear((argb2 shr 16) and 0xFF)
+      val g2 = srgbChannelToLinear((argb2 shr 8) and 0xFF)
+      val b2 = srgbChannelToLinear(argb2 and 0xFF)
+      val fx2 = xyzToLabComponent((r2 * 0.4124564 + g2 * 0.3575761 + b2 * 0.1804375) / 0.95047)
+      val fy2 = xyzToLabComponent(r2 * 0.2126729 + g2 * 0.7151522 + b2 * 0.0721750)
+      val fz2 = xyzToLabComponent((r2 * 0.0193339 + g2 * 0.1191920 + b2 * 0.9503041) / 1.08883)
+      val l2 = 116.0 * fy2 - 16.0
+      val a2 = 500.0 * (fx2 - fy2)
+      val bLab2 = 200.0 * (fy2 - fz2)
+
+      val dl = l1 - l2
+      val da = a1 - a2
+      val db = bLab1 - bLab2
+      return dl * dl + da * da + db * db
     }
   }
 }
@@ -672,6 +765,17 @@ data class CalendarEventOccurrence(
 }
 
 /**
+ * Records a user-chosen [CalendarEventColor] when a device calendar provider lacks a matching
+ * per-event color entry or rejects custom event colors. If an external calendar app later changes
+ * the event's `DISPLAY_COLOR` away from [providerDisplayColorArgb], the external color wins.
+ */
+@Immutable
+data class DeviceEventColorOverride(
+  val color: CalendarEventColor,
+  val providerDisplayColorArgb: Int? = null,
+)
+
+/**
  * Repository interface for persisting Calendar view preferences, device calendar selection,
  * To Do task visibility, and explicit user device-calendar access authorization.
  */
@@ -697,6 +801,9 @@ interface CalendarRepository {
   fun getFavoriteEventKeys(): Set<String> = emptySet()
   fun setFavoriteEventKeys(keys: Set<String>) {}
 
+  fun getDeviceEventColorOverrides(): Map<String, DeviceEventColorOverride> = emptyMap()
+  fun setDeviceEventColorOverrides(overrides: Map<String, DeviceEventColorOverride>) {}
+
   fun isDeviceCalendarAccessGranted(): Boolean = true
   fun setDeviceCalendarAccessGranted(granted: Boolean) {}
 
@@ -716,6 +823,7 @@ class InMemoryCalendarRepository(
   initialPreferredTargetCalendarId: Long? = null,
   initialFavoriteEventKeys: Set<String> = emptySet(),
   initialDeviceCalendarAccessGranted: Boolean = true,
+  initialDeviceEventColorOverrides: Map<String, DeviceEventColorOverride> = emptyMap(),
 ) : CalendarRepository {
   private var events: List<CalendarEvent> = initialEvents
   private var viewMode: CalendarViewMode = initialViewMode
@@ -724,6 +832,7 @@ class InMemoryCalendarRepository(
   private var enabledDeviceCalendarIds: Set<Long>? = initialEnabledDeviceCalendarIds
   private var preferredTargetCalendarId: Long? = initialPreferredTargetCalendarId
   private var favoriteEventKeys: Set<String> = initialFavoriteEventKeys
+  private var deviceEventColorOverrides: Map<String, DeviceEventColorOverride> = initialDeviceEventColorOverrides
   private var deviceAccessGranted: Boolean = initialDeviceCalendarAccessGranted
   private var promptedDevicePermission: Boolean = false
 
@@ -767,6 +876,12 @@ class InMemoryCalendarRepository(
 
   override fun setFavoriteEventKeys(keys: Set<String>) {
     this.favoriteEventKeys = keys
+  }
+
+  override fun getDeviceEventColorOverrides(): Map<String, DeviceEventColorOverride> = deviceEventColorOverrides
+
+  override fun setDeviceEventColorOverrides(overrides: Map<String, DeviceEventColorOverride>) {
+    this.deviceEventColorOverrides = overrides
   }
 
   override fun isDeviceCalendarAccessGranted(): Boolean = deviceAccessGranted
@@ -868,6 +983,57 @@ class SharedPreferencesCalendarRepository(
 
   override fun setFavoriteEventKeys(keys: Set<String>) {
     prefs.edit().putString(KEY_CALENDAR_FAVORITE_EVENT_IDS, keys.sorted().joinToString(",")).apply()
+  }
+
+  override fun getDeviceEventColorOverrides(): Map<String, DeviceEventColorOverride> {
+    val raw = prefs.getString(KEY_CALENDAR_DEVICE_EVENT_COLOR_OVERRIDES, null) ?: return emptyMap()
+    if (raw.isBlank()) return emptyMap()
+    return try {
+      val obj = JSONObject(raw)
+      val result = mutableMapOf<String, DeviceEventColorOverride>()
+      val keys = obj.keys()
+      while (keys.hasNext()) {
+        val key = keys.next()
+        val entry = obj.optJSONObject(key) ?: continue
+        val colorName = entry.optString("color", "")
+        if (colorName.isBlank()) continue
+        val swatch = CalendarEventColor.entries.firstOrNull {
+          it.name.equals(colorName.trim(), ignoreCase = true)
+        } ?: continue
+        val providerColor = if (entry.has("providerDisplayColorArgb") && !entry.isNull("providerDisplayColorArgb")) {
+          entry.optInt("providerDisplayColorArgb")
+        } else {
+          null
+        }
+        result[key] = DeviceEventColorOverride(
+          color = swatch,
+          providerDisplayColorArgb = providerColor,
+        )
+      }
+      result
+    } catch (_: Throwable) {
+      emptyMap()
+    }
+  }
+
+  override fun setDeviceEventColorOverrides(overrides: Map<String, DeviceEventColorOverride>) {
+    if (overrides.isEmpty()) {
+      prefs.edit().remove(KEY_CALENDAR_DEVICE_EVENT_COLOR_OVERRIDES).apply()
+      return
+    }
+    val obj = JSONObject()
+    overrides.toSortedMap().forEach { (key, value) ->
+      obj.put(
+        key,
+        JSONObject().apply {
+          put("color", value.color.name)
+          if (value.providerDisplayColorArgb != null) {
+            put("providerDisplayColorArgb", value.providerDisplayColorArgb)
+          }
+        },
+      )
+    }
+    prefs.edit().putString(KEY_CALENDAR_DEVICE_EVENT_COLOR_OVERRIDES, obj.toString()).apply()
   }
 
   override fun isDeviceCalendarAccessGranted(): Boolean =
@@ -2231,6 +2397,8 @@ object DeviceCalendarHelper {
     CalendarContract.Instances.END,
     CalendarContract.Instances.ALL_DAY,
     CalendarContract.Instances.DISPLAY_COLOR,
+    CalendarContract.Instances.EVENT_COLOR,
+    CalendarContract.Instances.EVENT_COLOR_KEY,
     CalendarContract.Instances.CALENDAR_COLOR,
     CalendarContract.Instances.RRULE,
     CalendarContract.Instances.HAS_ALARM,
@@ -2412,10 +2580,115 @@ object DeviceCalendarHelper {
     return result
   }
 
+  internal data class AccountEventColorEntry(
+    val colorKey: String,
+    val colorArgb: Int,
+  )
+
+  internal enum class ColorWriteMode {
+    FULL,
+    KEY_ONLY,
+    NONE,
+  }
+
+  internal fun resolveEffectiveInstanceSwatch(
+    providerSwatch: CalendarEventColor,
+    displayColorArgb: Int,
+    override: DeviceEventColorOverride?,
+  ): CalendarEventColor {
+    if (override == null) return providerSwatch
+    val recordedArgb = override.providerDisplayColorArgb
+    return if (recordedArgb == null || (recordedArgb and 0xFFFFFF) == (displayColorArgb and 0xFFFFFF)) {
+      override.color
+    } else {
+      providerSwatch
+    }
+  }
+
+  internal fun pickBestAccountEventColor(
+    entries: List<AccountEventColorEntry>,
+    accountType: String,
+    desiredSwatch: CalendarEventColor,
+  ): AccountEventColorEntry? {
+    if (entries.isEmpty()) return null
+    if (accountType.equals("com.google", ignoreCase = true)) {
+      entries.firstOrNull { it.colorKey.trim() == desiredSwatch.googleColorKey }?.let { return it }
+    }
+    val roundTripMatches = entries.filter { entry ->
+      CalendarEventColor.closestToArgb(entry.colorArgb) == desiredSwatch
+    }
+    val candidates = roundTripMatches.ifEmpty { entries }
+    return candidates.minByOrNull { entry ->
+      desiredSwatch.distanceToArgb(entry.colorArgb)
+    }
+  }
+
+  internal data class EventColorMutation(
+    val eventColorKey: String? = null,
+    val clearEventColorToNull: Boolean = false,
+    val eventColorArgb: Int? = null,
+  )
+
+  internal fun computeEventColorMutation(
+    eventColor: CalendarEventColor,
+    targetCalendar: DeviceCalendarInfo,
+    matchedAccountColor: AccountEventColorEntry?,
+    isUpdate: Boolean,
+    colorWriteMode: ColorWriteMode,
+  ): EventColorMutation {
+    if (colorWriteMode == ColorWriteMode.NONE) return EventColorMutation()
+    if (eventColor == targetCalendar.closestSwatch) {
+      if (!isUpdate) return EventColorMutation()
+      // An empty string (NOT NULL) triggers CalendarDatabaseHelper's event_color_update SQLite
+      // trigger to clear eventColor back to NULL while bypassing verifyColorExists.
+      return EventColorMutation(
+        eventColorKey = "",
+        clearEventColorToNull = colorWriteMode == ColorWriteMode.FULL,
+      )
+    }
+
+    return if (matchedAccountColor != null) {
+      EventColorMutation(
+        eventColorKey = matchedAccountColor.colorKey,
+        eventColorArgb = matchedAccountColor.colorArgb.takeIf { colorWriteMode == ColorWriteMode.FULL },
+      )
+    } else {
+      EventColorMutation(
+        eventColorKey = if (isUpdate) "" else null,
+        eventColorArgb = eventColor.argb.takeIf { colorWriteMode == ColorWriteMode.FULL },
+      )
+    }
+  }
+
+  internal fun applyEventColorContentValues(
+    values: ContentValues,
+    eventColor: CalendarEventColor,
+    targetCalendar: DeviceCalendarInfo,
+    matchedAccountColor: AccountEventColorEntry?,
+    isUpdate: Boolean,
+    colorWriteMode: ColorWriteMode,
+  ) {
+    val mutation = computeEventColorMutation(
+      eventColor = eventColor,
+      targetCalendar = targetCalendar,
+      matchedAccountColor = matchedAccountColor,
+      isUpdate = isUpdate,
+      colorWriteMode = colorWriteMode,
+    )
+    if (mutation.eventColorKey != null) {
+      values.put(CalendarContract.Events.EVENT_COLOR_KEY, mutation.eventColorKey)
+    }
+    when {
+      mutation.clearEventColorToNull -> values.putNull(CalendarContract.Events.EVENT_COLOR)
+      mutation.eventColorArgb != null -> values.put(CalendarContract.Events.EVENT_COLOR, mutation.eventColorArgb)
+    }
+  }
+
   /**
    * Queries expanded event occurrences from [CalendarContract.Instances] across `[rangeStartMillis, rangeEndMillis]`
    * for the specified [enabledCalendarIds].
    */
+  @JvmOverloads
   fun queryEventsInRange(
     context: Context,
     rangeStartMillis: Long,
@@ -2425,6 +2698,7 @@ object DeviceCalendarHelper {
     favoriteKeys: Set<String> = emptySet(),
     recordUsage: Boolean = false,
     tool: Tool = Tool.CALENDAR,
+    colorOverrides: Map<String, DeviceEventColorOverride>? = null,
   ): List<CalendarEvent> {
     if (enabledCalendarIds.isEmpty() || rangeEndMillis < rangeStartMillis || !hasReadPermission(context)) {
       return emptyList()
@@ -2440,12 +2714,15 @@ object DeviceCalendarHelper {
         val endMillis: Long,
         val isAllDay: Boolean,
         val displayColorArgb: Int,
+        val eventColorKey: String?,
         val rrule: String?,
         val hasAlarm: Boolean,
       )
 
       val rawInstances = mutableListOf<RawInstance>()
       val alarmEventIds = mutableSetOf<Long>()
+      val effectiveColorOverrides = colorOverrides
+        ?: SharedPreferencesCalendarRepository(context).getDeviceEventColorOverrides()
 
       CalendarContract.Instances.query(
         context.contentResolver,
@@ -2462,6 +2739,8 @@ object DeviceCalendarHelper {
         val endIdx = cursor.getColumnIndex(CalendarContract.Instances.END)
         val allDayIdx = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY)
         val dispColorIdx = cursor.getColumnIndex(CalendarContract.Instances.DISPLAY_COLOR)
+        val evColorIdx = cursor.getColumnIndex(CalendarContract.Instances.EVENT_COLOR)
+        val evColorKeyIdx = cursor.getColumnIndex(CalendarContract.Instances.EVENT_COLOR_KEY)
         val calColorIdx = cursor.getColumnIndex(CalendarContract.Instances.CALENDAR_COLOR)
         val rruleIdx = cursor.getColumnIndex(CalendarContract.Instances.RRULE)
         val alarmIdx = cursor.getColumnIndex(CalendarContract.Instances.HAS_ALARM)
@@ -2495,9 +2774,15 @@ object DeviceCalendarHelper {
           val calInfo = calendarsById[calendarId]
           val dispColor = when {
             dispColorIdx >= 0 && !cursor.isNull(dispColorIdx) -> cursor.getInt(dispColorIdx) or 0xFF000000.toInt()
+            evColorIdx >= 0 && !cursor.isNull(evColorIdx) -> cursor.getInt(evColorIdx) or 0xFF000000.toInt()
             calColorIdx >= 0 && !cursor.isNull(calColorIdx) -> cursor.getInt(calColorIdx) or 0xFF000000.toInt()
             calInfo != null -> calInfo.colorArgb
             else -> 0xFF039BE5.toInt()
+          }
+          val eventColorKey = if (evColorKeyIdx >= 0 && !cursor.isNull(evColorKeyIdx)) {
+            cursor.getString(evColorKeyIdx)?.trim()?.takeIf { it.isNotEmpty() }
+          } else {
+            null
           }
           val rrule = if (rruleIdx >= 0 && !cursor.isNull(rruleIdx)) cursor.getString(rruleIdx) else null
           val hasAlarm = alarmIdx >= 0 && !cursor.isNull(alarmIdx) && cursor.getInt(alarmIdx) != 0
@@ -2516,6 +2801,7 @@ object DeviceCalendarHelper {
               endMillis = localEnd,
               isAllDay = isAllDay,
               displayColorArgb = dispColor,
+              eventColorKey = eventColorKey,
               rrule = rrule,
               hasAlarm = hasAlarm,
             )
@@ -2531,13 +2817,22 @@ object DeviceCalendarHelper {
       rawInstances.map { inst ->
         val calInfo = calendarsById[inst.calendarId]
         val calName = calInfo?.displayName ?: "Device Calendar"
-        val swatch = CalendarEventColor.closestToArgb(inst.displayColorArgb)
+        val favKey = "device_ev_${inst.calendarId}_${inst.eventId}"
+        val providerSwatch = CalendarEventColor.resolveDeviceInstanceColor(
+          displayColorArgb = inst.displayColorArgb,
+          eventColorKey = inst.eventColorKey,
+          accountType = calInfo?.accountType,
+        )
+        val swatch = resolveEffectiveInstanceSwatch(
+          providerSwatch = providerSwatch,
+          displayColorArgb = inst.displayColorArgb,
+          override = effectiveColorOverrides[favKey],
+        )
         val reminderMins = if (inst.hasAlarm) {
           reminderMinutesMap[inst.eventId] ?: CalendarReminderOption.THIRTY_MINUTES.minutesBefore
         } else {
           CalendarReminderOption.NONE.minutesBefore
         }
-        val favKey = "device_ev_${inst.calendarId}_${inst.eventId}"
         val (parsedRecurrence, parsedCustomRecurrence) = CustomRecurrenceEngine.parseRrule(
           rrule = inst.rrule,
           startDay = CalendarDay.fromMillis(inst.startMillis),
@@ -2606,26 +2901,22 @@ object DeviceCalendarHelper {
       favoriteKeys = repository?.getFavoriteEventKeys().orEmpty(),
       recordUsage = true,
       tool = tool,
+      colorOverrides = repository?.getDeviceEventColorOverrides(),
     )
   }
 
-  private fun resolveMatchingAccountColorKey(
+  private fun resolveMatchingAccountColor(
     context: Context,
     calendar: DeviceCalendarInfo,
     desiredSwatch: CalendarEventColor,
-  ): String? {
+  ): AccountEventColorEntry? {
     if (calendar.accountName.isBlank() || calendar.accountType.isBlank()) return null
     return try {
       val selection = "${CalendarContract.Colors.ACCOUNT_NAME} = ? AND " +
         "${CalendarContract.Colors.ACCOUNT_TYPE} = ? AND " +
         "${CalendarContract.Colors.COLOR_TYPE} = ${CalendarContract.Colors.TYPE_EVENT}"
       val args = arrayOf(calendar.accountName, calendar.accountType)
-      var bestKey: String? = null
-      var bestDistance = Int.MAX_VALUE
-      val targetRgb = desiredSwatch.hex.removePrefix("#").toIntOrNull(16) ?: return null
-      val tr = (targetRgb shr 16) and 0xFF
-      val tg = (targetRgb shr 8) and 0xFF
-      val tb = targetRgb and 0xFF
+      val entries = mutableListOf<AccountEventColorEntry>()
 
       context.contentResolver.query(
         CalendarContract.Colors.CONTENT_URI,
@@ -2638,22 +2929,103 @@ object DeviceCalendarHelper {
         val colIdx = cursor.getColumnIndex(CalendarContract.Colors.COLOR)
         while (cursor.moveToNext()) {
           if (keyIdx < 0 || colIdx < 0 || cursor.isNull(keyIdx) || cursor.isNull(colIdx)) continue
-          val key = cursor.getString(keyIdx) ?: continue
-          val c = cursor.getInt(colIdx)
-          val dr = ((c shr 16) and 0xFF) - tr
-          val dg = ((c shr 8) and 0xFF) - tg
-          val db = (c and 0xFF) - tb
-          val dist = dr * dr + dg * dg + db * db
-          if (dist < bestDistance) {
-            bestDistance = dist
-            bestKey = key
-          }
+          val key = cursor.getString(keyIdx)?.takeIf { it.isNotBlank() } ?: continue
+          val c = cursor.getInt(colIdx) or 0xFF000000.toInt()
+          entries.add(AccountEventColorEntry(colorKey = key, colorArgb = c))
         }
       }
-      bestKey
+      pickBestAccountEventColor(
+        entries = entries,
+        accountType = calendar.accountType,
+        desiredSwatch = desiredSwatch,
+      )
     } catch (_: Throwable) {
       null
     }
+  }
+
+  private fun syncLocalColorOverrideAfterWrite(
+    context: Context,
+    targetCalendar: DeviceCalendarInfo,
+    eventId: Long,
+    desiredColor: CalendarEventColor,
+  ) {
+    try {
+      var actualDisplayColorArgb = targetCalendar.colorArgb
+      var actualEventColorKey: String? = null
+      if (hasReadPermission(context)) {
+        val eventUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+        context.contentResolver.query(
+          eventUri,
+          arrayOf(
+            CalendarContract.Events.DISPLAY_COLOR,
+            CalendarContract.Events.EVENT_COLOR,
+            CalendarContract.Events.CALENDAR_COLOR,
+            CalendarContract.Events.EVENT_COLOR_KEY,
+          ),
+          null,
+          null,
+          null,
+        )?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val dispIdx = cursor.getColumnIndex(CalendarContract.Events.DISPLAY_COLOR)
+            val evIdx = cursor.getColumnIndex(CalendarContract.Events.EVENT_COLOR)
+            val calIdx = cursor.getColumnIndex(CalendarContract.Events.CALENDAR_COLOR)
+            val keyIdx = cursor.getColumnIndex(CalendarContract.Events.EVENT_COLOR_KEY)
+            actualDisplayColorArgb = when {
+              dispIdx >= 0 && !cursor.isNull(dispIdx) -> cursor.getInt(dispIdx) or 0xFF000000.toInt()
+              evIdx >= 0 && !cursor.isNull(evIdx) -> cursor.getInt(evIdx) or 0xFF000000.toInt()
+              calIdx >= 0 && !cursor.isNull(calIdx) -> cursor.getInt(calIdx) or 0xFF000000.toInt()
+              else -> targetCalendar.colorArgb
+            }
+            actualEventColorKey = if (keyIdx >= 0 && !cursor.isNull(keyIdx)) {
+              cursor.getString(keyIdx)?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+              null
+            }
+          }
+        }
+      }
+
+      val providerSwatch = CalendarEventColor.resolveDeviceInstanceColor(
+        displayColorArgb = actualDisplayColorArgb,
+        eventColorKey = actualEventColorKey,
+        accountType = targetCalendar.accountType,
+      )
+      val repo = SharedPreferencesCalendarRepository(context)
+      val currentOverrides = repo.getDeviceEventColorOverrides()
+      val evKey = "device_ev_${targetCalendar.id}_$eventId"
+      if (providerSwatch == desiredColor) {
+        if (evKey in currentOverrides) {
+          repo.setDeviceEventColorOverrides(currentOverrides - evKey)
+        }
+      } else {
+        repo.setDeviceEventColorOverrides(
+          currentOverrides + (
+            evKey to DeviceEventColorOverride(
+              color = desiredColor,
+              providerDisplayColorArgb = actualDisplayColorArgb,
+            )
+          ),
+        )
+      }
+    } catch (_: Throwable) {}
+  }
+
+  private fun clearLocalColorOverridesForEventId(
+    context: Context,
+    deviceEventId: Long,
+  ) {
+    try {
+      val repo = SharedPreferencesCalendarRepository(context)
+      val current = repo.getDeviceEventColorOverrides()
+      if (current.isEmpty()) return
+      val suffix = "_$deviceEventId"
+      val filtered = current.filterKeys { !it.endsWith(suffix) }
+      if (filtered.size != current.size) {
+        repo.setDeviceEventColorOverrides(filtered)
+      }
+    } catch (_: Throwable) {}
   }
 
   private data class MasterDeviceEventTiming(
@@ -2727,10 +3099,19 @@ object DeviceCalendarHelper {
     context: Context,
     event: CalendarEvent,
     targetCalendar: DeviceCalendarInfo,
-    includeCustomColorKey: Boolean = true,
+    colorWriteMode: ColorWriteMode = ColorWriteMode.FULL,
+    isUpdate: Boolean = false,
     includeScheduleFields: Boolean = true,
   ): ContentValues {
     val rrule = CalendarEngine.toRruleString(event)
+    val matchedAccountColor = if (
+      colorWriteMode != ColorWriteMode.NONE &&
+      event.color != targetCalendar.closestSwatch
+    ) {
+      resolveMatchingAccountColor(context, targetCalendar, event.color)
+    } else {
+      null
+    }
     return ContentValues().apply {
       put(CalendarContract.Events.CALENDAR_ID, targetCalendar.id)
       put(CalendarContract.Events.TITLE, event.title.trim())
@@ -2775,12 +3156,14 @@ object DeviceCalendarHelper {
         }
       }
 
-      if (includeCustomColorKey && event.color != targetCalendar.closestSwatch) {
-        val colorKey = resolveMatchingAccountColorKey(context, targetCalendar, event.color)
-        if (!colorKey.isNullOrBlank()) {
-          put(CalendarContract.Events.EVENT_COLOR_KEY, colorKey)
-        }
-      }
+      applyEventColorContentValues(
+        values = this,
+        eventColor = event.color,
+        targetCalendar = targetCalendar,
+        matchedAccountColor = matchedAccountColor,
+        isUpdate = isUpdate,
+        colorWriteMode = colorWriteMode,
+      )
     }
   }
 
@@ -2820,17 +3203,43 @@ object DeviceCalendarHelper {
       val uri = try {
         context.contentResolver.insert(
           CalendarContract.Events.CONTENT_URI,
-          buildEventContentValues(context, event, targetCalendar, includeCustomColorKey = true),
+          buildEventContentValues(
+            context = context,
+            event = event,
+            targetCalendar = targetCalendar,
+            colorWriteMode = ColorWriteMode.FULL,
+            isUpdate = false,
+          ),
         )
       } catch (_: IllegalArgumentException) {
-        // Fallback without EVENT_COLOR_KEY for providers that disallow custom event colors
-        context.contentResolver.insert(
-          CalendarContract.Events.CONTENT_URI,
-          buildEventContentValues(context, event, targetCalendar, includeCustomColorKey = false),
-        )
+        try {
+          context.contentResolver.insert(
+            CalendarContract.Events.CONTENT_URI,
+            buildEventContentValues(
+              context = context,
+              event = event,
+              targetCalendar = targetCalendar,
+              colorWriteMode = ColorWriteMode.KEY_ONLY,
+              isUpdate = false,
+            ),
+          )
+        } catch (_: IllegalArgumentException) {
+          // Fallback without custom event color columns for providers that disallow them
+          context.contentResolver.insert(
+            CalendarContract.Events.CONTENT_URI,
+            buildEventContentValues(
+              context = context,
+              event = event,
+              targetCalendar = targetCalendar,
+              colorWriteMode = ColorWriteMode.NONE,
+              isUpdate = false,
+            ),
+          )
+        }
       } ?: return null
       val newId = ContentUris.parseId(uri).takeIf { it > 0L } ?: return null
       syncRemindersForDeviceEvent(context, newId, event.reminderMinutesBefore)
+      syncLocalColorOverrideAfterWrite(context, targetCalendar, newId, event.color)
       recordUsageThrottled(force = true)
       newId
     } catch (_: Throwable) {
@@ -2906,28 +3315,47 @@ object DeviceCalendarHelper {
             context = context,
             event = effectiveEvent,
             targetCalendar = targetCalendar,
-            includeCustomColorKey = true,
+            colorWriteMode = ColorWriteMode.FULL,
+            isUpdate = true,
             includeScheduleFields = !skipScheduleColumns,
           ),
           null,
           null,
         )
       } catch (_: IllegalArgumentException) {
-        context.contentResolver.update(
-          eventUri,
-          buildEventContentValues(
-            context = context,
-            event = effectiveEvent,
-            targetCalendar = targetCalendar,
-            includeCustomColorKey = false,
-            includeScheduleFields = !skipScheduleColumns,
-          ),
-          null,
-          null,
-        )
+        try {
+          context.contentResolver.update(
+            eventUri,
+            buildEventContentValues(
+              context = context,
+              event = effectiveEvent,
+              targetCalendar = targetCalendar,
+              colorWriteMode = ColorWriteMode.KEY_ONLY,
+              isUpdate = true,
+              includeScheduleFields = !skipScheduleColumns,
+            ),
+            null,
+            null,
+          )
+        } catch (_: IllegalArgumentException) {
+          context.contentResolver.update(
+            eventUri,
+            buildEventContentValues(
+              context = context,
+              event = effectiveEvent,
+              targetCalendar = targetCalendar,
+              colorWriteMode = ColorWriteMode.NONE,
+              isUpdate = true,
+              includeScheduleFields = !skipScheduleColumns,
+            ),
+            null,
+            null,
+          )
+        }
       }
       if (rows >= 0) {
         syncRemindersForDeviceEvent(context, existingEventId, updatedEvent.reminderMinutesBefore)
+        syncLocalColorOverrideAfterWrite(context, targetCalendar, existingEventId, updatedEvent.color)
         recordUsageThrottled(force = true)
         existingEventId
       } else {
@@ -2949,6 +3377,9 @@ object DeviceCalendarHelper {
     return try {
       val eventUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, deviceEventId)
       val deleted = context.contentResolver.delete(eventUri, null, null)
+      if (deleted > 0) {
+        clearLocalColorOverridesForEventId(context, deviceEventId)
+      }
       recordUsageThrottled(force = true)
       deleted > 0
     } catch (_: Throwable) {
