@@ -1,6 +1,11 @@
 package com.example.toolbox.ui.tools
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -1406,6 +1411,162 @@ class NotesScreenTest {
       floatingInputCardBounds.top > viewportBounds.top &&
         floatingInputCardBounds.bottom < viewportBounds.bottom &&
         viewportBounds.bottom <= bottomColorBarBounds.top + 2f,
+    )
+  }
+
+  @Test
+  fun notesScreen_editingChecklist_continuousVerticalDragAcrossMultipleItemsDoesNotStop() {
+    val repo = InMemoryNotesRepository(
+      initialNotes = listOf(
+        NoteItem(
+          id = "chk-multi-drag",
+          title = "Continuous Reorder",
+          isChecklist = true,
+          checklistItems = listOf(
+            NoteChecklistItem(id = "m-1", text = "First"),
+            NoteChecklistItem(id = "m-2", text = "Second"),
+            NoteChecklistItem(id = "m-3", text = "Third"),
+            NoteChecklistItem(id = "m-4", text = "Fourth"),
+          ),
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        NotesScreen(repository = repo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("note_card_chk-multi-drag").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("single_note_view").assertIsDisplayed()
+
+    val row1Bounds = composeTestRule.onNodeWithTag("editor_checklist_row_m-1").fetchSemanticsNode().boundsInRoot
+    val row2Bounds = composeTestRule.onNodeWithTag("editor_checklist_row_m-2").fetchSemanticsNode().boundsInRoot
+    val rowStepPx = row2Bounds.top - row1Bounds.top
+
+    // Drag 'First' down one row at a time with full recomposition (waitForIdle) after each single-item swap
+    val dragHandle = composeTestRule.onNodeWithTag("editor_checklist_drag_m-1")
+    dragHandle.performTouchInput {
+      down(center)
+      moveBy(androidx.compose.ui.geometry.Offset(0f, rowStepPx * 1.15f))
+      advanceEventTime(30L)
+    }
+    composeTestRule.waitForIdle()
+
+    dragHandle.performTouchInput {
+      moveBy(androidx.compose.ui.geometry.Offset(0f, rowStepPx * 1.0f))
+      advanceEventTime(30L)
+    }
+    composeTestRule.waitForIdle()
+
+    dragHandle.performTouchInput {
+      moveBy(androidx.compose.ui.geometry.Offset(0f, rowStepPx * 1.0f))
+      advanceEventTime(30L)
+    }
+    composeTestRule.waitForIdle()
+
+    dragHandle.performTouchInput {
+      up()
+    }
+    composeTestRule.waitForIdle()
+
+    val topAfterDownDrag = listOf("m-2", "m-3", "m-4", "m-1").map { id ->
+      composeTestRule.onNodeWithTag("editor_checklist_row_$id").fetchSemanticsNode().boundsInRoot.top
+    }
+    assertTrue(
+      "Expected m-1 to drag continuously past all 3 items down to the bottom, got tops=$topAfterDownDrag",
+      topAfterDownDrag[0] < topAfterDownDrag[1] &&
+        topAfterDownDrag[1] < topAfterDownDrag[2] &&
+        topAfterDownDrag[2] < topAfterDownDrag[3],
+    )
+
+    // Now drag 'First' continuously back up past multiple items with recompositions between swaps
+    dragHandle.performTouchInput {
+      down(center)
+      moveBy(androidx.compose.ui.geometry.Offset(0f, -rowStepPx * 1.15f))
+      advanceEventTime(30L)
+    }
+    composeTestRule.waitForIdle()
+
+    dragHandle.performTouchInput {
+      moveBy(androidx.compose.ui.geometry.Offset(0f, -rowStepPx * 1.0f))
+      advanceEventTime(30L)
+    }
+    composeTestRule.waitForIdle()
+
+    dragHandle.performTouchInput {
+      moveBy(androidx.compose.ui.geometry.Offset(0f, -rowStepPx * 1.0f))
+      advanceEventTime(30L)
+      up()
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("single_note_back_button").performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals(
+      listOf("First", "Second", "Third", "Fourth"),
+      repo.loadNotes().single().checklistItems.map { it.text },
+    )
+  }
+
+  @Test
+  fun notesScreen_editingChecklistWithKeyboardOpen_positionsListItemInputJustAboveKeyboardLikeAddANote() {
+    val repo = InMemoryNotesRepository(
+      initialNotes = listOf(
+        NoteItem(
+          id = "chk-ime",
+          title = "Groceries",
+          isChecklist = true,
+          checklistItems = listOf(
+            NoteChecklistItem(id = "i-1", text = "Apples"),
+            NoteChecklistItem(id = "i-2", text = "Bread"),
+          ),
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      val simulatedImePx = with(LocalDensity.current) {
+        280.dp.roundToPx()
+      }
+      ToolboxTheme {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 118.dp),
+        ) {
+          NotesScreen(
+            repository = repo,
+            imeBottomInsetOverridePx = simulatedImePx,
+          )
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    val addNoteBarBoundsWithKeyboard = composeTestRule
+      .onNodeWithTag("notes_quick_capture_card")
+      .fetchSemanticsNode()
+      .boundsInRoot
+
+    composeTestRule.onNodeWithTag("note_card_chk-ime").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("single_note_view").assertIsDisplayed()
+
+    val checklistInputBoundsWithKeyboard = composeTestRule
+      .onNodeWithTag("editor_checklist_input_card")
+      .fetchSemanticsNode()
+      .boundsInRoot
+
+    assertEquals(
+      "Checklist item input should sit at the exact same distance just above the keyboard as the add-a-note bar",
+      addNoteBarBoundsWithKeyboard.bottom,
+      checklistInputBoundsWithKeyboard.bottom,
+      2f,
     )
   }
 }

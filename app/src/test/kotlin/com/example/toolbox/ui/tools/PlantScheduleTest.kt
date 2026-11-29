@@ -298,4 +298,58 @@ class PlantScheduleTest {
     assertEquals(true, navReq?.openCatalogSearch)
     assertEquals(null, PlantScheduleEngine.consumePendingWidgetNavigationRequest())
   }
+
+  @Test
+  fun plantScheduleWidget_preservesFullScrollablePlantListsAndComputesDistinctItemIds() {
+    PlantScheduleWidgets.clearInMemoryMonthForTesting()
+    // Schedule 20+ built-in plants so both planting and harvest lists exceed compact widget height
+    val manyPlants = PlantScheduleEngine.BUILT_IN_PLANTS.take(25)
+    val repo = InMemoryPlantScheduleRepository(initialScheduledPlants = manyPlants)
+
+    val mayState = PlantScheduleWidgets.resolveWidgetState(
+      context = null,
+      repository = repo,
+      monthNumberOverride = 5,
+    )
+    assertTrue("Expected multiple plantings in May", mayState.plantingThisMonth.size >= 8)
+    assertTrue("Expected harvests in May", mayState.harvestingThisMonth.isNotEmpty())
+    assertEquals(
+      PlantScheduleEngine.plantsForPlantingInMonth(manyPlants, 5),
+      mayState.plantingThisMonth,
+    )
+    assertEquals(
+      PlantScheduleEngine.plantsForHarvestInMonth(manyPlants, 5),
+      mayState.harvestingThisMonth,
+    )
+
+    val plantingIdsMay = mayState.plantingThisMonth.mapIndexed { idx, plant ->
+      PlantScheduleWidgets.computePlantListItemId(
+        plant = plant,
+        position = idx,
+        monthNumber = 5,
+        isHarvest = false,
+        palette = mayState.palette,
+      )
+    }
+    assertEquals(plantingIdsMay.size, plantingIdsMay.distinct().size)
+
+    val firstPlant = mayState.plantingThisMonth.first()
+    val plantingIdMay = plantingIdsMay.first()
+    val plantingIdJune = PlantScheduleWidgets.computePlantListItemId(
+      plant = firstPlant,
+      position = 0,
+      monthNumber = 6,
+      isHarvest = false,
+      palette = mayState.palette,
+    )
+    val harvestIdMay = PlantScheduleWidgets.computePlantListItemId(
+      plant = firstPlant,
+      position = 0,
+      monthNumber = 5,
+      isHarvest = true,
+      palette = mayState.palette,
+    )
+    assertFalse(plantingIdMay == plantingIdJune)
+    assertFalse(plantingIdMay == harvestIdMay)
+  }
 }

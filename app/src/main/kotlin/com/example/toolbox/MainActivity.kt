@@ -31,6 +31,9 @@ import com.example.toolbox.ui.main.EXTRA_ELEMENTS_ATOMIC_NUMBER
 import com.example.toolbox.ui.main.EXTRA_ELEMENTS_OPEN_INSPECTOR
 import com.example.toolbox.ui.main.EXTRA_ELEMENTS_OPEN_MOLAR_MASS
 import com.example.toolbox.ui.main.EXTRA_ELEMENTS_OPEN_SEARCH
+import com.example.toolbox.ui.main.EXTRA_GUITAR_TUNER_OPEN_SEARCH
+import com.example.toolbox.ui.main.EXTRA_GUITAR_TUNER_PRESET
+import com.example.toolbox.ui.main.EXTRA_GUITAR_TUNER_REQUEST_MIC
 import com.example.toolbox.ui.main.EXTRA_EXPAND_MUSIC_PLAYER
 import com.example.toolbox.ui.main.EXTRA_INITIAL_FILE_PATH
 import com.example.toolbox.ui.main.EXTRA_NOTES_INITIAL_FILTER_LABEL
@@ -61,6 +64,9 @@ import com.example.toolbox.ui.main.parseElementsAtomicNumber
 import com.example.toolbox.ui.main.parseElementsOpenInspector
 import com.example.toolbox.ui.main.parseElementsOpenMolarMass
 import com.example.toolbox.ui.main.parseElementsOpenSearch
+import com.example.toolbox.ui.main.parseGuitarTunerOpenSearch
+import com.example.toolbox.ui.main.parseGuitarTunerPresetKey
+import com.example.toolbox.ui.main.parseGuitarTunerRequestMic
 import com.example.toolbox.ui.main.parseExpandMusicPlayer
 import com.example.toolbox.ui.main.parseFolderShortcut
 import com.example.toolbox.ui.main.parseNotesQuickCaptureMode
@@ -83,6 +89,8 @@ import com.example.toolbox.ui.tools.CameraCaptureMode
 import com.example.toolbox.ui.tools.CameraEngine
 import com.example.toolbox.ui.tools.CameraWidgets
 import com.example.toolbox.ui.tools.CrossToolActions
+import com.example.toolbox.ui.tools.GuitarTunerEngine
+import com.example.toolbox.ui.tools.GuitarTuningPreset
 import com.example.toolbox.ui.tools.MusicPlayerEngine
 import com.example.toolbox.ui.tools.NotesEngine
 import com.example.toolbox.ui.tools.NotesFilter
@@ -131,6 +139,9 @@ class MainActivity : ComponentActivity() {
     elementsOpenInspector: Boolean = parseElementsOpenInspector(intent),
     elementsOpenSearch: Boolean = parseElementsOpenSearch(intent),
     elementsOpenMolarMass: Boolean = parseElementsOpenMolarMass(intent),
+    guitarTunerPresetKey: String? = parseGuitarTunerPresetKey(intent),
+    guitarTunerOpenSearch: Boolean = parseGuitarTunerOpenSearch(intent),
+    guitarTunerRequestMic: Boolean = parseGuitarTunerRequestMic(intent),
   ) {
     if (expandMusicPlayer) {
       MusicPlayerEngine.requestExpandFullPlayer()
@@ -211,6 +222,14 @@ class MainActivity : ComponentActivity() {
         openMolarMass = elementsOpenMolarMass,
       )
     }
+    val guitarTunerPreset = guitarTunerPresetKey?.let { GuitarTuningPreset.fromKey(it) }
+    if (guitarTunerPreset != null || guitarTunerOpenSearch || guitarTunerRequestMic) {
+      GuitarTunerEngine.requestWidgetNavigation(
+        preset = guitarTunerPreset,
+        openSearch = guitarTunerOpenSearch,
+        requestMicPermission = guitarTunerRequestMic,
+      )
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -246,6 +265,12 @@ class MainActivity : ComponentActivity() {
       elementsOpenInspector ||
       elementsOpenSearch ||
       elementsOpenMolarMass
+    val guitarTunerPresetKey = parseGuitarTunerPresetKey(intent)
+    val guitarTunerOpenSearch = parseGuitarTunerOpenSearch(intent)
+    val guitarTunerRequestMic = parseGuitarTunerRequestMic(intent)
+    val hasGuitarTunerNavigationExtras = guitarTunerPresetKey != null ||
+      guitarTunerOpenSearch ||
+      guitarTunerRequestMic
     val hasNotesNavigationExtras = parseNotesFilterFromIntent(intent) != null ||
       !intent?.getStringExtra(EXTRA_NOTES_OPEN_NOTE_ID).isNullOrBlank()
     val resolvedTool = when {
@@ -259,6 +284,7 @@ class MainActivity : ComponentActivity() {
       cameraCaptureModeName != null -> parsedTool ?: Tool.CAMERA
       calendarDateKey != null || calendarOpenAddEvent || calendarOpenEventId != null || calendarViewModeName != null -> parsedTool ?: Tool.CALENDAR
       hasElementsNavigationExtras -> parsedTool ?: Tool.ELEMENTS
+      hasGuitarTunerNavigationExtras -> parsedTool ?: Tool.GUITAR_TUNER
       else -> parsedTool
     }
     if (savedInstanceState == null &&
@@ -385,6 +411,12 @@ class MainActivity : ComponentActivity() {
       elementsOpenInspector ||
       elementsOpenSearch ||
       elementsOpenMolarMass
+    val guitarTunerPresetKey = parseGuitarTunerPresetKey(intent)
+    val guitarTunerOpenSearch = parseGuitarTunerOpenSearch(intent)
+    val guitarTunerRequestMic = parseGuitarTunerRequestMic(intent)
+    val hasGuitarTunerNavigationExtras = guitarTunerPresetKey != null ||
+      guitarTunerOpenSearch ||
+      guitarTunerRequestMic
     val hasNotesNavigationExtras = parseNotesFilterFromIntent(intent) != null ||
       !intent.getStringExtra(EXTRA_NOTES_OPEN_NOTE_ID).isNullOrBlank()
     val incomingTool = when {
@@ -398,6 +430,7 @@ class MainActivity : ComponentActivity() {
       cameraCaptureModeName != null -> parsedTool ?: Tool.CAMERA
       calendarDateKey != null || calendarOpenAddEvent || calendarOpenEventId != null || calendarViewModeName != null -> parsedTool ?: Tool.CALENDAR
       hasElementsNavigationExtras -> parsedTool ?: Tool.ELEMENTS
+      hasGuitarTunerNavigationExtras -> parsedTool ?: Tool.GUITAR_TUNER
       else -> parsedTool
     }
     if ((incomingTool != null || parsedFolder != null) &&
@@ -497,6 +530,15 @@ class MainActivity : ComponentActivity() {
             if (elementsOpenMolarMass) {
               putExtra(EXTRA_ELEMENTS_OPEN_MOLAR_MASS, true)
             }
+            if (guitarTunerPresetKey != null) {
+              putExtra(EXTRA_GUITAR_TUNER_PRESET, guitarTunerPresetKey)
+            }
+            if (guitarTunerOpenSearch) {
+              putExtra(EXTRA_GUITAR_TUNER_OPEN_SEARCH, true)
+            }
+            if (guitarTunerRequestMic) {
+              putExtra(EXTRA_GUITAR_TUNER_REQUEST_MIC, true)
+            }
           }
         }
         startActivity(launchIntent)
@@ -538,6 +580,9 @@ class MainActivity : ComponentActivity() {
     } else if (hasElementsNavigationExtras) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.ELEMENTS
+    } else if (hasGuitarTunerNavigationExtras) {
+      initialFolderState.value = null
+      standaloneToolState.value = parsedTool ?: Tool.GUITAR_TUNER
     } else if (parsedTool != null) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool

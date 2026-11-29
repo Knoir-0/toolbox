@@ -206,24 +206,35 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
+internal const val NOTE_CARD_SURFACE_ALPHA = 0.45f
+
 /**
  * Resolves the adaptive background [Color] for a [NoteColor] card or editor surface by blending
  * semantic HSV hues with `MaterialTheme.colorScheme` surface tokens so both light and dark modes
- * maintain high text contrast.
+ * maintain high text contrast, while matching the `0.45f` surface translucency of uncolored notes
+ * on non-elevated surfaces so procedural background textures remain visible underneath.
  */
 @Composable
 fun resolveNoteCardColor(
   noteColor: NoteColor,
   isElevatedSurface: Boolean = false,
+): Color = resolveNoteSurfaceColor(
+  noteColor = noteColor,
+  scheme = MaterialTheme.colorScheme,
+  isElevatedSurface = isElevatedSurface,
+)
+
+internal fun resolveNoteSurfaceColor(
+  noteColor: NoteColor,
+  scheme: androidx.compose.material3.ColorScheme,
+  isElevatedSurface: Boolean = false,
 ): Color {
-  val scheme = MaterialTheme.colorScheme
-  val baseSurface = if (isElevatedSurface) {
-    scheme.surfaceContainerHigh
-  } else {
-    scheme.surfaceVariant.copy(alpha = 0.45f)
-  }
   if (noteColor == NoteColor.DEFAULT) {
-    return baseSurface
+    return if (isElevatedSurface) {
+      scheme.surfaceContainerHigh
+    } else {
+      scheme.surfaceVariant.copy(alpha = NOTE_CARD_SURFACE_ALPHA)
+    }
   }
 
   val isDark = scheme.surface.luminance() < 0.5f
@@ -235,9 +246,13 @@ fun resolveNoteCardColor(
   }
   val value = if (isDark) 0.52f else 0.96f
   val tint = Color.hsv(hue = hue, saturation = saturation, value = value)
-  val solidBase = if (isElevatedSurface) scheme.surfaceContainerHigh else scheme.surfaceVariant
-  val blendFraction = if (isDark) 0.36f else 0.42f
-  return lerp(solidBase, tint, blendFraction)
+  return if (isElevatedSurface) {
+    val blendFraction = if (isDark) 0.36f else 0.42f
+    lerp(scheme.surfaceContainerHigh, tint, blendFraction)
+  } else {
+    val blendFraction = if (isDark) 0.75f else 0.85f
+    lerp(scheme.surfaceVariant, tint, blendFraction).copy(alpha = NOTE_CARD_SURFACE_ALPHA)
+  }
 }
 
 /**
@@ -296,6 +311,7 @@ fun NotesScreen(
   initialAddChecklistMode: Boolean = false,
   initialGrantedFolderPaths: Set<String>? = null,
   onRequestFolderSystemAccess: ((NotesFolder, (Boolean) -> Unit) -> Unit)? = null,
+  imeBottomInsetOverridePx: Int? = null,
 ) {
   val context = LocalContext.current
   val isInspection = LocalInspectionMode.current
@@ -765,7 +781,7 @@ fun NotesScreen(
   }
 
   var rootBottomInsetPx by remember { mutableIntStateOf(0) }
-  val imeBottomPx = WindowInsets.ime.getBottom(density)
+  val imeBottomPx = imeBottomInsetOverridePx ?: WindowInsets.ime.getBottom(density)
   val extraImeBottomPadding = with(density) {
     (imeBottomPx - rootBottomInsetPx).coerceAtLeast(0).toDp()
   }
@@ -3655,11 +3671,31 @@ private fun SingleNoteView(
 
   val backgroundColor = resolveNoteCardColor(draft.color, isElevatedSurface = false)
   val topBarColor = resolveNoteCardColor(draft.color, isElevatedSurface = true)
+  val density = LocalDensity.current
+  var singleNoteCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+  var editorViewportCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+  var editorBottomChromeInsetPx by remember { mutableIntStateOf(0) }
+
+  fun syncEditorBottomChromeInset() {
+    val outer = singleNoteCoordinates?.takeIf { it.isAttached } ?: return
+    val viewport = editorViewportCoordinates?.takeIf { it.isAttached } ?: return
+    val outerBottom = outer.positionInRoot().y + outer.size.height
+    val viewportBottom = viewport.positionInRoot().y + viewport.size.height
+    editorBottomChromeInsetPx = (outerBottom - viewportBottom).roundToInt().coerceAtLeast(0)
+  }
+
+  val effectiveImeBottomPadding = (
+    imeBottomPadding - with(density) { editorBottomChromeInsetPx.toDp() }
+  ).coerceAtLeast(0.dp)
 
   Column(
     modifier = Modifier
       .fillMaxSize()
       .background(backgroundColor)
+      .onGloballyPositioned {
+        singleNoteCoordinates = it
+        syncEditorBottomChromeInset()
+      }
       .testTag("single_note_view"),
   ) {
     ToolboxTopBar(
@@ -3802,7 +3838,6 @@ private fun SingleNoteView(
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
     val editorScrollState = rememberScrollState()
-    var editorViewportCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var floatingChecklistBarCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val currentHandleEmptySpaceTap by rememberUpdatedState(handleEmptySpaceTap)
@@ -3814,7 +3849,10 @@ private fun SingleNoteView(
       modifier = Modifier
         .weight(1f)
         .fillMaxWidth()
-        .onGloballyPositioned { editorViewportCoordinates = it }
+        .onGloballyPositioned {
+          editorViewportCoordinates = it
+          syncEditorBottomChromeInset()
+        }
         .pointerInput(Unit) {
           val touchSlop = viewConfiguration.touchSlop
           awaitEachGesture {
@@ -3879,12 +3917,12 @@ private fun SingleNoteView(
             scrollState = editorScrollState,
             viewportCoordinates = editorViewportCoordinates,
             bottomOverlayCoordinates = if (showFloatingChecklistInput) floatingChecklistBarCoordinates else null,
-            imeBottomPadding = imeBottomPadding,
+            imeBottomPadding = effectiveImeBottomPadding,
             onProvideFocusContentAtEnd = { focusContentAtEndAction = it },
           )
         }
-        if (floatingChecklistBottomClearance + imeBottomPadding > 0.dp) {
-          Spacer(modifier = Modifier.height(floatingChecklistBottomClearance + imeBottomPadding))
+        if (floatingChecklistBottomClearance + effectiveImeBottomPadding > 0.dp) {
+          Spacer(modifier = Modifier.height(floatingChecklistBottomClearance + effectiveImeBottomPadding))
         }
       }
 
@@ -3897,7 +3935,7 @@ private fun SingleNoteView(
               start = 14.dp,
               end = 14.dp,
               top = 12.dp,
-              bottom = 12.dp + imeBottomPadding,
+              bottom = 12.dp + effectiveImeBottomPadding,
             )
             .onGloballyPositioned { floatingChecklistBarCoordinates = it }
             .testTag("single_note_bottom_checklist_input_bar"),
@@ -3933,6 +3971,7 @@ private fun SingleNoteView(
       tonalElevation = 2.dp,
       modifier = Modifier
         .fillMaxWidth()
+        .onGloballyPositioned { syncEditorBottomChromeInset() }
         .testTag("single_note_bottom_color_bar"),
     ) {
       Column(modifier = Modifier.fillMaxWidth()) {
@@ -4444,9 +4483,8 @@ private fun NoteEditorContent(
       ?: editorCoordinates?.takeIf { it.isAttached }
       ?: return null
     val bounds = activeCoords.boundsInRoot()
-    val rootHeight = activeCoords.findRootCoordinates().size.height.toFloat()
-    val imeCutoffY = if (imeBottomPaddingPx > 0f && rootHeight > 0f) {
-      rootHeight - imeBottomPaddingPx
+    val imeCutoffY = if (imeBottomPaddingPx > 0f) {
+      bounds.bottom - imeBottomPaddingPx
     } else {
       Float.MAX_VALUE
     }
@@ -4845,8 +4883,8 @@ private fun NoteEditorContent(
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         uncheckedItems.forEach { item ->
-          if (item.id !in collapsedUncheckedChildIds) {
-            key(item.id) {
+          key(item.id) {
+            if (item.id !in collapsedUncheckedChildIds) {
               val isDraggingThis = draggedChecklistItemId == item.id
               ChecklistEditorRow(
                 item = item,
@@ -5009,8 +5047,8 @@ private fun NoteEditorContent(
 
           if (isCheckedSectionExpanded) {
             checkedItems.forEach { item ->
-              if (item.id !in collapsedCheckedChildIds) {
-                key(item.id) {
+              key(item.id) {
+                if (item.id !in collapsedCheckedChildIds) {
                   val isDraggingThis = draggedChecklistItemId == item.id
                   ChecklistEditorRow(
                     item = item,

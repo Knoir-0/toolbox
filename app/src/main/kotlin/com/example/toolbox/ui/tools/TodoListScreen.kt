@@ -118,6 +118,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import com.example.toolbox.ui.theme.OutlinedButton
@@ -189,6 +190,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -5346,6 +5348,7 @@ private fun ScheduleTaskPanel(
   onDismiss: () -> Unit,
 ) {
   val displayStartMillis = startMillis ?: defaultStartMillis
+  val haptic = LocalHapticFeedback.current
   var showStartDatePicker by remember { mutableStateOf(false) }
   var showStartTimePicker by remember { mutableStateOf(false) }
   var showCustomRecurrenceDialog by remember { mutableStateOf(false) }
@@ -5366,8 +5369,8 @@ private fun ScheduleTaskPanel(
         .weight(1f, fill = false)
         .heightIn(max = 500.dp)
         .verticalScroll(rememberScrollState())
-        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       // Context Preview Card
       Card(
@@ -5408,108 +5411,53 @@ private fun ScheduleTaskPanel(
         }
       }
 
-      // Quick Relative Time Shortcuts in Separate Rows
-      val shortcutRows = remember {
-        listOf(
-          listOf(
-            Triple("5 min", Calendar.MINUTE, 5),
-            Triple("10 min", Calendar.MINUTE, 10),
-            Triple("15 min", Calendar.MINUTE, 15),
-            Triple("20 min", Calendar.MINUTE, 20),
-            Triple("30 min", Calendar.MINUTE, 30),
-          ),
-          listOf(
-            Triple("1 hr", Calendar.HOUR_OF_DAY, 1),
-            Triple("2 hr", Calendar.HOUR_OF_DAY, 2),
-            Triple("4 hr", Calendar.HOUR_OF_DAY, 4),
-            Triple("8 hr", Calendar.HOUR_OF_DAY, 8),
-            Triple("12 hr", Calendar.HOUR_OF_DAY, 12),
-          ),
-          listOf(
-            Triple("1 day", Calendar.DAY_OF_YEAR, 1),
-            Triple("3 days", Calendar.DAY_OF_YEAR, 3),
-            Triple("5 days", Calendar.DAY_OF_YEAR, 5),
-            Triple("7 days", Calendar.DAY_OF_YEAR, 7),
-          ),
-          listOf(
-            Triple("1 wk", Calendar.WEEK_OF_YEAR, 1),
-            Triple("2 wks", Calendar.WEEK_OF_YEAR, 2),
-            Triple("3 wks", Calendar.WEEK_OF_YEAR, 3),
-            Triple("4 wks", Calendar.WEEK_OF_YEAR, 4),
-          ),
-          listOf(
-            Triple("1 mo", Calendar.MONTH, 1),
-            Triple("2 mo", Calendar.MONTH, 2),
-            Triple("3 mo", Calendar.MONTH, 3),
-            Triple("4 mo", Calendar.MONTH, 4),
-            Triple("6 mo", Calendar.MONTH, 6),
-          ),
-        )
-      }
-
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        shortcutRows.forEach { rowPresets ->
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            rowPresets.forEach { (label, calField, amount) ->
-              val presetRule = TodoRecurrenceRule.fromPreset(label, calField, amount)
-              val isPresetSelected = selectedPreset.unit == presetRule.unit &&
-                selectedPreset.interval == presetRule.interval &&
-                selectedPreset.presetLabel == presetRule.presetLabel
-              val presetPillShape = if (currentHexagonIconButtons()) {
-                HorizontalHexagonShape
-              } else {
-                RoundedCornerShape(20.dp)
-              }
-              Surface(
-                color = if (isPresetSelected) {
-                  MaterialTheme.colorScheme.primaryContainer
-                } else {
-                  MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                },
-                shape = presetPillShape,
-                border = BorderStroke(
-                  width = 1.dp,
-                  color = if (isPresetSelected) {
-                    MaterialTheme.colorScheme.primary
-                  } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                  },
-                ),
+      // Grouped Horizontally Scrollable Schedule Quick Preset Pill Bars
+      CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          TODO_SCHEDULE_PRESET_GROUPS.forEach { group ->
+            Column(
+              modifier = Modifier.fillMaxWidth(),
+              verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+              Text(
+                text = group.title,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("todo_schedule_group_${group.id}"),
+              )
+              Row(
                 modifier = Modifier
-                  .weight(1f)
-                  .clip(presetPillShape)
-                  .clickable {
-                    onStartMillisChange(
-                      addCalendarOffset(System.currentTimeMillis(), calField, amount),
-                    )
-                    onSelectedPresetChange(presetRule)
-                    if (recurrenceRule != null && !recurrenceRule.isCustomConfigured) {
-                      onRecurrenceRuleChange(presetRule)
-                    }
-                    onPresetSelected()
-                  },
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState())
+                  .testTag("todo_schedule_row_${group.id}"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                Box(
-                  modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (isPresetSelected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isPresetSelected) {
-                      MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.onSurface
+                group.presets.forEach { presetOption ->
+                  val presetRule = presetOption.toPresetRule()
+                  val isPresetSelected = selectedPreset.unit == presetRule.unit &&
+                    selectedPreset.interval == presetRule.interval &&
+                    selectedPreset.presetLabel == presetRule.presetLabel
+                  ToolboxPillNavigationItem(
+                    selected = isPresetSelected,
+                    onClick = {
+                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                      onStartMillisChange(
+                        addCalendarOffset(
+                          System.currentTimeMillis(),
+                          presetOption.calendarField,
+                          presetOption.amount,
+                        ),
+                      )
+                      onSelectedPresetChange(presetRule)
+                      onPresetSelected()
                     },
-                    maxLines = 1,
+                    label = presetOption.label,
+                    testTag = "todo_schedule_preset_${presetOption.label.replace(' ', '_')}",
                   )
                 }
               }
@@ -5518,173 +5466,109 @@ private fun ScheduleTaskPanel(
         }
       }
 
-      // Google Calendar-style Recurrence / Repeat Section
+      // Recurrence / Repeat Quick Presets Section
       val activeAnchorDay = CalendarDay.fromMillis(displayStartMillis)
-      Row(
+      val activeRepeatPreset = TodoRepeatQuickPreset.activePresetFor(recurrenceRule)
+      Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
         Row(
+          modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Icon(
-            imageVector = Icons.Default.Repeat,
-            contentDescription = null,
-            tint = if (recurrenceRule != null) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Repeat,
+              contentDescription = null,
+              tint = if (recurrenceRule != null) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = "Repeat",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Text(
+            text = recurrenceRule?.formatLabel(activeAnchorDay) ?: "Does not repeat",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (recurrenceRule != null) {
               MaterialTheme.colorScheme.primary
             } else {
               MaterialTheme.colorScheme.onSurfaceVariant
             },
-            modifier = Modifier.size(16.dp),
-          )
-          Text(
-            text = "Repeat",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+              .padding(start = 8.dp)
+              .testTag("todo_schedule_recurrence_status"),
           )
         }
-        Text(
-          text = recurrenceRule?.formatLabel(activeAnchorDay) ?: "Does not repeat",
-          style = MaterialTheme.typography.labelSmall,
-          fontWeight = FontWeight.SemiBold,
-          color = if (recurrenceRule != null) {
-            MaterialTheme.colorScheme.primary
-          } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-          },
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier
-            .padding(start = 8.dp)
-            .testTag("todo_schedule_recurrence_status"),
-        )
-      }
 
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        val doesNotRepeatSelected = recurrenceRule == null
-        FilterChip(
-          selected = doesNotRepeatSelected,
-          onClick = { onRecurrenceRuleChange(null) },
-          shape = RoundedCornerShape(20.dp),
-          label = {
-            Text(
-              text = "Does not repeat",
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = if (doesNotRepeatSelected) FontWeight.Bold else FontWeight.Medium,
-            )
-          },
-          modifier = Modifier.testTag("todo_recurrence_none"),
-        )
-
-        val repeatPresetSelected = recurrenceRule != null &&
-          !recurrenceRule.isCustomConfigured &&
-          recurrenceRule == selectedPreset
-        FilterChip(
-          selected = repeatPresetSelected,
-          onClick = {
-            onRecurrenceRuleChange(selectedPreset)
-          },
-          shape = RoundedCornerShape(20.dp),
-          leadingIcon = {
-            Icon(
-              imageVector = Icons.Default.Repeat,
-              contentDescription = null,
-              modifier = Modifier.size(14.dp),
-            )
-          },
-          label = {
-            Text(
-              text = selectedPreset.formatShortLabel(activeAnchorDay),
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = if (repeatPresetSelected) FontWeight.Bold else FontWeight.Medium,
-            )
-          },
-          modifier = Modifier.testTag("todo_recurrence_preset"),
-        )
-
-        val calendarPresets = listOf(
-          "Daily" to TodoRecurrenceRule.DAILY,
-          "Weekly" to TodoRecurrenceRule.WEEKLY,
-          "Monthly" to TodoRecurrenceRule.MONTHLY,
-          "Yearly" to TodoRecurrenceRule.YEARLY,
-          "Weekdays (Mon–Fri)" to TodoRecurrenceRule.WEEKDAYS,
-        )
-
-        calendarPresets.forEach { (chipLabel, rule) ->
-          val isSelected = recurrenceRule != null &&
-            !recurrenceRule.isCustomConfigured &&
-            recurrenceRule.unit == rule.unit &&
-            recurrenceRule.interval == rule.interval &&
-            (rule.unit == TodoRecurrenceUnit.WEEKDAYS || recurrenceRule.presetLabel == rule.presetLabel)
-          FilterChip(
-            selected = isSelected,
-            onClick = {
-              onSelectedPresetChange(rule)
-              onRecurrenceRuleChange(rule)
-              if (startMillis == null) {
-                onStartMillisChange(rule.nextScheduledAtMillis(System.currentTimeMillis()))
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState())
+              .testTag("todo_recurrence_row"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            TodoRepeatQuickPreset.entries.forEach { repeatPreset ->
+              val isSelected = activeRepeatPreset == repeatPreset
+              val tag = when (repeatPreset) {
+                TodoRepeatQuickPreset.DOES_NOT_REPEAT -> "todo_recurrence_none"
+                TodoRepeatQuickPreset.DAILY -> "todo_recurrence_day"
+                TodoRepeatQuickPreset.WEEKLY -> "todo_recurrence_week"
+                TodoRepeatQuickPreset.MONTHLY -> "todo_recurrence_month"
+                TodoRepeatQuickPreset.CUSTOM -> "todo_recurrence_custom"
               }
-            },
-            shape = RoundedCornerShape(20.dp),
-            label = {
-              Text(
-                text = chipLabel,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-              )
-            },
-            modifier = Modifier.testTag("todo_recurrence_${rule.unit.name.lowercase(Locale.US)}"),
-          )
-        }
-
-        val isCustomSelected = recurrenceRule != null && (
-          recurrenceRule.isCustomConfigured ||
-            (
-              recurrenceRule != selectedPreset &&
-                calendarPresets.none { (_, r) ->
-                  recurrenceRule.unit == r.unit &&
-                    recurrenceRule.interval == r.interval &&
-                    recurrenceRule.presetLabel == r.presetLabel
-                }
-              )
-          )
-        FilterChip(
-          selected = isCustomSelected,
-          onClick = { showCustomRecurrenceDialog = true },
-          shape = RoundedCornerShape(20.dp),
-          leadingIcon = if (isCustomSelected) {
-            {
-              Icon(
-                imageVector = Icons.Default.Repeat,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
+              ToolboxPillNavigationItem(
+                selected = isSelected,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  when (repeatPreset) {
+                    TodoRepeatQuickPreset.DOES_NOT_REPEAT -> {
+                      onRecurrenceRuleChange(null)
+                    }
+                    TodoRepeatQuickPreset.DAILY,
+                    TodoRepeatQuickPreset.WEEKLY,
+                    TodoRepeatQuickPreset.MONTHLY,
+                    -> {
+                      val rule = repeatPreset.builtInRule ?: return@ToolboxPillNavigationItem
+                      onRecurrenceRuleChange(rule)
+                      if (startMillis == null) {
+                        onSelectedPresetChange(rule)
+                        onStartMillisChange(rule.nextScheduledAtMillis(System.currentTimeMillis()))
+                      }
+                    }
+                    TodoRepeatQuickPreset.CUSTOM -> {
+                      showCustomRecurrenceDialog = true
+                    }
+                  }
+                },
+                label = repeatPreset.label,
+                leadingIcon = if (repeatPreset == TodoRepeatQuickPreset.CUSTOM && isSelected) {
+                  Icons.Default.Repeat
+                } else {
+                  null
+                },
+                testTag = tag,
               )
             }
-          } else {
-            null
-          },
-          label = {
-            Text(
-              text = if (isCustomSelected) {
-                "Custom (${recurrenceRule.formatShortLabel(activeAnchorDay)})"
-              } else {
-                "Custom..."
-              },
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = if (isCustomSelected) FontWeight.Bold else FontWeight.Medium,
-            )
-          },
-          modifier = Modifier.testTag("todo_recurrence_custom"),
-        )
+          }
+        }
       }
 
       // Date & Time Pickers
@@ -5919,9 +5803,10 @@ private fun ScheduleTaskPanel(
     val initialCustomRule = remember(recurrenceRule, anchorDay) {
       recurrenceRule?.toCustomRecurrenceRule(anchorDay) ?: CustomRecurrenceRule.defaultForDay(anchorDay)
     }
-    CustomRecurrenceDialog(
+    CustomRecurrenceModalDialog(
       initialRule = initialCustomRule,
       anchorDay = anchorDay,
+      taskTitle = taskTitle,
       allowSubDailyUnits = true,
       confirmButtonTestTag = "todo_custom_recurrence_confirm",
       intervalInputTestTag = "todo_custom_recurrence_interval_input",

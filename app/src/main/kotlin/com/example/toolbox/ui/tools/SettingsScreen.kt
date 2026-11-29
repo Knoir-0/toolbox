@@ -208,7 +208,7 @@ const val FEEDBACK_DEVIL_ANGEL_EASTER_EGG_CHANCE = 0.2f
 const val FEEDBACK_DEVIL_ANGEL_EASTER_EGG_COOLDOWN_MS = 3L * 60L * 60L * 1_000L // 3 hours (10,800,000 ms)
 const val DONATE_DEFAULT_BUTTON_TEXT = "Donate"
 const val DONATE_EASTER_EGG_CHANCE = 0.2f
-const val DONATE_EASTER_EGG_MESSAGE_POOL_CHANCE = 0.50f
+const val DONATE_EASTER_EGG_MESSAGE_POOL_CHANCE = 0.60f
 const val DONATE_TOP_POSITION_EASTER_EGG_CHANCE = 0.05f
 const val DONATE_EASTER_EGG_VIEW_DURATION_MS = 2_000L
 const val DONATE_EASTER_EGG_DISPLAY_DURATION_MS = 2_000L
@@ -454,8 +454,8 @@ fun shouldTriggerDonateEasterEggMessage(
 }
 
 /**
- * Picks a Donate easter egg message with a 50% chance ([DONATE_EASTER_EGG_MESSAGE_POOL_CHANCE])
- * from the donate message list ([messages]) and a 50% chance from the Good tool's positive
+ * Picks a Donate easter egg message with a 60% chance ([DONATE_EASTER_EGG_MESSAGE_POOL_CHANCE])
+ * from the donate message list ([messages]) and a 40% chance from the Good tool's positive
  * message list ([positiveMessages]).
  */
 fun pickDonateEasterEggMessage(
@@ -477,10 +477,10 @@ fun pickDonateEasterEggMessage(
  * Attempts to trigger the Donate button text flip easter egg after the button has been in view for
  * [DONATE_EASTER_EGG_VIEW_DURATION_MS] (2 seconds).
  *
- * When triggered (5% chance), records [nowTimestampMs] in [preferencesRepository] to prevent it
+ * When triggered (20% chance), records [nowTimestampMs] in [preferencesRepository] to prevent it
  * from triggering again for [cooldownMs] (0.5 hours / 30 minutes) and returns the selected message
- * (50% chance from [DONATE_EASTER_EGG_MESSAGES], 50% chance from [GOOD_POSITIVE_MESSAGES]).
- * Returns `null` if on cooldown or if the 5% roll does not hit.
+ * (60% chance from [DONATE_EASTER_EGG_MESSAGES], 40% chance from [GOOD_POSITIVE_MESSAGES]).
+ * Returns `null` if on cooldown or if the 20% roll does not hit.
  */
 fun tryTriggerDonateEasterEgg(
   preferencesRepository: NavigationPreferencesRepository,

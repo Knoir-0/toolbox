@@ -419,21 +419,21 @@ object SearchEngine {
     ),
     Tool.CALENDAR to ToolSearchMetadata(
       tool = Tool.CALENDAR,
-      summary = "Google Calendar-inspired schedule, day, 3-day, week & month planner with reminders & .ics export",
-      description = "Organize events, meetings, birthdays, built-in holidays, and scheduled To-Do tasks across Schedule, Day, 3-Day, Week, and Month views with 11 Google Calendar color swatches, recurring rules, exact alarm reminders, and .ics import/export.",
+      summary = "Google Calendar-inspired schedule, month, week & day planner with device calendar sync & .ics export",
+      description = "View, filter, create, edit, and delete events across synced Android device calendars alongside theme-colored To-Do tasks in Schedule, Month, Week, and Day views with 11 Google Calendar color swatches, custom recurring rules, and .ics import/export.",
       capabilities = listOf(
-        "5 Views: Schedule (Agenda), Day, 3-Day, Week & Month Grid",
+        "4 Views: Schedule (Agenda), Month Grid, Week & Day Timeline",
+        "Two-Way Android Device Calendar Sync & Visible Calendars Picker",
+        "Theme-Colored Live To-Do Task Projection",
         "11 Official Google Calendar Event Color Swatches",
-        "Recurring Events (Daily, Weekly, Biweekly, Weekdays, Monthly, Yearly)",
-        "Built-In Annual Holidays & Live To-Do Task Projection",
-        "Exact Alarm Notification Reminders & RFC 5545 .ics Import/Export",
+        "Preset & Custom Recurring Rules + RFC 5545 .ics Import/Export",
       ),
       keywords = listOf(
         "calendar", "google calendar", "schedule", "agenda", "events", "planner", "appointment",
-        "meeting", "birthday", "holiday", "holidays", "month", "week", "day", "timeline",
+        "meeting", "birthday", "month", "week", "day", "timeline",
         "reminder", "recurring", "ics", "icalendar", "peacock", "tomato", "sage", "basil", "lavender",
       ),
-      sampleQueries = listOf("Calendar", "Thanksgiving", "New Year's Day", "Schedule"),
+      sampleQueries = listOf("Calendar", "Schedule", "Month", "Events"),
     ),
     Tool.SEARCH to ToolSearchMetadata(
       tool = Tool.SEARCH,
@@ -478,6 +478,7 @@ object SearchEngine {
     recordUsage: Boolean = false,
   ): List<CalendarEvent> {
     if (years.isEmpty()) return emptyList()
+    if (!repository.isDeviceCalendarAccessGranted()) return emptyList()
     if (!repository.getSyncDeviceCalendars()) return emptyList()
     if (!DeviceCalendarHelper.hasReadPermission(context)) return emptyList()
 
@@ -1356,9 +1357,10 @@ object SearchEngine {
     calendarRepository: CalendarRepository?,
     deviceCalendarEvents: List<CalendarEvent> = emptyList(),
   ): List<SearchResultItem> {
+    if (calendarRepository?.isDeviceCalendarAccessGranted() == false) {
+      return emptyList()
+    }
     val userEvents = calendarRepository?.loadEvents().orEmpty()
-    val currentYear = CalendarDay.today().year
-    val holidays = CalendarEngine.builtInHolidaysForYear(currentYear)
     val deduplicatedDeviceEvents = deviceCalendarEvents.distinctBy { ev ->
       if (ev.isDeviceCalendarEvent && ev.isRecurring) {
         "${ev.deviceCalendarId}_${ev.deviceEventId}"
@@ -1366,7 +1368,7 @@ object SearchEngine {
         ev.id
       }
     }
-    val allEvents = (userEvents + deduplicatedDeviceEvents + holidays).distinctBy { it.id }
+    val allEvents = (userEvents + deduplicatedDeviceEvents).distinctBy { it.id }
 
     return allEvents.mapNotNull { event ->
       val dateText = CalendarEngine.formatDayHeader(event.startDay)
@@ -1376,8 +1378,8 @@ object SearchEngine {
         tokens = tokens,
         primaryText = event.title,
         secondaryText = "${event.description} ${event.location} ${event.calendarSourceLabel} ${event.deviceAccountName.orEmpty()}",
-        keywordsText = "$dateText $timeText ${event.color.displayName} calendar event schedule holiday",
-        baseWeight = if (event.isBuiltInHoliday) 130 else 160,
+        keywordsText = "$dateText $timeText ${event.color.displayName} calendar event schedule",
+        baseWeight = 160,
       )
       if (score <= 0) return@mapNotNull null
 
@@ -1388,7 +1390,7 @@ object SearchEngine {
         snippet = event.description.ifBlank {
           if (event.location.isNotBlank()) "Location: ${event.location}" else "Scheduled in ${Tool.CALENDAR.title}"
         },
-        badgeLabel = if (event.isBuiltInHoliday) "Holiday" else "Calendar Event",
+        badgeLabel = "Calendar Event",
         tool = Tool.CALENDAR,
         resultType = SearchResultType.CALENDAR_EVENT,
         categoryFilter = SearchCategoryFilter.PRODUCTIVITY,
@@ -1399,7 +1401,7 @@ object SearchEngine {
           add(SearchResultDetailRow("Event", event.title))
           add(SearchResultDetailRow("Date", dateText))
           add(SearchResultDetailRow("Time", timeText))
-          add(SearchResultDetailRow("Calendar Category", event.category.displayName))
+          add(SearchResultDetailRow("Calendar", event.calendarSourceLabel))
           add(SearchResultDetailRow("Color Swatch", "${event.color.displayName} (${event.color.hex})"))
           if (event.isRecurring) {
             add(SearchResultDetailRow("Recurrence", event.recurrenceLabel))

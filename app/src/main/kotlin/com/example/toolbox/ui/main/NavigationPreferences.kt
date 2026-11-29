@@ -18,6 +18,8 @@ import com.example.toolbox.ui.tools.CameraWidgets
 import com.example.toolbox.ui.tools.DiceRollerWidgets
 import com.example.toolbox.ui.tools.ElementsWidgets
 import com.example.toolbox.ui.tools.GoodWidgets
+import com.example.toolbox.ui.tools.GuitarTunerWidgets
+import com.example.toolbox.ui.tools.GuitarTuningPreset
 import com.example.toolbox.ui.tools.MusicPlayerWidgets
 import com.example.toolbox.ui.tools.NotesWidgets
 import com.example.toolbox.ui.tools.PlantScheduleWidgets
@@ -180,12 +182,13 @@ enum class AppPermission(
     title = "Notifications",
     manifestPermission = "android.permission.POST_NOTIFICATIONS",
     manifestPermissions = listOf("android.permission.POST_NOTIFICATIONS"),
-    description = "Display task reminders, calendar event alerts, screen recording status, and media playback notifications",
+    description = "Display task reminders, calendar event alerts, screen recording & widget guitar tuner status, and media playback notifications",
     toolsUsingPermission = listOf(
       Tool.TODO_LIST,
       Tool.CALENDAR,
       Tool.MUSIC,
       Tool.SCREEN_RECORDER,
+      Tool.GUITAR_TUNER,
     ),
   ),
   SCHEDULE_EXACT_ALARM(
@@ -540,6 +543,7 @@ object NavigationPreferencesBridge {
         StarsWidgets.updateAllWidgets(ctx)
         CalendarWidgets.updateAllWidgets(ctx)
         ElementsWidgets.updateAllWidgets(ctx)
+        GuitarTunerWidgets.updateAllWidgets(ctx)
       }
     }
   }
@@ -2790,6 +2794,7 @@ fun exportDataToJson(repositories: ToolboxDataRepositories): String {
     val favArr = JSONArray()
     tunerRepo.loadFavoriteTuningIds().sorted().forEach { favArr.put(it) }
     tunerObj.put("favorite_tuning_ids", favArr)
+    tunerObj.put("selected_tuning", tunerRepo.loadSelectedPreset().name)
     root.put(DATA_BACKUP_KEY_GUITAR_TUNER, tunerObj)
   }
 
@@ -3071,16 +3076,22 @@ fun importDataFromJson(
     if (json.has(DATA_BACKUP_KEY_GUITAR_TUNER)) {
       val tunerObj = json.optJSONObject(DATA_BACKUP_KEY_GUITAR_TUNER)
       val tunerRepo = repositories.guitarTunerRepository
-      if (tunerObj != null && tunerRepo != null && tunerObj.has("favorite_tuning_ids")) {
-        val arr = tunerObj.optJSONArray("favorite_tuning_ids")
-        val ids = mutableSetOf<String>()
-        if (arr != null) {
-          for (i in 0 until arr.length()) {
-            val id = arr.optString(i, "").trim()
-            if (id.isNotEmpty()) ids.add(id)
+      if (tunerObj != null && tunerRepo != null) {
+        if (tunerObj.has("favorite_tuning_ids")) {
+          val arr = tunerObj.optJSONArray("favorite_tuning_ids")
+          val ids = mutableSetOf<String>()
+          if (arr != null) {
+            for (i in 0 until arr.length()) {
+              val id = arr.optString(i, "").trim()
+              if (id.isNotEmpty()) ids.add(id)
+            }
           }
+          tunerRepo.saveFavoriteTuningIds(ids)
         }
-        tunerRepo.saveFavoriteTuningIds(ids)
+        if (tunerObj.has("selected_tuning")) {
+          val rawPreset = tunerObj.optString("selected_tuning", "").trim()
+          GuitarTuningPreset.fromKey(rawPreset)?.let { tunerRepo.saveSelectedPreset(it) }
+        }
       }
     }
 

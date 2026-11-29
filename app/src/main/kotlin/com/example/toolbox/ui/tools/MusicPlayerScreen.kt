@@ -10106,6 +10106,7 @@ private fun ExpandedPlayerSyncedLyricsCard(
               .weight(1f)
               .testTag("expanded_player_lyrics_list"),
             contentPadding = PaddingValues(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             itemsIndexed(lyrics.lines, key = { idx, line -> "${idx}_${line.startMs}" }) { index, line ->
@@ -10122,25 +10123,12 @@ private fun ExpandedPlayerSyncedLyricsCard(
                   .semantics { selected = isCurrentLine }
                   .testTag("lyric_line_$index"),
               ) {
-                Row(
+                Box(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                  verticalAlignment = Alignment.Top,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                  contentAlignment = Alignment.Center,
                 ) {
-                  Text(
-                    text = AudioRecorderEngine.formatDurationMs(line.startMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = if (isCurrentLine) FontWeight.Bold else FontWeight.Normal,
-                    color = when {
-                      isCurrentLine -> accentColor
-                      isPastLine -> Color.White.copy(alpha = 0.42f)
-                      else -> Color.White.copy(alpha = 0.58f)
-                    },
-                    modifier = Modifier.padding(top = 3.dp),
-                  )
                   Text(
                     text = line.text,
                     style = if (isCurrentLine) {
@@ -10154,7 +10142,7 @@ private fun ExpandedPlayerSyncedLyricsCard(
                       isPastLine -> Color.White.copy(alpha = 0.48f)
                       else -> Color.White.copy(alpha = 0.78f)
                     },
-                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
                   )
                 }
               }

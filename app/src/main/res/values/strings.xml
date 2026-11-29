@@ -29,4 +29,6 @@
     <string name="calendar_month_widget_description">Monthly 6×7 calendar grid view with colored event dots, month switcher, Today badge jump, and one-tap event creation</string>
     <string name="elements_widget_label">Periodic Table</string>
     <string name="elements_widget_description">Interactive 18-column IUPAC Periodic Table where tapping any element switches to its atomic properties, suborbitals, and 2D Bohr shell diagram</string>
+    <string name="guitar_tuner_widget_label">Guitar Tuner</string>
+    <string name="guitar_tuner_widget_description">Responsive guitar tuner with live microphone cents gauge, 6-string reference tones, and favorite tuning switcher</string>
 </resources>

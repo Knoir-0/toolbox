@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import junit.framework.TestCase.assertEquals
@@ -1074,6 +1076,46 @@ class NotesTest {
       assertTrue("Checked child cA1 must stay attached under Parent A before Parent B", idxCA1 == idxPA + 1 && idxCA1 < idxPB)
     } finally {
       tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun resolveNoteSurfaceColor_coloredNotesMatchUncoloredSurfaceTranslucencyForBackgroundTexture() {
+    val lightScheme = lightColorScheme()
+    val darkScheme = darkColorScheme()
+
+    for (scheme in listOf(lightScheme, darkScheme)) {
+      val uncoloredSurface = resolveNoteSurfaceColor(
+        noteColor = NoteColor.DEFAULT,
+        scheme = scheme,
+        isElevatedSurface = false,
+      )
+      assertEquals(NOTE_CARD_SURFACE_ALPHA, uncoloredSurface.alpha, 0.001f)
+
+      val nonElevatedColors = NoteColor.entries.map { color ->
+        val resolved = resolveNoteSurfaceColor(
+          noteColor = color,
+          scheme = scheme,
+          isElevatedSurface = false,
+        )
+        assertEquals(
+          "Expected $color non-elevated surface alpha to match uncolored notes so background textures show through equally",
+          uncoloredSurface.alpha,
+          resolved.alpha,
+          0.001f,
+        )
+        resolved
+      }
+      assertEquals(NoteColor.entries.size, nonElevatedColors.toSet().size)
+
+      NoteColor.entries.forEach { color ->
+        val elevated = resolveNoteSurfaceColor(
+          noteColor = color,
+          scheme = scheme,
+          isElevatedSurface = true,
+        )
+        assertEquals(1f, elevated.alpha, 0.001f)
+      }
     }
   }
 }

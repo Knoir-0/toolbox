@@ -45,15 +45,13 @@ import java.util.UUID
 const val CALENDAR_PREFS_NAME = "calendar_tool_preferences"
 const val KEY_CALENDAR_EVENTS_JSON = "calendar_events_json"
 const val KEY_CALENDAR_VIEW_MODE = "calendar_view_mode"
-const val KEY_CALENDAR_ENABLED_CATEGORIES = "calendar_enabled_categories"
 const val KEY_CALENDAR_SHOW_TODOS = "calendar_show_todos"
-const val KEY_CALENDAR_SHOW_HOLIDAYS = "calendar_show_holidays"
 const val KEY_CALENDAR_FAVORITE_EVENT_IDS = "calendar_favorite_event_ids"
 const val KEY_CALENDAR_SYNC_DEVICE_CALENDARS = "calendar_sync_device_calendars"
 const val KEY_CALENDAR_ENABLED_DEVICE_CALENDAR_IDS = "calendar_enabled_device_calendar_ids"
 const val KEY_CALENDAR_DEFAULT_DEVICE_CALENDAR_ID = "calendar_default_device_calendar_id"
 const val KEY_CALENDAR_HAS_PROMPTED_PERMISSION = "calendar_has_prompted_permission"
-const val TARGET_CALENDAR_LOCAL_ID = -1L
+const val KEY_CALENDAR_DEVICE_ACCESS_GRANTED = "calendar_device_access_granted"
 
 /**
  * Google Calendar-inspired view modes supported by the Calendar tool.
@@ -72,30 +70,6 @@ enum class CalendarViewMode(
     fun fromNameOrDefault(name: String?): CalendarViewMode {
       if (name.isNullOrBlank()) return SCHEDULE
       return entries.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) } ?: SCHEDULE
-    }
-  }
-}
-
-/**
- * Built-in calendar categories with Google Calendar-inspired semantic purpose.
- */
-enum class CalendarCategory(
-  val displayName: String,
-  val defaultColorSwatch: CalendarEventColor,
-) {
-  PERSONAL("Personal", CalendarEventColor.PEACOCK),
-  WORK("Work", CalendarEventColor.BLUEBERRY),
-  BIRTHDAYS("Birthdays", CalendarEventColor.FLAMINGO),
-  HOLIDAYS("Holidays", CalendarEventColor.BASIL),
-  HEALTH("Health & Fitness", CalendarEventColor.SAGE),
-  TRAVEL("Travel", CalendarEventColor.TANGERINE),
-  TASKS("To Do Tasks", CalendarEventColor.LAVENDER),
-  ;
-
-  companion object {
-    fun fromNameOrDefault(name: String?): CalendarCategory {
-      if (name.isNullOrBlank()) return PERSONAL
-      return entries.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) } ?: PERSONAL
     }
   }
 }
@@ -477,7 +451,8 @@ data class CalendarDay(
 }
 
 /**
- * Represents a calendar event in Toolbox Calendar.
+ * Represents a calendar event in Toolbox Calendar (either an Android [CalendarContract] device
+ * calendar event or a projected scheduled task from the **To Do** tool).
  */
 @Immutable
 data class CalendarEvent(
@@ -488,13 +463,11 @@ data class CalendarEvent(
   val startMillis: Long,
   val endMillis: Long,
   val isAllDay: Boolean = false,
-  val category: CalendarCategory = CalendarCategory.PERSONAL,
-  val color: CalendarEventColor = category.defaultColorSwatch,
+  val color: CalendarEventColor = CalendarEventColor.PEACOCK,
   val recurrence: CalendarRecurrence = CalendarRecurrence.NONE,
   val customRecurrence: CustomRecurrenceRule? = null,
   val reminderMinutesBefore: Int = CalendarReminderOption.THIRTY_MINUTES.minutesBefore,
   val isFavorite: Boolean = false,
-  val isBuiltInHoliday: Boolean = false,
   val linkedTodoTaskId: String? = null,
   val isCompletedTask: Boolean = false,
   val notifiedTriggerMillis: Long? = null,
@@ -515,14 +488,21 @@ data class CalendarEvent(
   val endDay: CalendarDay
     get() = CalendarDay.fromMillis(maxOf(startMillis, endMillis - if (isAllDay) 1L else 0L))
 
+  val isTodoTask: Boolean
+    get() = linkedTodoTaskId != null
+
   val isDeviceCalendarEvent: Boolean
     get() = deviceCalendarId != null && deviceEventId != null
 
   val isReadOnlyBuiltIn: Boolean
-    get() = isBuiltInHoliday || linkedTodoTaskId != null || (isDeviceCalendarEvent && !isDeviceEventWritable)
+    get() = isTodoTask || (isDeviceCalendarEvent && !isDeviceEventWritable)
 
   val calendarSourceLabel: String
-    get() = deviceCalendarName?.takeIf { it.isNotBlank() } ?: category.displayName
+    get() = when {
+      isTodoTask -> "To Do Tasks"
+      !deviceCalendarName.isNullOrBlank() -> deviceCalendarName
+      else -> "Device Calendar"
+    }
 
   val favoriteKey: String
     get() = if (isDeviceCalendarEvent) "device_ev_${deviceCalendarId}_$deviceEventId" else id
@@ -540,7 +520,7 @@ data class CalendarEvent(
     get() = customRecurrence?.formatShortLabel(startDay) ?: recurrence.shortLabel
 
   fun triggerAlarmAtMillis(nowMillis: Long = System.currentTimeMillis()): Long? {
-    if (reminderMinutesBefore < 0 || isBuiltInHoliday || linkedTodoTaskId != null || isDeviceCalendarEvent) return null
+    if (reminderMinutesBefore < 0 || isTodoTask || isDeviceCalendarEvent) return null
     val leadMillis = reminderMinutesBefore * 60_000L
     if (!isRecurring) {
       return startMillis - leadMillis
@@ -590,7 +570,6 @@ data class CalendarEvent(
     put("startMillis", startMillis)
     put("endMillis", endMillis)
     put("isAllDay", isAllDay)
-    put("category", category.name)
     put("color", color.name)
     put("recurrence", recurrence.name)
     if (customRecurrence != null) {
@@ -601,14 +580,16 @@ data class CalendarEvent(
     if (notifiedTriggerMillis != null) {
       put("notifiedTriggerMillis", notifiedTriggerMillis)
     }
+    if (!deviceCalendarName.isNullOrBlank()) {
+      put("deviceCalendarName", deviceCalendarName)
+    }
   }
 
   companion object {
     fun fromJson(json: JSONObject): CalendarEvent {
-      val category = CalendarCategory.fromNameOrDefault(json.optString("category", CalendarCategory.PERSONAL.name))
       val color = CalendarEventColor.fromNameOrDefault(
-        name = json.optString("color", category.defaultColorSwatch.name),
-        fallback = category.defaultColorSwatch,
+        name = json.optString("color", CalendarEventColor.PEACOCK.name),
+        fallback = CalendarEventColor.PEACOCK,
       )
       val start = json.optLong("startMillis", System.currentTimeMillis())
       val rawEnd = json.optLong("endMillis", start + 3_600_000L)
@@ -623,6 +604,7 @@ data class CalendarEvent(
       } else {
         null
       }
+      val calName = json.optString("deviceCalendarName", "").trim().takeIf { it.isNotEmpty() }
       return CalendarEvent(
         id = json.optString("id", "").ifBlank { UUID.randomUUID().toString() },
         title = json.optString("title", "").trim(),
@@ -631,7 +613,6 @@ data class CalendarEvent(
         startMillis = start,
         endMillis = end,
         isAllDay = json.optBoolean("isAllDay", false),
-        category = category,
         color = color,
         recurrence = CalendarRecurrence.fromNameOrDefault(json.optString("recurrence", CalendarRecurrence.NONE.name)),
         customRecurrence = customRecurrence,
@@ -641,6 +622,7 @@ data class CalendarEvent(
         ),
         isFavorite = json.optBoolean("isFavorite", false),
         notifiedTriggerMillis = notified,
+        deviceCalendarName = calName,
       )
     }
   }
@@ -690,23 +672,18 @@ data class CalendarEventOccurrence(
 }
 
 /**
- * Repository interface for persisting user calendar events, active view mode, and category filters.
+ * Repository interface for persisting Calendar view preferences, device calendar selection,
+ * To Do task visibility, and explicit user device-calendar access authorization.
  */
 interface CalendarRepository {
-  fun loadEvents(): List<CalendarEvent>
-  fun saveEvents(events: List<CalendarEvent>)
+  fun loadEvents(): List<CalendarEvent> = emptyList()
+  fun saveEvents(events: List<CalendarEvent>) {}
 
   fun getViewMode(): CalendarViewMode = CalendarViewMode.SCHEDULE
   fun setViewMode(mode: CalendarViewMode) {}
 
-  fun getEnabledCategories(): Set<CalendarCategory> = CalendarCategory.entries.toSet()
-  fun setEnabledCategories(categories: Set<CalendarCategory>) {}
-
   fun getShowTodos(): Boolean = true
   fun setShowTodos(show: Boolean) {}
-
-  fun getShowHolidays(): Boolean = true
-  fun setShowHolidays(show: Boolean) {}
 
   fun getSyncDeviceCalendars(): Boolean = true
   fun setSyncDeviceCalendars(sync: Boolean) {}
@@ -720,6 +697,9 @@ interface CalendarRepository {
   fun getFavoriteEventKeys(): Set<String> = emptySet()
   fun setFavoriteEventKeys(keys: Set<String>) {}
 
+  fun isDeviceCalendarAccessGranted(): Boolean = true
+  fun setDeviceCalendarAccessGranted(granted: Boolean) {}
+
   fun hasPromptedDeviceCalendarPermission(): Boolean = false
   fun setHasPromptedDeviceCalendarPermission(prompted: Boolean) {}
 }
@@ -730,23 +710,21 @@ interface CalendarRepository {
 class InMemoryCalendarRepository(
   initialEvents: List<CalendarEvent> = emptyList(),
   initialViewMode: CalendarViewMode = CalendarViewMode.SCHEDULE,
-  initialEnabledCategories: Set<CalendarCategory> = CalendarCategory.entries.toSet(),
   initialShowTodos: Boolean = true,
-  initialShowHolidays: Boolean = true,
   initialSyncDeviceCalendars: Boolean = true,
   initialEnabledDeviceCalendarIds: Set<Long>? = null,
   initialPreferredTargetCalendarId: Long? = null,
   initialFavoriteEventKeys: Set<String> = emptySet(),
+  initialDeviceCalendarAccessGranted: Boolean = true,
 ) : CalendarRepository {
   private var events: List<CalendarEvent> = initialEvents
   private var viewMode: CalendarViewMode = initialViewMode
-  private var enabledCategories: Set<CalendarCategory> = initialEnabledCategories
   private var showTodos: Boolean = initialShowTodos
-  private var showHolidays: Boolean = initialShowHolidays
   private var syncDeviceCalendars: Boolean = initialSyncDeviceCalendars
   private var enabledDeviceCalendarIds: Set<Long>? = initialEnabledDeviceCalendarIds
   private var preferredTargetCalendarId: Long? = initialPreferredTargetCalendarId
   private var favoriteEventKeys: Set<String> = initialFavoriteEventKeys
+  private var deviceAccessGranted: Boolean = initialDeviceCalendarAccessGranted
   private var promptedDevicePermission: Boolean = false
 
   override fun loadEvents(): List<CalendarEvent> = events
@@ -761,22 +739,10 @@ class InMemoryCalendarRepository(
     this.viewMode = mode
   }
 
-  override fun getEnabledCategories(): Set<CalendarCategory> = enabledCategories
-
-  override fun setEnabledCategories(categories: Set<CalendarCategory>) {
-    this.enabledCategories = categories
-  }
-
   override fun getShowTodos(): Boolean = showTodos
 
   override fun setShowTodos(show: Boolean) {
     this.showTodos = show
-  }
-
-  override fun getShowHolidays(): Boolean = showHolidays
-
-  override fun setShowHolidays(show: Boolean) {
-    this.showHolidays = show
   }
 
   override fun getSyncDeviceCalendars(): Boolean = syncDeviceCalendars
@@ -803,6 +769,12 @@ class InMemoryCalendarRepository(
     this.favoriteEventKeys = keys
   }
 
+  override fun isDeviceCalendarAccessGranted(): Boolean = deviceAccessGranted
+
+  override fun setDeviceCalendarAccessGranted(granted: Boolean) {
+    this.deviceAccessGranted = granted
+  }
+
   override fun hasPromptedDeviceCalendarPermission(): Boolean = promptedDevicePermission
 
   override fun setHasPromptedDeviceCalendarPermission(prompted: Boolean) {
@@ -812,6 +784,10 @@ class InMemoryCalendarRepository(
 
 /**
  * SharedPreferences-backed implementation of [CalendarRepository].
+ *
+ * Internal local calendar layers are intentionally disabled in production so events come exclusively
+ * from user-authorized Android [CalendarContract] device calendars plus projected **To Do** tasks.
+ * Device calendar access defaults to `false` until the user explicitly grants access in [CalendarScreen].
  */
 class SharedPreferencesCalendarRepository(
   private val prefs: SharedPreferences,
@@ -821,21 +797,12 @@ class SharedPreferencesCalendarRepository(
     context.getSharedPreferences(CALENDAR_PREFS_NAME, Context.MODE_PRIVATE)
   )
 
-  override fun loadEvents(): List<CalendarEvent> {
-    val raw = prefs.getString(KEY_CALENDAR_EVENTS_JSON, null)
-    if (raw.isNullOrBlank()) return emptyList()
-    return CalendarEngine.parseEventsJson(raw)
-  }
+  override fun loadEvents(): List<CalendarEvent> = emptyList()
 
   override fun saveEvents(events: List<CalendarEvent>) {
-    val persistedOnly = events.filter {
-      !it.isBuiltInHoliday &&
-        it.linkedTodoTaskId == null &&
-        !it.isDeviceCalendarEvent &&
-        it.title.isNotBlank()
+    if (prefs.contains(KEY_CALENDAR_EVENTS_JSON)) {
+      prefs.edit().remove(KEY_CALENDAR_EVENTS_JSON).apply()
     }
-    val json = CalendarEngine.serializeEventsJson(persistedOnly)
-    prefs.edit().putString(KEY_CALENDAR_EVENTS_JSON, json).apply()
   }
 
   override fun getViewMode(): CalendarViewMode {
@@ -847,37 +814,11 @@ class SharedPreferencesCalendarRepository(
     prefs.edit().putString(KEY_CALENDAR_VIEW_MODE, mode.name).apply()
   }
 
-  override fun getEnabledCategories(): Set<CalendarCategory> {
-    if (!prefs.contains(KEY_CALENDAR_ENABLED_CATEGORIES)) {
-      return CalendarCategory.entries.toSet()
-    }
-    val raw = prefs.getString(KEY_CALENDAR_ENABLED_CATEGORIES, "") ?: ""
-    if (raw.isBlank()) return emptySet()
-    return raw.split(",")
-      .mapNotNull { token ->
-        val trimmed = token.trim()
-        CalendarCategory.entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }
-      }
-      .toSet()
-  }
-
-  override fun setEnabledCategories(categories: Set<CalendarCategory>) {
-    val serialized = categories.joinToString(",") { it.name }
-    prefs.edit().putString(KEY_CALENDAR_ENABLED_CATEGORIES, serialized).apply()
-  }
-
   override fun getShowTodos(): Boolean =
     prefs.getBoolean(KEY_CALENDAR_SHOW_TODOS, true)
 
   override fun setShowTodos(show: Boolean) {
     prefs.edit().putBoolean(KEY_CALENDAR_SHOW_TODOS, show).apply()
-  }
-
-  override fun getShowHolidays(): Boolean =
-    prefs.getBoolean(KEY_CALENDAR_SHOW_HOLIDAYS, true)
-
-  override fun setShowHolidays(show: Boolean) {
-    prefs.edit().putBoolean(KEY_CALENDAR_SHOW_HOLIDAYS, show).apply()
   }
 
   override fun getSyncDeviceCalendars(): Boolean =
@@ -907,11 +848,12 @@ class SharedPreferencesCalendarRepository(
 
   override fun getPreferredTargetCalendarId(): Long? {
     if (!prefs.contains(KEY_CALENDAR_DEFAULT_DEVICE_CALENDAR_ID)) return null
-    return prefs.getLong(KEY_CALENDAR_DEFAULT_DEVICE_CALENDAR_ID, TARGET_CALENDAR_LOCAL_ID)
+    val stored = prefs.getLong(KEY_CALENDAR_DEFAULT_DEVICE_CALENDAR_ID, -1L)
+    return stored.takeIf { it > 0L }
   }
 
   override fun setPreferredTargetCalendarId(calendarId: Long?) {
-    if (calendarId == null) {
+    if (calendarId == null || calendarId <= 0L) {
       prefs.edit().remove(KEY_CALENDAR_DEFAULT_DEVICE_CALENDAR_ID).apply()
     } else {
       prefs.edit().putLong(KEY_CALENDAR_DEFAULT_DEVICE_CALENDAR_ID, calendarId).apply()
@@ -926,6 +868,13 @@ class SharedPreferencesCalendarRepository(
 
   override fun setFavoriteEventKeys(keys: Set<String>) {
     prefs.edit().putString(KEY_CALENDAR_FAVORITE_EVENT_IDS, keys.sorted().joinToString(",")).apply()
+  }
+
+  override fun isDeviceCalendarAccessGranted(): Boolean =
+    prefs.getBoolean(KEY_CALENDAR_DEVICE_ACCESS_GRANTED, false)
+
+  override fun setDeviceCalendarAccessGranted(granted: Boolean) {
+    prefs.edit().putBoolean(KEY_CALENDAR_DEVICE_ACCESS_GRANTED, granted).apply()
   }
 
   override fun hasPromptedDeviceCalendarPermission(): Boolean =
@@ -951,8 +900,8 @@ data class CalendarNavigationRequest(
 )
 
 /**
- * Core Calendar calculation engine: month grid layout, recurrence expansion, holiday generation,
- * `.ics` iCalendar import/export, To-Do task projection, and time formatting.
+ * Core Calendar calculation engine: month grid layout, recurrence expansion, `.ics` iCalendar
+ * import/export, theme-colored To-Do task projection, and time formatting.
  */
 object CalendarEngine {
 
@@ -1020,81 +969,6 @@ object CalendarEngine {
     return (0 until safeCount).map { startDay.plusDays(it) }
   }
 
-  /**
-   * Generates built-in annual holidays and seasonal observances for [year].
-   */
-  fun builtInHolidaysForYear(year: Int): List<CalendarEvent> {
-    val holidays = mutableListOf<Triple<Int, Int, Pair<String, String>>>()
-
-    // Fixed-date holidays & observances
-    holidays.add(Triple(1, 1, "New Year's Day" to "First day of the calendar year"))
-    holidays.add(Triple(2, 14, "Valentine's Day" to "Celebration of love and affection"))
-    holidays.add(Triple(3, 17, "St. Patrick's Day" to "Cultural and heritage celebration"))
-    holidays.add(Triple(4, 22, "Earth Day" to "Annual global environmental protection day"))
-    holidays.add(Triple(6, 19, "Juneteenth" to "Freedom and emancipation commemoration"))
-    holidays.add(Triple(6, 21, "June Solstice" to "Astronomical longest day / shortest night"))
-    holidays.add(Triple(7, 4, "Independence Day" to "National Independence Day holiday"))
-    holidays.add(Triple(10, 31, "Halloween" to "All Hallows' Eve celebration"))
-    holidays.add(Triple(11, 11, "Veterans Day" to "Honoring military veterans"))
-    holidays.add(Triple(12, 21, "December Solstice" to "Astronomical winter/summer solstice"))
-    holidays.add(Triple(12, 24, "Christmas Eve" to "Evening before Christmas Day"))
-    holidays.add(Triple(12, 25, "Christmas Day" to "Annual Christmas holiday celebration"))
-    holidays.add(Triple(12, 31, "New Year's Eve" to "Final day of the calendar year"))
-
-    // Nth weekday of month holidays
-    // MLK Day: 3rd Monday in January
-    nthDayOfWeekInMonth(year, 1, Calendar.MONDAY, 3)?.let { d ->
-      holidays.add(Triple(1, d, "Martin Luther King Jr. Day" to "Third Monday of January"))
-    }
-    // Presidents' Day: 3rd Monday in February
-    nthDayOfWeekInMonth(year, 2, Calendar.MONDAY, 3)?.let { d ->
-      holidays.add(Triple(2, d, "Presidents' Day" to "Third Monday of February"))
-    }
-    // Mother's Day: 2nd Sunday in May
-    nthDayOfWeekInMonth(year, 5, Calendar.SUNDAY, 2)?.let { d ->
-      holidays.add(Triple(5, d, "Mother's Day" to "Second Sunday of May"))
-    }
-    // Memorial Day: Last Monday in May
-    lastDayOfWeekInMonth(year, 5, Calendar.MONDAY)?.let { d ->
-      holidays.add(Triple(5, d, "Memorial Day" to "Last Monday of May"))
-    }
-    // Father's Day: 3rd Sunday in June
-    nthDayOfWeekInMonth(year, 6, Calendar.SUNDAY, 3)?.let { d ->
-      holidays.add(Triple(6, d, "Father's Day" to "Third Sunday of June"))
-    }
-    // Labor Day: 1st Monday in September
-    nthDayOfWeekInMonth(year, 9, Calendar.MONDAY, 1)?.let { d ->
-      holidays.add(Triple(9, d, "Labor Day" to "First Monday of September"))
-    }
-    // Indigenous Peoples' Day: 2nd Monday in October
-    nthDayOfWeekInMonth(year, 10, Calendar.MONDAY, 2)?.let { d ->
-      holidays.add(Triple(10, d, "Indigenous Peoples' Day" to "Second Monday of October"))
-    }
-    // Thanksgiving: 4th Thursday in November
-    nthDayOfWeekInMonth(year, 11, Calendar.THURSDAY, 4)?.let { d ->
-      holidays.add(Triple(11, d, "Thanksgiving Day" to "Fourth Thursday of November"))
-    }
-
-    return holidays.map { (month, day, titleAndDesc) ->
-      val calDay = CalendarDay(year, month, day)
-      val idSlug = titleAndDesc.first.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_")
-      CalendarEvent(
-        id = "holiday_${year}_${month}_${day}_$idSlug",
-        title = titleAndDesc.first,
-        description = titleAndDesc.second,
-        location = "Observance",
-        startMillis = calDay.toStartOfDayMillis(),
-        endMillis = calDay.toEndOfDayMillis(),
-        isAllDay = true,
-        category = CalendarCategory.HOLIDAYS,
-        color = CalendarEventColor.BASIL,
-        recurrence = CalendarRecurrence.NONE,
-        reminderMinutesBefore = CalendarReminderOption.NONE.minutesBefore,
-        isBuiltInHoliday = true,
-      )
-    }
-  }
-
   fun nthDayOfWeekInMonth(year: Int, month: Int, dayOfWeek: Int, nth: Int): Int? {
     if (nth < 1 || month !in 1..12) return null
     val maxDays = daysInMonth(year, month)
@@ -1121,12 +995,16 @@ object CalendarEngine {
 
   /**
    * Projects scheduled [TodoItem]s from the To Do tool into [CalendarEvent]s so scheduled tasks
-   * appear seamlessly on the Google Calendar views.
+   * appear seamlessly on the Calendar views and widgets following the active theme color.
    */
   fun projectTodoTasksToCalendarEvents(
     tasks: List<TodoItem>,
     completedTasks: List<TodoItem> = emptyList(),
+    themeColorArgb: Int? = null,
   ): List<CalendarEvent> {
+    val fallbackSwatch = themeColorArgb?.let { CalendarEventColor.closestToArgb(it) }
+      ?: CalendarEventColor.LAVENDER
+
     val activeProjected = tasks.mapNotNull { task ->
       val scheduledAt = task.scheduledAtMillis ?: return@mapNotNull null
       val endAt = task.scheduledEndMillis?.takeIf { it > scheduledAt } ?: (scheduledAt + 1_800_000L)
@@ -1145,8 +1023,7 @@ object CalendarEngine {
         startMillis = scheduledAt,
         endMillis = endAt,
         isAllDay = false,
-        category = CalendarCategory.TASKS,
-        color = CalendarEventColor.LAVENDER,
+        color = fallbackSwatch,
         recurrence = calRecurrence,
         customRecurrence = customRecurrence,
         reminderMinutesBefore = CalendarReminderOption.NONE.minutesBefore,
@@ -1166,8 +1043,7 @@ object CalendarEngine {
         startMillis = scheduledAt,
         endMillis = endAt,
         isAllDay = false,
-        category = CalendarCategory.TASKS,
-        color = CalendarEventColor.GRAPHITE,
+        color = fallbackSwatch,
         recurrence = CalendarRecurrence.NONE,
         reminderMinutesBefore = CalendarReminderOption.NONE.minutesBefore,
         linkedTodoTaskId = task.id,
@@ -1369,22 +1245,23 @@ object CalendarEngine {
 
   /**
    * Returns all event occurrences on [day], sorted with all-day events first and then chronologically by start time.
-   * Local Toolbox events/holidays/tasks are filtered by [enabledCategories], whereas synced device calendar events
-   * are filtered independently by [enabledDeviceCalendarIds] (when non-null).
+   * Projected To-Do tasks are filtered by [showTodos], whereas synced device calendar events are filtered
+   * independently by [enabledDeviceCalendarIds] (when non-null).
    */
   fun occurrencesForDay(
     events: List<CalendarEvent>,
     day: CalendarDay,
-    enabledCategories: Set<CalendarCategory> = CalendarCategory.entries.toSet(),
+    showTodos: Boolean = true,
     enabledDeviceCalendarIds: Set<Long>? = null,
   ): List<CalendarEventOccurrence> {
     return events
       .asSequence()
       .filter { event ->
-        if (event.isDeviceCalendarEvent) {
-          enabledDeviceCalendarIds == null || event.deviceCalendarId in enabledDeviceCalendarIds
-        } else {
-          event.category in enabledCategories
+        when {
+          event.isTodoTask -> showTodos
+          event.isDeviceCalendarEvent ->
+            enabledDeviceCalendarIds == null || event.deviceCalendarId in enabledDeviceCalendarIds
+          else -> true
         }
       }
       .mapNotNull { event -> occurrenceForDay(event, day) }
@@ -1402,11 +1279,11 @@ object CalendarEngine {
   fun occurrencesForDays(
     events: List<CalendarEvent>,
     days: List<CalendarDay>,
-    enabledCategories: Set<CalendarCategory> = CalendarCategory.entries.toSet(),
+    showTodos: Boolean = true,
     enabledDeviceCalendarIds: Set<Long>? = null,
   ): Map<CalendarDay, List<CalendarEventOccurrence>> {
     return days.associateWith { day ->
-      occurrencesForDay(events, day, enabledCategories, enabledDeviceCalendarIds)
+      occurrencesForDay(events, day, showTodos, enabledDeviceCalendarIds)
     }
   }
 
@@ -1432,7 +1309,7 @@ object CalendarEngine {
     anchorDay: CalendarDay = CalendarDay.today(),
     today: CalendarDay = CalendarDay.today(),
     nowMillis: Long = System.currentTimeMillis(),
-    enabledCategories: Set<CalendarCategory> = CalendarCategory.entries.toSet(),
+    showTodos: Boolean = true,
     horizonDays: Int = 60,
     enabledDeviceCalendarIds: Set<Long>? = null,
   ): Map<CalendarDay, List<CalendarEventOccurrence>> {
@@ -1452,7 +1329,7 @@ object CalendarEngine {
     val result = LinkedHashMap<CalendarDay, List<CalendarEventOccurrence>>()
     for (day in candidateDays) {
       val upcomingForDay = filterUpcomingOccurrences(
-        occurrences = occurrencesForDay(events, day, enabledCategories, enabledDeviceCalendarIds),
+        occurrences = occurrencesForDay(events, day, showTodos, enabledDeviceCalendarIds),
         today = today,
         nowMillis = nowMillis,
       )
@@ -1464,27 +1341,24 @@ object CalendarEngine {
   }
 
   /**
-   * Searches events matching [query], optional [categoryFilter], optional [deviceCalendarIdFilter],
+   * Searches events matching [query], optional [todosOnly], optional [deviceCalendarIdFilter],
    * and optional [favoritesOnly] flag.
    */
   fun searchEvents(
     events: List<CalendarEvent>,
     query: String,
-    categoryFilter: CalendarCategory? = null,
+    todosOnly: Boolean = false,
     favoritesOnly: Boolean = false,
     deviceCalendarIdFilter: Long? = null,
   ): List<CalendarEvent> {
     val trimmed = query.trim().lowercase(Locale.ROOT)
     val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val seenHolidayTitles = mutableSetOf<String>()
     val seenRecurringDeviceEvents = mutableSetOf<String>()
     return events
       .filter { event ->
         if (favoritesOnly && !event.isFavorite) return@filter false
+        if (todosOnly && !event.isTodoTask) return@filter false
         if (deviceCalendarIdFilter != null && event.deviceCalendarId != deviceCalendarIdFilter) return@filter false
-        if (categoryFilter != null && (event.isDeviceCalendarEvent || event.category != categoryFilter)) {
-          return@filter false
-        }
         if (tokens.isEmpty()) return@filter true
         val searchable = buildString {
           append(event.title.lowercase(Locale.ROOT))
@@ -1497,10 +1371,10 @@ object CalendarEngine {
           append(' ')
           append(event.deviceAccountName.orEmpty().lowercase(Locale.ROOT))
           append(' ')
-          append(event.category.displayName.lowercase(Locale.ROOT))
-          append(' ')
-          append(event.color.displayName.lowercase(Locale.ROOT))
-          append(' ')
+          if (!event.isTodoTask) {
+            append(event.color.displayName.lowercase(Locale.ROOT))
+            append(' ')
+          }
           append(event.startDay.monthFullName.lowercase(Locale.ROOT))
           append(' ')
           append(event.startDay.dateKey)
@@ -1517,11 +1391,10 @@ object CalendarEngine {
           .thenBy { it.title.lowercase(Locale.ROOT) }
       )
       .filter { event ->
-        when {
-          event.isBuiltInHoliday -> seenHolidayTitles.add(event.title.lowercase(Locale.ROOT))
-          event.isDeviceCalendarEvent && event.isRecurring ->
-            seenRecurringDeviceEvents.add("${event.deviceCalendarId}_${event.deviceEventId}")
-          else -> true
+        if (event.isDeviceCalendarEvent && event.isRecurring) {
+          seenRecurringDeviceEvents.add("${event.deviceCalendarId}_${event.deviceEventId}")
+        } else {
+          true
         }
       }
   }
@@ -1598,7 +1471,11 @@ object CalendarEngine {
       appendLine(event.title)
       appendLine("Date: ${formatDayHeader(event.startDay)}")
       appendLine("Time: ${formatTimeRange(event.startMillis, event.endMillis, event.isAllDay)}")
-      appendLine("Calendar: ${event.calendarSourceLabel} (${event.color.displayName})")
+      if (event.isTodoTask) {
+        appendLine("Calendar: ${event.calendarSourceLabel}")
+      } else {
+        appendLine("Calendar: ${event.calendarSourceLabel} (${event.color.displayName})")
+      }
       if (event.isRecurring) {
         appendLine("Repeats: ${event.recurrenceLabel}")
       }
@@ -1630,23 +1507,24 @@ object CalendarEngine {
   }
 
   /**
-   * Resolves the default target device calendar ID when creating a new event (`null` = Toolbox Local).
+   * Resolves the default target writable device calendar ID when creating a new event.
    */
   fun resolveDefaultTargetDeviceCalendarId(
     preferredId: Long?,
     writableCalendars: List<DeviceCalendarInfo>,
     enabledDeviceCalendarIds: Set<Long>,
-    syncEnabled: Boolean,
+    syncEnabled: Boolean = true,
   ): Long? {
-    if (!syncEnabled || writableCalendars.isEmpty()) return null
-    if (preferredId == TARGET_CALENDAR_LOCAL_ID) return null
+    if (writableCalendars.isEmpty()) return null
     if (preferredId != null && preferredId > 0L) {
       val explicit = writableCalendars.firstOrNull { it.id == preferredId }
       if (explicit != null) return explicit.id
     }
-    return writableCalendars.firstOrNull { it.id in enabledDeviceCalendarIds && it.isPrimary }?.id
-      ?: writableCalendars.firstOrNull { it.id in enabledDeviceCalendarIds }?.id
-      ?: writableCalendars.firstOrNull { it.isPrimary }?.id
+    if (syncEnabled) {
+      writableCalendars.firstOrNull { it.id in enabledDeviceCalendarIds && it.isPrimary }?.let { return it.id }
+      writableCalendars.firstOrNull { it.id in enabledDeviceCalendarIds }?.let { return it.id }
+    }
+    return writableCalendars.firstOrNull { it.isPrimary }?.id
       ?: writableCalendars.first().id
   }
 
@@ -1797,23 +1675,6 @@ object CalendarEngine {
     }
   }
 
-  fun inferCategoryForDeviceCalendar(
-    calendarName: String,
-    title: String = "",
-  ): CalendarCategory {
-    val combined = "${calendarName.lowercase(Locale.ROOT)} ${title.lowercase(Locale.ROOT)}"
-    return when {
-      combined.contains("birthday") -> CalendarCategory.BIRTHDAYS
-      combined.contains("holiday") || combined.contains("observance") -> CalendarCategory.HOLIDAYS
-      combined.contains("work") || combined.contains("office") -> CalendarCategory.WORK
-      combined.contains("health") || combined.contains("fitness") || combined.contains("workout") ->
-        CalendarCategory.HEALTH
-      combined.contains("travel") || combined.contains("flight") || combined.contains("trip") ->
-        CalendarCategory.TRAVEL
-      else -> CalendarCategory.PERSONAL
-    }
-  }
-
   /**
    * Exports a list of [CalendarEvent]s into a standard RFC 5545 iCalendar (`.ics`) string.
    */
@@ -1822,7 +1683,7 @@ object CalendarEngine {
     return buildString {
       appendLine("BEGIN:VCALENDAR")
       appendLine("VERSION:2.0")
-      appendLine("PRODID:-//Toolbox//Offline Calendar 1.0//EN")
+      appendLine("PRODID:-//Toolbox//Calendar 1.0//EN")
       appendLine("CALSCALE:GREGORIAN")
       for (event in events) {
         appendLine("BEGIN:VEVENT")
@@ -1859,7 +1720,9 @@ object CalendarEngine {
         if (event.location.isNotBlank()) {
           appendLine("LOCATION:${escapeIcsText(event.location)}")
         }
-        appendLine("CATEGORIES:${event.category.name}")
+        if (!event.deviceCalendarName.isNullOrBlank()) {
+          appendLine("CATEGORIES:${escapeIcsText(event.deviceCalendarName)}")
+        }
         appendLine("X-TOOLBOX-COLOR:${event.color.name}")
         val rrule = toRruleString(event)
         if (!rrule.isNullOrBlank()) {
@@ -1889,7 +1752,7 @@ object CalendarEngine {
     var endMillis: Long? = null
     var endIsDateOnly = false
     var isAllDay = false
-    var category = CalendarCategory.PERSONAL
+    var calendarLabel: String? = null
     var color: CalendarEventColor? = null
     var rawRrule: String? = null
 
@@ -1905,7 +1768,7 @@ object CalendarEngine {
           endMillis = null
           endIsDateOnly = false
           isAllDay = false
-          category = CalendarCategory.PERSONAL
+          calendarLabel = null
           color = null
           rawRrule = null
         }
@@ -1929,7 +1792,7 @@ object CalendarEngine {
             } else {
               endMillis?.takeIf { it >= resolvedStart } ?: (resolvedStart + 3_600_000L)
             }
-            val resolvedColor = color ?: category.defaultColorSwatch
+            val resolvedColor = color ?: CalendarEventColor.PEACOCK
             val (parsedRecurrence, parsedCustomRecurrence) = CustomRecurrenceEngine.parseRrule(
               rrule = rawRrule,
               startDay = CalendarDay.fromMillis(resolvedStart),
@@ -1943,10 +1806,10 @@ object CalendarEngine {
                 startMillis = resolvedStart,
                 endMillis = resolvedEnd,
                 isAllDay = isAllDay,
-                category = category,
                 color = resolvedColor,
                 recurrence = parsedRecurrence,
                 customRecurrence = parsedCustomRecurrence,
+                deviceCalendarName = calendarLabel,
               )
             )
           }
@@ -1963,7 +1826,7 @@ object CalendarEngine {
               "SUMMARY" -> summary = rawVal
               "DESCRIPTION" -> description = rawVal
               "LOCATION" -> location = rawVal
-              "CATEGORIES" -> category = CalendarCategory.fromNameOrDefault(rawVal.substringBefore(','))
+              "CATEGORIES" -> calendarLabel = rawVal.substringBefore(',').trim().takeIf { it.isNotEmpty() }
               "X-TOOLBOX-COLOR" -> color = CalendarEventColor.fromNameOrDefault(rawVal)
               "DTSTART" -> {
                 val parsed = parseIcsDateTime(rawVal, rawKey.contains("VALUE=DATE"))
@@ -2034,10 +1897,6 @@ object CalendarEngine {
 
   /**
    * Evaluates a fired reminder alarm against the active events in [repository].
-   * If the event still exists, has reminders enabled, matches [triggerMillis] (when provided),
-   * and has not yet been notified for that trigger timestamp, marks it notified in [repository]
-   * and returns the updated [CalendarEvent]. Returns `null` if the event was deleted, had its
-   * reminder disabled, was rescheduled to a different trigger time, or was already notified.
    */
   fun consumeScheduledEventAlarm(
     repository: CalendarRepository,
@@ -2066,8 +1925,7 @@ object CalendarEngine {
 }
 
 /**
- * Notification and [AlarmManager] helper for scheduling exact event reminders and posting
- * Google Calendar-style reminder notifications when an event is about to begin.
+ * Notification and [AlarmManager] helper retained for cleaning up legacy event alarms and test reminders.
  */
 object CalendarNotificationHelper {
 
@@ -2169,7 +2027,7 @@ object CalendarNotificationHelper {
         NotificationCompat.BigTextStyle()
           .setBigContentTitle(event.title)
           .bigText(contentText)
-          .setSummaryText(event.category.displayName)
+          .setSummaryText(event.calendarSourceLabel)
       )
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setCategory(NotificationCompat.CATEGORY_EVENT)
@@ -2302,8 +2160,7 @@ object CalendarNotificationHelper {
 }
 
 /**
- * BroadcastReceiver that fires when a scheduled [CalendarEvent] reminder reaches its trigger time,
- * or reschedules active calendar reminders on device boot, time/timezone changes, or app updates.
+ * BroadcastReceiver that refreshes Calendar widgets on device boot, time/timezone changes, or app updates.
  */
 class CalendarAlarmReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent?) {
@@ -2347,7 +2204,8 @@ class CalendarAlarmReceiver : BroadcastReceiver() {
 
 /**
  * Helper for querying, inserting, updating, and deleting events in Android's system
- * [CalendarContract] provider (`READ_CALENDAR` / `WRITE_CALENDAR`), bridged with [AppPermission.CALENDAR].
+ * [CalendarContract] provider (`READ_CALENDAR` / `WRITE_CALENDAR`), bridged with [AppPermission.CALENDAR]
+ * and gated on explicit user authorization in the Calendar tool.
  */
 object DeviceCalendarHelper {
 
@@ -2412,6 +2270,18 @@ object DeviceCalendarHelper {
   fun hasWritePermission(context: Context): Boolean {
     return NavigationPreferencesBridge.isPermissionGranted(AppPermission.CALENDAR) &&
       hasOsWritePermission(context)
+  }
+
+  /**
+   * Returns `true` only when the user has explicitly provided device calendar access in the
+   * Calendar tool AND both Toolbox's [AppPermission.CALENDAR] setting and Android's `READ_CALENDAR`
+   * runtime permission are granted.
+   */
+  fun isAccessAuthorized(
+    context: Context,
+    repository: CalendarRepository? = SharedPreferencesCalendarRepository(context),
+  ): Boolean {
+    return (repository?.isDeviceCalendarAccessGranted() ?: false) && hasReadPermission(context)
   }
 
   private fun recordUsageThrottled(
@@ -2661,7 +2531,6 @@ object DeviceCalendarHelper {
       rawInstances.map { inst ->
         val calInfo = calendarsById[inst.calendarId]
         val calName = calInfo?.displayName ?: "Device Calendar"
-        val category = CalendarEngine.inferCategoryForDeviceCalendar(calName, inst.title)
         val swatch = CalendarEventColor.closestToArgb(inst.displayColorArgb)
         val reminderMins = if (inst.hasAlarm) {
           reminderMinutesMap[inst.eventId] ?: CalendarReminderOption.THIRTY_MINUTES.minutesBefore
@@ -2681,7 +2550,6 @@ object DeviceCalendarHelper {
           startMillis = inst.startMillis,
           endMillis = inst.endMillis,
           isAllDay = inst.isAllDay,
-          category = category,
           color = swatch,
           recurrence = parsedRecurrence,
           customRecurrence = parsedCustomRecurrence,
@@ -2703,7 +2571,7 @@ object DeviceCalendarHelper {
 
   /**
    * Convenience helper for [CalendarWidgets] and [SearchEngine] that loads all enabled device calendar
-   * events across [years].
+   * events across [years] when the user has explicitly authorized device calendar access.
    */
   fun queryEventsForYears(
     context: Context,
@@ -2712,6 +2580,7 @@ object DeviceCalendarHelper {
     tool: Tool = Tool.CALENDAR,
   ): List<CalendarEvent> {
     if (years.isEmpty()) return emptyList()
+    if (repository?.isDeviceCalendarAccessGranted() == false) return emptyList()
     if (repository?.getSyncDeviceCalendars() == false) return emptyList()
     if (!hasReadPermission(context)) return emptyList()
 

@@ -1508,4 +1508,46 @@ class TodoListTest {
       afterDailyComplete.tasks.single().scheduledAtMillis,
     )
   }
+
+  @Test
+  fun scheduleAndRepeatQuickPresets_matchGroupedPillSpec() {
+    assertEquals(3, TODO_SCHEDULE_PRESET_GROUPS.size)
+
+    val minHrGroup = TODO_SCHEDULE_PRESET_GROUPS[0]
+    assertEquals("Minutes / Hours", minHrGroup.title)
+    assertEquals(
+      listOf("15 min", "20 min", "30 min", "1 hr", "2 hr", "4 hr"),
+      minHrGroup.presets.map { it.label },
+    )
+
+    val dayWkGroup = TODO_SCHEDULE_PRESET_GROUPS[1]
+    assertEquals("Days / Weeks", dayWkGroup.title)
+    assertEquals(
+      listOf("1 day", "3 days", "5 days", "1 wk", "2 wks", "3 wks"),
+      dayWkGroup.presets.map { it.label },
+    )
+
+    val monthGroup = TODO_SCHEDULE_PRESET_GROUPS[2]
+    assertEquals("Months", monthGroup.title)
+    assertEquals(
+      listOf("1 mo", "2 mo", "3 mo", "4 mo", "6 mo"),
+      monthGroup.presets.map { it.label },
+    )
+
+    assertEquals(
+      listOf("Does not repeat", "Daily", "Weekly", "Monthly", "Custom"),
+      TodoRepeatQuickPreset.entries.map { it.label },
+    )
+
+    assertEquals(TodoRepeatQuickPreset.DOES_NOT_REPEAT, TodoRepeatQuickPreset.activePresetFor(null))
+    assertEquals(TodoRepeatQuickPreset.DAILY, TodoRepeatQuickPreset.activePresetFor(TodoRecurrenceRule.DAILY))
+    assertEquals(TodoRepeatQuickPreset.WEEKLY, TodoRepeatQuickPreset.activePresetFor(TodoRecurrenceRule.WEEKLY))
+    assertEquals(TodoRepeatQuickPreset.MONTHLY, TodoRepeatQuickPreset.activePresetFor(TodoRecurrenceRule.MONTHLY))
+
+    val explicitCustomDaily = TodoRecurrenceRule.fromCustomRecurrenceRule(
+      CustomRecurrenceRule(interval = 1, frequency = CustomRecurrenceFrequency.DAY),
+    )
+    assertEquals(TodoRepeatQuickPreset.CUSTOM, TodoRepeatQuickPreset.activePresetFor(explicitCustomDaily))
+    assertEquals(TodoRepeatQuickPreset.CUSTOM, TodoRepeatQuickPreset.activePresetFor(TodoRecurrenceRule.YEARLY))
+  }
 }

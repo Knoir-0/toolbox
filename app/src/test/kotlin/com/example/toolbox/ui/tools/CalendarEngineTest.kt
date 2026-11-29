@@ -128,74 +128,160 @@ class CalendarEngineTest {
   }
 
   @Test
-  fun builtInHolidaysForYear_includesFixedAndCalculatedHolidays_andDoesNotDuplicateAcrossYears() {
-    val holidays2025 = CalendarEngine.builtInHolidaysForYear(2025)
-    val holidays2026 = CalendarEngine.builtInHolidaysForYear(2026)
-    val holidays2027 = CalendarEngine.builtInHolidaysForYear(2027)
-    assertTrue(holidays2026.isNotEmpty())
-    assertTrue(holidays2026.any { it.title == "New Year's Day" && it.startDay == CalendarDay(2026, 1, 1) })
-    // Thanksgiving 2026 is the 4th Thursday of November -> Nov 26, 2026
-    assertTrue(holidays2026.any { it.title == "Thanksgiving Day" && it.startDay == CalendarDay(2026, 11, 26) })
-    assertTrue(
-      holidays2026.all {
-        it.isBuiltInHoliday &&
-          it.isAllDay &&
-          it.category == CalendarCategory.HOLIDAYS &&
-          it.recurrence == CalendarRecurrence.NONE
-      }
+  fun deviceCalendarAccessGate_blocksWidgetsAndSearchUntilGranted() {
+    val day = CalendarDay(2026, 11, 23)
+    val event = CalendarEvent(
+      id = "locked_ev_1",
+      title = "Confidential Sync",
+      startMillis = day.withTime(11, 0),
+      endMillis = day.withTime(12, 0),
+      deviceCalendarId = 10L,
+      deviceEventId = 100L,
+      deviceCalendarName = "Work",
+      isPreExpandedInstance = true,
     )
+    val task = TodoItem(
+      id = "locked_todo_1",
+      title = "Pay invoice",
+      scheduledAtMillis = day.withTime(13, 0),
+    )
+    val lockedRepo = InMemoryCalendarRepository(
+      initialEvents = listOf(event),
+      initialDeviceCalendarAccessGranted = false,
+    )
+    val todoRepo = InMemoryTodoListRepository(initialTasks = listOf(task))
 
-    // Combining adjacent years must never produce duplicate holiday occurrences on the same date
-    val combinedHolidays = holidays2025 + holidays2026 + holidays2027
-    val newYears2026Occurrences = CalendarEngine.occurrencesForDay(
-      events = combinedHolidays,
-      day = CalendarDay(2026, 1, 1),
+    // 1. Before user grants access, Calendar widgets and Universal Search expose 0 calendar events
+    val lockedScheduleState = CalendarWidgets.resolveWidgetState(
+      context = null,
+      calendarRepository = lockedRepo,
+      todoRepository = todoRepo,
+      focusedDayOverride = day,
+      todayOverride = day,
     )
-    assertEquals(1, newYears2026Occurrences.size)
-    assertEquals("New Year's Day", newYears2026Occurrences.first().event.title)
+    assertTrue(lockedScheduleState.occurrences.isEmpty())
 
-    val christmas2026Occurrences = CalendarEngine.occurrencesForDay(
-      events = combinedHolidays,
-      day = CalendarDay(2026, 12, 25),
+    val lockedMonthState = CalendarWidgets.resolveMonthWidgetState(
+      context = null,
+      calendarRepository = lockedRepo,
+      todoRepository = todoRepo,
+      focusedMonthDayOverride = day,
+      todayOverride = day,
     )
-    assertEquals(1, christmas2026Occurrences.size)
-    assertEquals("Christmas Day", christmas2026Occurrences.first().event.title)
+    assertEquals(0, lockedMonthState.totalMonthOccurrences)
+
+    val lockedSearchResults = SearchEngine.search(
+      query = "Confidential Sync",
+      dataSources = SearchDataSources(
+        calendarRepository = lockedRepo,
+        deviceCalendarEvents = listOf(event),
+      ),
+    )
+    assertTrue(lockedSearchResults.none { it.resultType == SearchResultType.CALENDAR_EVENT })
+
+    // 2. Once the user grants access, events and To Do tasks become visible
+    lockedRepo.setDeviceCalendarAccessGranted(true)
+    val unlockedScheduleState = CalendarWidgets.resolveWidgetState(
+      context = null,
+      calendarRepository = lockedRepo,
+      todoRepository = todoRepo,
+      focusedDayOverride = day,
+      todayOverride = day,
+    )
+    assertEquals(2, unlockedScheduleState.occurrences.size)
+
+    val unlockedSearchResults = SearchEngine.search(
+      query = "Confidential Sync",
+      dataSources = SearchDataSources(
+        calendarRepository = lockedRepo,
+        deviceCalendarEvents = listOf(event),
+      ),
+    )
+    assertTrue(unlockedSearchResults.any { it.resultType == SearchResultType.CALENDAR_EVENT })
   }
 
   @Test
-  fun projectTodoTasksToCalendarEvents_mapsScheduledTasksToCalendarEvents() {
+  fun projectTodoTasksToCalendarEvents_mapsScheduledTasksAndFollowsThemeColor() {
     val day = CalendarDay(2026, 11, 23)
-    val task = TodoItem(
+    val activeTask = TodoItem(
       id = "task_123",
       title = "Submit Q4 tax estimate",
       notes = "Include form 1040-ES",
       scheduledAtMillis = day.withTime(14, 0),
       recurrenceRule = TodoRecurrenceRule.WEEKLY,
     )
-    val projected = CalendarEngine.projectTodoTasksToCalendarEvents(listOf(task))
-    assertEquals(1, projected.size)
-    val calEvent = projected.first()
-    assertEquals("Submit Q4 tax estimate", calEvent.title)
-    assertEquals(CalendarCategory.TASKS, calEvent.category)
-    assertEquals(CalendarRecurrence.WEEKLY, calEvent.recurrence)
-    assertEquals("task_123", calEvent.linkedTodoTaskId)
+    val completedTask = TodoItem(
+      id = "task_456",
+      title = "Review receipts",
+      notes = "Done",
+      scheduledAtMillis = day.withTime(16, 0),
+    )
+    // Theme primary set to a warm Tomato-red (#D50000) -> both active & completed To Do tasks follow theme color
+    val tomatoThemeArgb = 0xFFD50000.toInt()
+    val projected = CalendarEngine.projectTodoTasksToCalendarEvents(
+      tasks = listOf(activeTask),
+      completedTasks = listOf(completedTask),
+      themeColorArgb = tomatoThemeArgb,
+    )
+    assertEquals(2, projected.size)
+
+    val activeEvent = projected[0]
+    assertEquals("Submit Q4 tax estimate", activeEvent.title)
+    assertTrue(activeEvent.isTodoTask)
+    assertEquals("To Do Tasks", activeEvent.calendarSourceLabel)
+    assertEquals(CalendarEventColor.TOMATO, activeEvent.color)
+    assertEquals(CalendarRecurrence.WEEKLY, activeEvent.recurrence)
+    assertEquals("task_123", activeEvent.linkedTodoTaskId)
+
+    val completedEvent = projected[1]
+    assertTrue(completedEvent.isTodoTask)
+    assertTrue(completedEvent.isCompletedTask)
+    assertEquals(CalendarEventColor.TOMATO, completedEvent.color)
+
+    // Filtering showTodos = false hides To Do tasks while keeping device calendar events
+    val deviceEv = CalendarEvent(
+      id = "dev_ev_1",
+      title = "Dentist",
+      startMillis = day.withTime(10, 0),
+      endMillis = day.withTime(11, 0),
+      deviceCalendarId = 5L,
+      deviceEventId = 50L,
+      deviceCalendarName = "Personal",
+      isPreExpandedInstance = true,
+    )
+    val withTodos = CalendarEngine.occurrencesForDay(
+      events = listOf(deviceEv) + projected,
+      day = day,
+      showTodos = true,
+      enabledDeviceCalendarIds = setOf(5L),
+    )
+    assertEquals(3, withTodos.size)
+
+    val withoutTodos = CalendarEngine.occurrencesForDay(
+      events = listOf(deviceEv) + projected,
+      day = day,
+      showTodos = false,
+      enabledDeviceCalendarIds = setOf(5L),
+    )
+    assertEquals(1, withoutTodos.size)
+    assertEquals("Dentist", withoutTodos.single().event.title)
   }
 
   @Test
-  fun exportAndImportIcs_roundTripsEventsWithColorsCategoriesAndRecurrence() {
+  fun exportAndImportIcs_roundTripsEventsWithColorsCalendarNamesAndRecurrence() {
     val day = CalendarDay(2026, 11, 24)
     val original = listOf(
       CalendarEvent(
         id = "ics_1",
         title = "Architecture Review",
-        description = "Discuss offline calendar sync",
+        description = "Discuss device calendar sync",
         location = "Building 4",
         startMillis = day.withTime(13, 30),
         endMillis = day.withTime(15, 0),
         isAllDay = false,
-        category = CalendarCategory.WORK,
         color = CalendarEventColor.BLUEBERRY,
         recurrence = CalendarRecurrence.BIWEEKLY,
+        deviceCalendarName = "Work",
       ),
       CalendarEvent(
         id = "ics_2",
@@ -205,9 +291,9 @@ class CalendarEngineTest {
         startMillis = day.toStartOfDayMillis(),
         endMillis = day.toEndOfDayMillis(),
         isAllDay = true,
-        category = CalendarCategory.TRAVEL,
         color = CalendarEventColor.TANGERINE,
         recurrence = CalendarRecurrence.YEARLY,
+        deviceCalendarName = "Travel",
       ),
     )
 
@@ -220,20 +306,20 @@ class CalendarEngineTest {
     assertEquals(2, imported.size)
     assertEquals("Architecture Review", imported[0].title)
     assertEquals("Building 4", imported[0].location)
-    assertEquals(CalendarCategory.WORK, imported[0].category)
+    assertEquals("Work", imported[0].calendarSourceLabel)
     assertEquals(CalendarEventColor.BLUEBERRY, imported[0].color)
     assertEquals(CalendarRecurrence.BIWEEKLY, imported[0].recurrence)
     assertFalse(imported[0].isAllDay)
 
     assertEquals("Company Offsite", imported[1].title)
     assertTrue(imported[1].isAllDay)
-    assertEquals(CalendarCategory.TRAVEL, imported[1].category)
+    assertEquals("Travel", imported[1].calendarSourceLabel)
     assertEquals(CalendarEventColor.TANGERINE, imported[1].color)
     assertEquals(CalendarRecurrence.YEARLY, imported[1].recurrence)
   }
 
   @Test
-  fun dataBackupAndSearchIntegration_persistsAndFindsCalendarEvents() {
+  fun dataBackupAndSearchIntegration_persistsViewPreferencesAndFindsDeviceCalendarEvents() {
     val day = CalendarDay(2026, 11, 23)
     val event = CalendarEvent(
       id = "ev_dentist",
@@ -242,16 +328,18 @@ class CalendarEngineTest {
       location = "Main Street Clinic",
       startMillis = day.withTime(11, 0),
       endMillis = day.withTime(12, 0),
-      category = CalendarCategory.HEALTH,
       color = CalendarEventColor.SAGE,
       isFavorite = true,
+      deviceCalendarId = 1L,
+      deviceEventId = 77L,
+      deviceCalendarName = "Health",
     )
     val sourceRepo = InMemoryCalendarRepository(
       initialEvents = listOf(event),
       initialViewMode = CalendarViewMode.WEEK,
     )
 
-    // Universal Search Engine integration
+    // Universal Search Engine integration (with no built-in internal holidays)
     val searchResults = SearchEngine.search(
       query = "Dental Cleaning",
       dataSources = SearchDataSources(calendarRepository = sourceRepo),
@@ -263,13 +351,16 @@ class CalendarEngineTest {
           it.title == "Dental Cleaning Appointment"
       }
     )
+    val holidayResults = SearchEngine.search(
+      query = "New Year's Day",
+      dataSources = SearchDataSources(calendarRepository = sourceRepo),
+    )
+    assertTrue(holidayResults.none { it.resultType == SearchResultType.CALENDAR_EVENT })
 
     // Full app JSON data backup & restore round-trip
     val json = exportDataToJson(ToolboxDataRepositories(calendarRepository = sourceRepo))
     val targetRepo = InMemoryCalendarRepository()
     assertTrue(importDataFromJson(json, ToolboxDataRepositories(calendarRepository = targetRepo)))
-    assertEquals(1, targetRepo.loadEvents().size)
-    assertEquals("Dental Cleaning Appointment", targetRepo.loadEvents().first().title)
     assertEquals(CalendarViewMode.WEEK, targetRepo.getViewMode())
   }
 
@@ -305,7 +396,6 @@ class CalendarEngineTest {
     )
     val repo = InMemoryCalendarRepository(
       initialEvents = listOf(pastDayEvent, pastTodayEvent, upcomingTodayEvent, tomorrowEvent),
-      initialShowHolidays = false,
     )
 
     val state = CalendarWidgets.resolveWidgetState(
@@ -350,7 +440,6 @@ class CalendarEngineTest {
     )
     val repo = InMemoryCalendarRepository(
       initialEvents = listOf(event1, event2),
-      initialShowHolidays = false,
     )
 
     val monthState = CalendarWidgets.resolveMonthWidgetState(
@@ -514,7 +603,7 @@ class CalendarEngineTest {
     val customEnabled = CalendarEngine.resolveActiveDeviceCalendarIds(calendars, storedEnabledIds = setOf(20L, 30L))
     assertEquals(setOf(20L, 30L), customEnabled)
 
-    // Default target resolution respects primary writable calendar & TARGET_CALENDAR_LOCAL_ID override
+    // Default target resolution picks primary writable device calendar (10L) or explicit preferred calendar (20L)
     val writable = calendars.filter { it.isWritable }
     assertEquals(
       10L,
@@ -525,9 +614,10 @@ class CalendarEngineTest {
         syncEnabled = true,
       ),
     )
-    assertNull(
+    assertEquals(
+      20L,
       CalendarEngine.resolveDefaultTargetDeviceCalendarId(
-        preferredId = TARGET_CALENDAR_LOCAL_ID,
+        preferredId = 20L,
         writableCalendars = writable,
         enabledDeviceCalendarIds = defaultEnabled,
         syncEnabled = true,
@@ -542,7 +632,6 @@ class CalendarEngineTest {
       title = "Eng Standup",
       startMillis = day1.withTime(9, 0),
       endMillis = day1.withTime(9, 30),
-      category = CalendarCategory.WORK,
       color = CalendarEventColor.BLUEBERRY,
       recurrence = CalendarRecurrence.DAILY,
       deviceCalendarId = 20L,
@@ -558,11 +647,11 @@ class CalendarEngineTest {
     )
     val allInstances = listOf(inst1, inst2)
 
-    // Even when all local Toolbox categories are unchecked (emptySet()), enabled device calendar 20L still renders!
+    // Even when To Do tasks are unchecked (showTodos = false), enabled device calendar 20L still renders!
     val day2Occs = CalendarEngine.occurrencesForDay(
       events = allInstances,
       day = day2,
-      enabledCategories = emptySet(),
+      showTodos = false,
       enabledDeviceCalendarIds = setOf(20L),
     )
     assertEquals(1, day2Occs.size)
@@ -572,7 +661,7 @@ class CalendarEngineTest {
     val hiddenOccs = CalendarEngine.occurrencesForDay(
       events = allInstances,
       day = day2,
-      enabledCategories = CalendarCategory.entries.toSet(),
+      showTodos = true,
       enabledDeviceCalendarIds = setOf(10L),
     )
     assertTrue(hiddenOccs.isEmpty())

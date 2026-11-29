@@ -168,14 +168,18 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:orientation="vertical"
-                    android:padding="10dp">
+                    android:orientation="vertical">
 
                     <LinearLayout
+                        android:id="@+id/widget_plant_schedule_planting_header_row"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:orientation="horizontal"
+                        android:paddingStart="10dp"
+                        android:paddingTop="9dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="4dp">
 
                         <ImageView
                             android:id="@+id/widget_plant_schedule_planting_dot"
@@ -208,16 +212,42 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <TextView
-                        android:id="@+id/widget_plant_schedule_planting_list"
+                    <FrameLayout
                         android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:layout_marginTop="6dp"
-                        android:ellipsize="end"
-                        android:lineSpacingExtra="2dp"
-                        android:text="No scheduled plantings"
-                        android:textColor="#FFE7E1E6"
-                        android:textSize="12sp" />
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:paddingBottom="2dp">
+
+                        <ListView
+                            android:id="@+id/widget_plant_schedule_planting_list_view"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:cacheColorHint="@android:color/transparent"
+                            android:clipToPadding="false"
+                            android:divider="@android:color/transparent"
+                            android:dividerHeight="0dp"
+                            android:fadeScrollbars="true"
+                            android:listSelector="@android:color/transparent"
+                            android:paddingStart="10dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="8dp"
+                            android:scrollbars="vertical" />
+
+                        <TextView
+                            android:id="@+id/widget_plant_schedule_planting_list"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:ellipsize="end"
+                            android:lineSpacingExtra="2dp"
+                            android:paddingStart="10dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="No scheduled plantings"
+                            android:textColor="#FFCDC4CF"
+                            android:textSize="12sp" />
+                    </FrameLayout>
                 </LinearLayout>
             </FrameLayout>
 
@@ -240,14 +270,18 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:orientation="vertical"
-                    android:padding="10dp">
+                    android:orientation="vertical">
 
                     <LinearLayout
+                        android:id="@+id/widget_plant_schedule_harvest_header_row"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:orientation="horizontal"
+                        android:paddingStart="10dp"
+                        android:paddingTop="9dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="4dp">
 
                         <ImageView
                             android:id="@+id/widget_plant_schedule_harvest_dot"
@@ -280,16 +314,42 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <TextView
-                        android:id="@+id/widget_plant_schedule_harvest_list"
+                    <FrameLayout
                         android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:layout_marginTop="6dp"
-                        android:ellipsize="end"
-                        android:lineSpacingExtra="2dp"
-                        android:text="No scheduled harvests"
-                        android:textColor="#FFE7E1E6"
-                        android:textSize="12sp" />
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:paddingBottom="2dp">
+
+                        <ListView
+                            android:id="@+id/widget_plant_schedule_harvest_list_view"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:cacheColorHint="@android:color/transparent"
+                            android:clipToPadding="false"
+                            android:divider="@android:color/transparent"
+                            android:dividerHeight="0dp"
+                            android:fadeScrollbars="true"
+                            android:listSelector="@android:color/transparent"
+                            android:paddingStart="10dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="8dp"
+                            android:scrollbars="vertical" />
+
+                        <TextView
+                            android:id="@+id/widget_plant_schedule_harvest_list"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:ellipsize="end"
+                            android:lineSpacingExtra="2dp"
+                            android:paddingStart="10dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="No scheduled harvests"
+                            android:textColor="#FFCDC4CF"
+                            android:textSize="12sp" />
+                    </FrameLayout>
                 </LinearLayout>
             </FrameLayout>
         </LinearLayout>

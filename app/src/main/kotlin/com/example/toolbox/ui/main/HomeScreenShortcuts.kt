@@ -64,6 +64,9 @@ const val EXTRA_ELEMENTS_ATOMIC_NUMBER = "extra_elements_atomic_number"
 const val EXTRA_ELEMENTS_OPEN_INSPECTOR = "extra_elements_open_inspector"
 const val EXTRA_ELEMENTS_OPEN_SEARCH = "extra_elements_open_search"
 const val EXTRA_ELEMENTS_OPEN_MOLAR_MASS = "extra_elements_open_molar_mass"
+const val EXTRA_GUITAR_TUNER_PRESET = "extra_guitar_tuner_preset"
+const val EXTRA_GUITAR_TUNER_OPEN_SEARCH = "extra_guitar_tuner_open_search"
+const val EXTRA_GUITAR_TUNER_REQUEST_MIC = "extra_guitar_tuner_request_mic"
 const val EXTRA_CALENDAR_VIEW_MODE = "extra_calendar_view_mode"
 const val EXTRA_INITIAL_FILE_PATH = "extra_initial_file_path"
 
@@ -838,6 +841,58 @@ fun createElementsWidgetIntent(
     }
     if (openMolarMass) {
       putExtra(EXTRA_ELEMENTS_OPEN_MOLAR_MASS, true)
+    }
+  }
+}
+
+/**
+ * Parses the requested [com.example.toolbox.ui.tools.GuitarTuningPreset] key for [Tool.GUITAR_TUNER]
+ * from an incoming [Intent], or `null` if none was specified.
+ */
+fun parseGuitarTunerPresetKey(intent: Intent?): String? {
+  val fromExtra = intent?.getStringExtra(EXTRA_GUITAR_TUNER_PRESET)?.trim()?.takeIf { it.isNotEmpty() }
+  if (fromExtra != null) return fromExtra
+  return intent?.data?.getQueryParameter("tuner_preset")?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Returns `true` if the incoming [Intent] requests opening [Tool.GUITAR_TUNER] directly with the
+ * Tuning Catalog Search Overlay active.
+ */
+fun parseGuitarTunerOpenSearch(intent: Intent?): Boolean {
+  return intent?.getBooleanExtra(EXTRA_GUITAR_TUNER_OPEN_SEARCH, false) == true ||
+    intent?.data?.getQueryParameter("tuner_search")?.equals("true", ignoreCase = true) == true
+}
+
+/**
+ * Returns `true` if the incoming [Intent] requests opening [Tool.GUITAR_TUNER] and immediately
+ * prompting for microphone permission (`RECORD_AUDIO`).
+ */
+fun parseGuitarTunerRequestMic(intent: Intent?): Boolean {
+  return intent?.getBooleanExtra(EXTRA_GUITAR_TUNER_REQUEST_MIC, false) == true ||
+    intent?.data?.getQueryParameter("tuner_mic")?.equals("true", ignoreCase = true) == true
+}
+
+/**
+ * Creates an [Intent] that launches [Tool.GUITAR_TUNER], optionally selecting [presetName],
+ * opening the Tuning Catalog Search Overlay ([openSearch] = `true`), or prompting for microphone
+ * access ([requestMic] = `true`).
+ */
+fun createGuitarTunerWidgetIntent(
+  context: Context,
+  presetName: String? = null,
+  openSearch: Boolean = false,
+  requestMic: Boolean = false,
+): Intent {
+  return createStandaloneToolIntent(context, Tool.GUITAR_TUNER).apply {
+    if (!presetName.isNullOrBlank()) {
+      putExtra(EXTRA_GUITAR_TUNER_PRESET, presetName)
+    }
+    if (openSearch) {
+      putExtra(EXTRA_GUITAR_TUNER_OPEN_SEARCH, true)
+    }
+    if (requestMic) {
+      putExtra(EXTRA_GUITAR_TUNER_REQUEST_MIC, true)
     }
   }
 }

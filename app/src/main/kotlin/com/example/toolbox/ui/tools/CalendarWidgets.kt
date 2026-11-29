@@ -362,10 +362,13 @@ object CalendarWidgets {
     calendarRepository: CalendarRepository?,
     todoRepository: TodoListRepository?,
     years: Set<Int>,
-  ): Pair<List<CalendarEvent>, Set<CalendarCategory>> {
+    themePrimaryArgb: Int? = null,
+  ): Pair<List<CalendarEvent>, Boolean> {
+    val isCalendarGranted = calendarRepository?.isDeviceCalendarAccessGranted() != false
+    if (!isCalendarGranted) {
+      return emptyList<CalendarEvent>() to false
+    }
     val userEvents = calendarRepository?.loadEvents().orEmpty()
-    val enabledCategories = calendarRepository?.getEnabledCategories() ?: CalendarCategory.entries.toSet()
-    val showHolidays = calendarRepository?.getShowHolidays() ?: true
     val showTodos = calendarRepository?.getShowTodos() ?: true
     val deviceEvents = if (context != null) {
       DeviceCalendarHelper.queryEventsForYears(
@@ -377,21 +380,17 @@ object CalendarWidgets {
       emptyList()
     }
 
-    val holidayEvents = if (showHolidays) {
-      years.flatMap { y -> CalendarEngine.builtInHolidaysForYear(y) }
-    } else {
-      emptyList()
-    }
     val todoEvents = if (showTodos && todoRepository != null) {
       CalendarEngine.projectTodoTasksToCalendarEvents(
         tasks = todoRepository.loadTasks(),
         completedTasks = todoRepository.loadCompletedTasks(getTodayDateKey()),
+        themeColorArgb = themePrimaryArgb,
       )
     } else {
       emptyList()
     }
 
-    return (userEvents + deviceEvents + todoEvents + holidayEvents) to enabledCategories
+    return (userEvents + deviceEvents + todoEvents) to showTodos
   }
 
   fun buildScheduleItemMetadata(event: CalendarEvent): String = buildScheduleItemMetadata(event, null)
@@ -434,15 +433,17 @@ object CalendarWidgets {
     val focusedDay = maxOf(rawFocusedDay, today)
     val isToday = focusedDay == today
 
+    val palette = TodoListWidgets.resolveWidgetPalette(context)
     val yearsToLoad = buildSet {
       add(focusedDay.year)
       if (focusedDay.month >= 11) add(focusedDay.year + 1)
     }
-    val (allEvents, enabledCategories) = collectAllEventsForYears(
+    val (allEvents, showTodos) = collectAllEventsForYears(
       context = context,
       calendarRepository = calendarRepository,
       todoRepository = todoRepository,
       years = yearsToLoad,
+      themePrimaryArgb = palette.primaryArgb,
     )
 
     val upcomingDaysMap = CalendarEngine.buildUpcomingScheduleDays(
@@ -450,7 +451,7 @@ object CalendarWidgets {
       anchorDay = focusedDay,
       today = today,
       nowMillis = nowMillis,
-      enabledCategories = enabledCategories,
+      showTodos = showTodos,
     )
 
     val focusedDayOccurrences = upcomingDaysMap[focusedDay]
@@ -458,7 +459,7 @@ object CalendarWidgets {
         occurrences = CalendarEngine.occurrencesForDay(
           events = allEvents,
           day = focusedDay,
-          enabledCategories = enabledCategories,
+          showTodos = showTodos,
         ),
         today = today,
         nowMillis = nowMillis,
@@ -520,7 +521,7 @@ object CalendarWidgets {
       dayNumberText = focusedDay.dayOfMonth.toString(),
       dayOfWeekText = focusedDay.dayOfWeekShortLabel.uppercase(),
       agendaSummaryText = formatAgendaLines(occurrences),
-      palette = TodoListWidgets.resolveWidgetPalette(context),
+      palette = palette,
     )
   }
 
@@ -539,19 +540,21 @@ object CalendarWidgets {
     val month = focusedDay.month.coerceIn(1, 12)
     val isCurrentMonth = year == today.year && month == today.month
 
+    val palette = TodoListWidgets.resolveWidgetPalette(context)
     val gridDays = CalendarEngine.buildMonthGridDays(year, month)
     val yearsInGrid = gridDays.map { it.year }.toSet()
-    val (allEvents, enabledCategories) = collectAllEventsForYears(
+    val (allEvents, showTodos) = collectAllEventsForYears(
       context = context,
       calendarRepository = calendarRepository,
       todoRepository = todoRepository,
       years = yearsInGrid,
+      themePrimaryArgb = palette.primaryArgb,
     )
 
     val occurrencesByDay = CalendarEngine.occurrencesForDays(
       events = allEvents,
       days = gridDays,
-      enabledCategories = enabledCategories,
+      showTodos = showTodos,
     )
 
     val currentMonthDays = gridDays.filter { it.year == year && it.month == month }
@@ -587,7 +590,7 @@ object CalendarWidgets {
       headerTitle = headerTitle,
       headerSubtitle = headerSubtitle,
       badgeDayNumberText = today.dayOfMonth.toString(),
-      palette = TodoListWidgets.resolveWidgetPalette(context),
+      palette = palette,
     )
   }
 
@@ -768,7 +771,11 @@ object CalendarWidgets {
           val dotY = cellTop + rowH * 0.82f
 
           previewDots.forEachIndexed { dotIdx, occ ->
-            dotPaint.color = occ.event.color.accentColor.toArgb()
+            dotPaint.color = if (occ.event.isTodoTask) {
+              palette.primaryArgb
+            } else {
+              occ.event.color.accentColor.toArgb()
+            }
             canvas.drawCircle(startDotX + dotIdx * dotSpacing, dotY, dotRadius, dotPaint)
           }
         }
@@ -912,16 +919,57 @@ object CalendarWidgets {
     }
 
     val event = occurrence.event
+    val eventAccentColor = if (event.isTodoTask) {
+      Color(palette.primaryArgb)
+    } else {
+      event.color.accentColor
+    }
     val cardBorderArgb = MusicPlayerWidgets.colorToArgb(
       lerp(
         Color(palette.itemCardArgb),
-        event.color.accentColor,
+        eventAccentColor,
         0.45f,
       )
     )
     views.setInt(R.id.widget_calendar_schedule_card_border, "setColorFilter", cardBorderArgb)
 
-    // Event Color & Category Badge
+    // Event Color & Source Badge (follows theme color for To Do tasks)
+    val badgeBgArgb = if (event.isTodoTask) {
+      if (event.isCompletedTask) {
+        MusicPlayerWidgets.colorToArgb(
+          lerp(
+            Color(palette.itemCardArgb),
+            Color(palette.primaryContainerArgb),
+            0.65f,
+          )
+        )
+      } else {
+        palette.primaryContainerArgb
+      }
+    } else {
+      event.color.containerColor(palette.isDarkTheme).toArgb()
+    }
+    val badgeBorderArgb = if (event.isTodoTask) {
+      if (event.isCompletedTask) {
+        MusicPlayerWidgets.colorToArgb(
+          lerp(
+            Color(palette.itemCardArgb),
+            Color(palette.primaryArgb),
+            0.65f,
+          )
+        )
+      } else {
+        palette.primaryArgb
+      }
+    } else {
+      event.color.accentColor.toArgb()
+    }
+    val badgeIconTintArgb = if (event.isTodoTask) {
+      palette.primaryArgb
+    } else {
+      event.color.contentColor(palette.isDarkTheme).toArgb()
+    }
+
     views.setViewVisibility(R.id.widget_calendar_schedule_event_badge, View.VISIBLE)
     views.setImageViewResource(
       R.id.widget_calendar_schedule_event_badge_bg,
@@ -930,7 +978,7 @@ object CalendarWidgets {
     views.setInt(
       R.id.widget_calendar_schedule_event_badge_bg,
       "setColorFilter",
-      event.color.containerColor(palette.isDarkTheme).toArgb(),
+      badgeBgArgb,
     )
     views.setImageViewResource(
       R.id.widget_calendar_schedule_event_badge_border,
@@ -939,17 +987,18 @@ object CalendarWidgets {
     views.setInt(
       R.id.widget_calendar_schedule_event_badge_border,
       "setColorFilter",
-      event.color.accentColor.toArgb(),
+      badgeBorderArgb,
     )
-    val categoryIconRes = when (event.category) {
-      CalendarCategory.TASKS -> R.drawable.ic_todo_widget_checklist
-      else -> R.drawable.ic_notification_calendar
+    val categoryIconRes = if (event.isTodoTask) {
+      R.drawable.ic_todo_widget_checklist
+    } else {
+      R.drawable.ic_notification_calendar
     }
     views.setImageViewResource(R.id.widget_calendar_schedule_event_badge_icon, categoryIconRes)
     views.setInt(
       R.id.widget_calendar_schedule_event_badge_icon,
       "setColorFilter",
-      event.color.contentColor(palette.isDarkTheme).toArgb(),
+      badgeIconTintArgb,
     )
 
     // Event Title (with strikethrough for completed To Do tasks)

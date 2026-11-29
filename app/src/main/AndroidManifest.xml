@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
@@ -939,6 +940,11 @@
                 android:resource="@xml/plant_schedule_widget_info" />
         </receiver>
 
+        <service
+            android:name=".ui.tools.PlantScheduleWidgetRemoteViewsService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
         <receiver
             android:name=".ui.tools.CameraWidgetProvider"
             android:exported="true"
@@ -1089,6 +1095,32 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/elements_widget_info" />
         </receiver>
+
+        <receiver
+            android:name=".ui.tools.GuitarTunerWidgetProvider"
+            android:exported="true"
+            android:icon="@mipmap/ic_tool_guitar_tuner"
+            android:roundIcon="@mipmap/ic_tool_guitar_tuner"
+            android:label="@string/guitar_tuner_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_REFRESH" />
+                <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_PREV_TUNING" />
+                <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_NEXT_TUNING" />
+                <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_TOGGLE_FAVORITE" />
+                <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_PLAY_STRING" />
+                <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_TOGGLE_MIC" />
+                <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_STOP_MIC" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/guitar_tuner_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".ui.tools.GuitarTunerWidgetService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <service
             android:name=".ui.tools.ScreenRecorderForegroundService"

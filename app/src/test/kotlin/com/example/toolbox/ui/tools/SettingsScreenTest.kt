@@ -806,6 +806,7 @@ class SettingsScreenTest {
         Tool.CALENDAR,
         Tool.MUSIC,
         Tool.SCREEN_RECORDER,
+        Tool.GUITAR_TUNER,
       ),
       com.example.toolbox.ui.main.AppPermission.POST_NOTIFICATIONS.toolsUsingPermission,
     )
@@ -1734,7 +1735,7 @@ class SettingsScreenTest {
   fun donateButton_hasApprovedEasterEggMessages_twoSecondViewTrigger_twoSecondDisplay_andHalfHourCooldown() {
     assertEquals("Donate", DONATE_DEFAULT_BUTTON_TEXT)
     assertEquals(0.2f, DONATE_EASTER_EGG_CHANCE)
-    assertEquals(0.50f, DONATE_EASTER_EGG_MESSAGE_POOL_CHANCE)
+    assertEquals(0.60f, DONATE_EASTER_EGG_MESSAGE_POOL_CHANCE)
     assertEquals(0.05f, DONATE_TOP_POSITION_EASTER_EGG_CHANCE)
     assertEquals(2_000L, DONATE_EASTER_EGG_VIEW_DURATION_MS)
     assertEquals(2_000L, DONATE_EASTER_EGG_DISPLAY_DURATION_MS)
@@ -1806,7 +1807,7 @@ class SettingsScreenTest {
     assertFalse(shouldMoveDonateButtonToTop(boundaryTopRandom))
     assertFalse(shouldMoveDonateButtonToTop(normalTopRandom))
 
-    // 20% chance to flip Donate text when not on cooldown, 50/50 split between Donate and Good positive messages, and 0.5-hour cooldown enforcement
+    // 20% chance to flip Donate text when not on cooldown, 60/40 split between Donate and Good positive messages, and 0.5-hour cooldown enforcement
     val repo = InMemoryNavigationPreferencesRepository()
     assertEquals(0L, repo.getDonateEasterEggLastTriggeredMs())
 
@@ -1861,7 +1862,7 @@ class SettingsScreenTest {
     )
     assertEquals(t0, repo.getDonateEasterEggLastTriggeredMs())
 
-    // Exactly 0.5 hours later, cooldown expires and a lucky roll can trigger again (donate pool < 0.50f)
+    // Exactly 0.5 hours later, cooldown expires and a lucky roll can trigger again (donate pool < 0.60f)
     val afterHalfHour = t0 + DONATE_EASTER_EGG_COOLDOWN_MS
     assertFalse(
       isDonateEasterEggOnCooldown(
@@ -1870,8 +1871,12 @@ class SettingsScreenTest {
       )
     )
     val firstMessageRandom = object : kotlin.random.Random() {
+      private var floatCallCount = 0
       override fun nextBits(bitCount: Int): Int = 0
-      override fun nextFloat(): Float = 0.001f
+      override fun nextFloat(): Float {
+        // Call 0: trigger roll (< 0.20f), Call 1: pool roll (0.599f < 0.60f -> DONATE_EASTER_EGG_MESSAGES)
+        return if (floatCallCount++ == 0) 0.001f else 0.599f
+      }
       override fun nextInt(until: Int): Int = 0
     }
     val secondTriggeredMessage = tryTriggerDonateEasterEgg(
@@ -1882,14 +1887,14 @@ class SettingsScreenTest {
     assertEquals("pretty please?", secondTriggeredMessage)
     assertEquals(afterHalfHour, repo.getDonateEasterEggLastTriggeredMs())
 
-    // Verify 50% / 50% split between DONATE_EASTER_EGG_MESSAGES (< 0.50f) and GOOD_POSITIVE_MESSAGES (>= 0.50f)
+    // Verify 60% / 40% split between DONATE_EASTER_EGG_MESSAGES (< 0.60f) and GOOD_POSITIVE_MESSAGES (>= 0.60f)
     val afterAnotherHalfHour = afterHalfHour + DONATE_EASTER_EGG_COOLDOWN_MS
     val positivePoolRandom = object : kotlin.random.Random() {
       private var floatCallCount = 0
       override fun nextBits(bitCount: Int): Int = 0
       override fun nextFloat(): Float {
-        // Call 0: trigger roll (< 0.05f), Call 1: pool roll (>= 0.50f -> GOOD_POSITIVE_MESSAGES)
-        return if (floatCallCount++ == 0) 0.02f else 0.50f
+        // Call 0: trigger roll (< 0.20f), Call 1: pool roll (>= 0.60f -> GOOD_POSITIVE_MESSAGES)
+        return if (floatCallCount++ == 0) 0.02f else 0.60f
       }
       override fun nextInt(until: Int): Int = (until - 1).coerceAtLeast(0)
     }

@@ -380,6 +380,16 @@ enum class GuitarTuningPreset(
 }
 
 /**
+ * Navigation request dispatched from the Guitar Tuner Home Screen AppWidget to [GuitarTunerScreen].
+ */
+data class GuitarTunerWidgetNavigationRequest(
+  val sequence: Long,
+  val preset: GuitarTuningPreset? = null,
+  val openSearch: Boolean = false,
+  val requestMicPermission: Boolean = false,
+)
+
+/**
  * Search, filtering, and favoriting engine for Guitar Tuner presets.
  */
 object GuitarTunerEngine {
@@ -388,6 +398,36 @@ object GuitarTunerEngine {
 
   val DEFAULT_FAVORITE_TUNING_IDS: Set<String> =
     DEFAULT_FAVORITE_PRESETS.map { it.chordTuningId }.toSet()
+
+  private var widgetNavigationSequence: Long = 0L
+
+  var pendingWidgetNavigation by mutableStateOf<GuitarTunerWidgetNavigationRequest?>(null)
+    private set
+
+  fun requestWidgetNavigation(
+    preset: GuitarTuningPreset? = null,
+    openSearch: Boolean = false,
+    requestMicPermission: Boolean = false,
+  ) {
+    widgetNavigationSequence += 1L
+    pendingWidgetNavigation = GuitarTunerWidgetNavigationRequest(
+      sequence = widgetNavigationSequence,
+      preset = preset,
+      openSearch = openSearch,
+      requestMicPermission = requestMicPermission,
+    )
+  }
+
+  fun consumeWidgetNavigation(sequence: Long) {
+    if (pendingWidgetNavigation?.sequence == sequence) {
+      pendingWidgetNavigation = null
+    }
+  }
+
+  fun clearWidgetNavigationForTesting() {
+    widgetNavigationSequence = 0L
+    pendingWidgetNavigation = null
+  }
 
   fun searchTunings(
     catalog: List<GuitarTuningPreset> = GuitarTuningPreset.entries,
@@ -433,11 +473,15 @@ object GuitarTunerEngine {
 }
 
 /**
- * Persistence interface for favorite tunings, shared between Guitar Tuner and Chord Book.
+ * Persistence interface for favorite tunings and active preset, shared between Guitar Tuner,
+ * Chord Book, and the Guitar Tuner Home Screen AppWidget.
  */
 interface GuitarTunerRepository {
   fun loadFavoritePresets(): Set<GuitarTuningPreset>
   fun saveFavoritePresets(favorites: Set<GuitarTuningPreset>)
+
+  fun loadSelectedPreset(): GuitarTuningPreset = GuitarTuningPreset.STANDARD
+  fun saveSelectedPreset(preset: GuitarTuningPreset) {}
 
   fun loadFavoriteTuningIds(): Set<String> {
     return loadFavoritePresets().map { it.chordTuningId }.toSet()
@@ -452,7 +496,9 @@ interface GuitarTunerRepository {
 class InMemoryGuitarTunerRepository(
   initialFavorites: Set<GuitarTuningPreset>? = null,
   initialFavoriteIds: Set<String> = emptySet(),
+  initialSelectedPreset: GuitarTuningPreset = GuitarTuningPreset.STANDARD,
 ) : GuitarTunerRepository {
+  private var selectedPreset: GuitarTuningPreset = initialSelectedPreset
   private var favoriteIds: Set<String> =
     when {
       initialFavorites != null ->
@@ -470,6 +516,12 @@ class InMemoryGuitarTunerRepository(
   override fun saveFavoritePresets(favorites: Set<GuitarTuningPreset>) {
     val nonGuitarIds = favoriteIds.filter { GuitarTuningPreset.fromKey(it) == null }.toSet()
     favoriteIds = nonGuitarIds + favorites.map { it.chordTuningId }.toSet()
+  }
+
+  override fun loadSelectedPreset(): GuitarTuningPreset = selectedPreset
+
+  override fun saveSelectedPreset(preset: GuitarTuningPreset) {
+    selectedPreset = preset
   }
 
   override fun loadFavoriteTuningIds(): Set<String> = favoriteIds
@@ -504,6 +556,17 @@ class SharedPreferencesGuitarTunerRepository(
       .apply()
   }
 
+  override fun loadSelectedPreset(): GuitarTuningPreset {
+    val raw = prefs.getString(KEY_SELECTED_TUNING, null)
+    return raw?.let { GuitarTuningPreset.fromKey(it) } ?: GuitarTuningPreset.STANDARD
+  }
+
+  override fun saveSelectedPreset(preset: GuitarTuningPreset) {
+    prefs.edit()
+      .putString(KEY_SELECTED_TUNING, preset.name)
+      .apply()
+  }
+
   override fun loadFavoriteTuningIds(): Set<String> {
     val raw = loadRawFavoriteKeys()
     return raw.map { key -> GuitarTuningPreset.fromKey(key)?.chordTuningId ?: key }.toSet()
@@ -521,6 +584,7 @@ class SharedPreferencesGuitarTunerRepository(
   companion object {
     const val PREFS_NAME = "guitar_tuner_prefs"
     const val KEY_FAVORITE_TUNINGS = "favorite_tunings"
+    const val KEY_SELECTED_TUNING = "selected_tuning"
     val DEFAULT_FAVORITE_KEYS: Set<String> =
       GuitarTunerEngine.DEFAULT_FAVORITE_PRESETS.map { it.name }.toSet()
   }
@@ -530,7 +594,7 @@ class SharedPreferencesGuitarTunerRepository(
  * Lightweight synthesizer for reference guitar string tones.
  * Safely catches audio initialization exceptions in headless test environments.
  */
-private object SoundSynthesizer {
+internal object SoundSynthesizer {
   suspend fun playPluckedTone(frequencyHz: Double, durationMs: Int = 900) = withContext(Dispatchers.Default) {
     try {
       val sampleRate = 22050
@@ -810,11 +874,11 @@ fun GuitarTunerScreen(
   }
 
   var favoritePresets by remember { mutableStateOf(repo.loadFavoritePresets()) }
-  var selectedPreset by rememberSaveable { mutableStateOf(GuitarTuningPreset.STANDARD) }
+  var selectedPreset by rememberSaveable { mutableStateOf(repo.loadSelectedPreset()) }
   var selectedStringIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = 6th string (low E)
   var centsOffset by rememberSaveable { mutableFloatStateOf(0f) }
   var detectedFrequencyHz by rememberSaveable {
-    mutableDoubleStateOf(GuitarTuningPreset.STANDARD.strings.first().frequencyHz)
+    mutableDoubleStateOf(selectedPreset.strings.first().frequencyHz)
   }
   var isSignalActive by remember { mutableStateOf(false) }
 
@@ -868,15 +932,22 @@ fun GuitarTunerScreen(
     val updated = GuitarTunerEngine.toggleFavorite(favoritePresets, preset)
     favoritePresets = updated
     repo.saveFavoritePresets(updated)
+    if (!isInspectionMode) {
+      GuitarTunerWidgets.updateAllWidgets(context)
+    }
   }
 
   fun selectPreset(preset: GuitarTuningPreset) {
     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     selectedPreset = preset
+    repo.saveSelectedPreset(preset)
     selectedStringIndex = 0
     centsOffset = 0f
     detectedFrequencyHz = preset.strings.first().frequencyHz
     isSignalActive = false
+    if (!isInspectionMode) {
+      GuitarTunerWidgets.updateAllWidgets(context)
+    }
   }
 
   var hasMicPermission by remember {
@@ -894,8 +965,36 @@ fun GuitarTunerScreen(
     hasMicPermission = granted
   }
 
-  // Release any reference-tone AudioTrack still playing when the tuner leaves composition.
+  val pendingNav = GuitarTunerEngine.pendingWidgetNavigation
+  LaunchedEffect(pendingNav?.sequence) {
+    val nav = pendingNav ?: return@LaunchedEffect
+    favoritePresets = repo.loadFavoritePresets()
+    val targetPreset = nav.preset ?: repo.loadSelectedPreset()
+    if (targetPreset != selectedPreset) {
+      selectedPreset = targetPreset
+      repo.saveSelectedPreset(targetPreset)
+      selectedStringIndex = 0
+      centsOffset = 0f
+      detectedFrequencyHz = targetPreset.strings.first().frequencyHz
+      isSignalActive = false
+    }
+    if (nav.openSearch) {
+      isSearchActive = true
+    }
+    if (nav.requestMicPermission && !hasMicPermission && !isInspectionMode) {
+      try {
+        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      } catch (_: Throwable) {}
+    }
+    GuitarTunerEngine.consumeWidgetNavigation(nav.sequence)
+  }
+
+  // Release any reference-tone AudioTrack still playing when the tuner leaves composition,
+  // and yield any active widget mic session while the full Guitar Tuner screen is open.
   DisposableEffect(Unit) {
+    if (!isInspectionMode) {
+      GuitarTunerWidgets.stopListeningSession(context)
+    }
     onDispose { SoundSynthesizer.releaseAll() }
   }
 

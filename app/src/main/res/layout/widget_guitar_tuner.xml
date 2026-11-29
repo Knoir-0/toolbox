@@ -1,0 +1,606 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_todo_widget_card"
+    android:clipToOutline="true">
+
+    <ImageView
+        android:id="@+id/widget_tuner_background"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="fitXY"
+        android:src="@drawable/bg_todo_widget_card" />
+
+    <LinearLayout
+        android:id="@+id/widget_tuner_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="8dp">
+
+        <!-- Top Header Row: [<] [Tuning Pill] [>] [★] ... [Status Badge] [Mic Toggle] -->
+        <LinearLayout
+            android:id="@+id/widget_tuner_header_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <!-- Previous Favorite Tuning -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_prev_button"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:contentDescription="Previous tuning">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_prev_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:src="@drawable/bg_music_widget_circle"
+                    android:tint="#FF29242E" />
+
+                <ImageView
+                    android:id="@+id/widget_tuner_prev_icon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="5dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_widget_chevron_left"
+                    android:tint="#FFE7E1E6" />
+            </FrameLayout>
+
+            <!-- Active Tuning Pill (tapping opens Guitar Tuner Catalog Search) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_preset_pill"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_marginStart="3dp"
+                android:layout_marginEnd="3dp"
+                android:contentDescription="Search guitar tunings">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_preset_pill_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_todo_widget_pill" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="9dp">
+
+                    <ImageView
+                        android:id="@+id/widget_tuner_preset_icon"
+                        android:layout_width="13dp"
+                        android:layout_height="13dp"
+                        android:contentDescription="@null"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_widget_tuning_fork"
+                        android:tint="#FFDDB9F6" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_preset_text"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:maxWidth="112dp"
+                        android:text="Standard"
+                        android:textColor="#FFE7E1E6"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- Next Favorite Tuning -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_next_button"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:contentDescription="Next tuning">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_next_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:src="@drawable/bg_music_widget_circle"
+                    android:tint="#FF29242E" />
+
+                <ImageView
+                    android:id="@+id/widget_tuner_next_icon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="5dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_widget_chevron_right"
+                    android:tint="#FFE7E1E6" />
+            </FrameLayout>
+
+            <!-- Favorite Star Toggle -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_fav_button"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="3dp"
+                android:contentDescription="Toggle favorite tuning">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_fav_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:src="@drawable/bg_music_widget_circle"
+                    android:tint="#FF29242E" />
+
+                <ImageView
+                    android:id="@+id/widget_tuner_fav_icon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="5dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_widget_star_filled"
+                    android:tint="#FFDDB9F6" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <!-- Tuning Status Pill -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_status_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="24dp"
+                android:layout_marginEnd="6dp">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_status_badge_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_todo_widget_pill" />
+
+                <TextView
+                    android:id="@+id/widget_tuner_status_badge_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:text="TAP MIC"
+                    android:textColor="#FFCDC4CF"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <!-- Live Microphone Listen Toggle -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_mic_button"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:contentDescription="Toggle microphone guitar tuner">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_mic_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:src="@drawable/bg_music_widget_circle"
+                    android:tint="#FFDDB9F6" />
+
+                <ImageView
+                    android:id="@+id/widget_tuner_mic_icon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="6dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_widget_mic"
+                    android:tint="#FF3E1C56" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- Centerpiece: Semicircular Cents Gauge + Note / Hz Readout (tapping opens Guitar Tuner) -->
+        <FrameLayout
+            android:id="@+id/widget_tuner_gauge_tap_area"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="2dp"
+            android:layout_weight="1"
+            android:contentDescription="Open Guitar Tuner">
+
+            <ImageView
+                android:id="@+id/widget_tuner_gauge_image"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:scaleType="fitCenter"
+                android:src="@drawable/preview_guitar_tuner_gauge" />
+        </FrameLayout>
+
+        <!-- Bottom Row: 6 Tappable Guitar String Reference Tone Tiles (6th low -> 1st high) -->
+        <LinearLayout
+            android:id="@+id/widget_tuner_strings_row"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <!-- String 6 (index 0) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_string_0"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:contentDescription="Play 6th string reference tone">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_string_0_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_guitar_tuner_widget_string" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp">
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_0_num"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="6th"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_0_note"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="E"
+                        android:textColor="#FFE7E1E6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_0_hz"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="82Hz"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8sp" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- String 5 (index 1) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_string_1"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:contentDescription="Play 5th string reference tone">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_string_1_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_guitar_tuner_widget_string" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp">
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_1_num"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="5th"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_1_note"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="A"
+                        android:textColor="#FFE7E1E6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_1_hz"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="110Hz"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8sp" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- String 4 (index 2) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_string_2"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:contentDescription="Play 4th string reference tone">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_string_2_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_guitar_tuner_widget_string" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp">
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_2_num"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="4th"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_2_note"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="D"
+                        android:textColor="#FFE7E1E6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_2_hz"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="147Hz"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8sp" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- String 3 (index 3) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_string_3"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:contentDescription="Play 3rd string reference tone">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_string_3_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_guitar_tuner_widget_string" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp">
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_3_num"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="3rd"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_3_note"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="G"
+                        android:textColor="#FFE7E1E6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_3_hz"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="196Hz"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8sp" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- String 2 (index 4) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_string_4"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:contentDescription="Play 2nd string reference tone">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_string_4_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_guitar_tuner_widget_string" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp">
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_4_num"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="2nd"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_4_note"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="B"
+                        android:textColor="#FFE7E1E6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_4_hz"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="247Hz"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8sp" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- String 1 (index 5) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_string_5"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:contentDescription="Play 1st string reference tone">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_string_5_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_guitar_tuner_widget_string" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp">
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_5_num"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="1st"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_5_note"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="E"
+                        android:textColor="#FFE7E1E6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_string_5_hz"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="330Hz"
+                        android:textColor="#FFCDC4CF"
+                        android:textSize="8sp" />
+                </LinearLayout>
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

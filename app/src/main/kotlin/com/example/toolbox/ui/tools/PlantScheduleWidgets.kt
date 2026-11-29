@@ -8,13 +8,17 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.RemoteViews
+import android.widget.RemoteViewsService
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Immutable
 import com.example.toolbox.R
+import com.example.toolbox.ui.main.EXTRA_PLANT_SCHEDULE_MONTH
 import com.example.toolbox.ui.main.createPlantScheduleWidgetIntent
 import kotlin.math.max
 import kotlin.math.min
@@ -60,6 +64,11 @@ object PlantScheduleWidgets {
   const val ACTION_WIDGET_SET_MONTH = "com.example.toolbox.plants.ACTION_WIDGET_SET_MONTH"
 
   const val EXTRA_MONTH_NUMBER = "extra_plant_widget_month_number"
+  const val EXTRA_COLUMN_TYPE = "extra_plant_widget_column"
+  const val EXTRA_PLANT_ID = "extra_plant_widget_plant_id"
+
+  const val COLUMN_PLANTING = "planting"
+  const val COLUMN_HARVEST = "harvest"
 
   const val KEY_WIDGET_SELECTED_MONTH = "plant_widget_selected_month"
   const val WIDGET_CORNER_RADIUS_DP = 16f
@@ -69,6 +78,7 @@ object PlantScheduleWidgets {
   private const val REQUEST_CODE_OPEN_SEARCH_BASE = 6200
   private const val REQUEST_CODE_PREV_MONTH_BASE = 6300
   private const val REQUEST_CODE_NEXT_MONTH_BASE = 6400
+  private const val REQUEST_CODE_ITEM_TEMPLATE_BASE = 6500
 
   @Volatile
   private var inMemorySelectedMonth: Int? = null
@@ -302,6 +312,143 @@ object PlantScheduleWidgets {
     )
   }
 
+  fun buildOpenPlantItemTemplatePendingIntent(
+    context: Context,
+    appWidgetId: Int,
+    monthNumber: Int,
+  ): PendingIntent {
+    val intent = createPlantScheduleWidgetIntent(
+      context = context,
+      monthNumber = monthNumber,
+      openCatalogSearch = false,
+    )
+    val mutabilityFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      PendingIntent.FLAG_MUTABLE
+    } else {
+      0
+    }
+    return PendingIntent.getActivity(
+      context,
+      REQUEST_CODE_ITEM_TEMPLATE_BASE + (appWidgetId and 0xFF),
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or mutabilityFlag,
+    )
+  }
+
+  /**
+   * Parses whether a [PlantScheduleWidgetRemoteViewsService] binding [intent] targets the Harvest
+   * column (`true`) or the Planting column (`false`).
+   */
+  fun parseColumnIsHarvest(intent: Intent?): Boolean {
+    if (intent == null) return false
+    val direct = intent.getStringExtra(EXTRA_COLUMN_TYPE)
+    if (!direct.isNullOrBlank()) {
+      return direct.equals(COLUMN_HARVEST, ignoreCase = true)
+    }
+    val parsedFromData = try {
+      intent.dataString?.let { raw ->
+        Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).getStringExtra(EXTRA_COLUMN_TYPE)
+      }
+    } catch (_: Throwable) {
+      null
+    }
+    return parsedFromData?.equals(COLUMN_HARVEST, ignoreCase = true) == true
+  }
+
+  /**
+   * Computes a deterministic 64-bit adapter item ID for a plant row in the Planting or Harvest
+   * scrollable [android.widget.ListView], incorporating [monthNumber] so switching months starts
+   * cleanly at the top of the newly selected month's list while preserving scroll offset across
+   * refreshes of the same month.
+   */
+  fun computePlantListItemId(
+    plant: PlantItem,
+    position: Int,
+    monthNumber: Int,
+    isHarvest: Boolean,
+    palette: TodoWidgetPalette,
+  ): Long {
+    var itemHash = plant.id.hashCode()
+    itemHash = itemHash * 31 + position
+    itemHash = itemHash * 31 + monthNumber
+    itemHash = itemHash * 31 + if (isHarvest) 1 else 0
+    return (itemHash.toLong() shl 32) xor (palette.hashCode().toLong() and 0xFFFFFFFFL)
+  }
+
+  /**
+   * Builds the [RemoteViews] row for a single [plant] inside the scrollable Planting or Harvest
+   * [android.widget.ListView] column.
+   */
+  fun buildPlantListItemRemoteViews(
+    context: Context,
+    plant: PlantItem,
+    monthNumber: Int,
+    palette: TodoWidgetPalette,
+    isHarvest: Boolean,
+  ): RemoteViews {
+    val views = RemoteViews(context.packageName, R.layout.widget_plant_schedule_list_item)
+    val bulletColor = if (isHarvest) palette.onTertiaryContainerArgb else palette.primaryArgb
+    views.setTextColor(R.id.widget_plant_schedule_item_bullet, bulletColor)
+    views.setTextViewText(R.id.widget_plant_schedule_item_name, plant.name)
+    views.setTextColor(R.id.widget_plant_schedule_item_name, palette.onSurfaceArgb)
+
+    val fillInIntent = Intent().apply {
+      putExtra(EXTRA_PLANT_SCHEDULE_MONTH, monthNumber)
+      putExtra(EXTRA_PLANT_ID, plant.id)
+    }
+    views.setOnClickFillInIntent(R.id.widget_plant_schedule_item_root, fillInIntent)
+    views.setOnClickFillInIntent(R.id.widget_plant_schedule_item_bullet, fillInIntent)
+    views.setOnClickFillInIntent(R.id.widget_plant_schedule_item_name, fillInIntent)
+    return views
+  }
+
+  fun buildColumnRemoteViewsServiceIntent(
+    context: Context,
+    appWidgetId: Int,
+    isHarvest: Boolean,
+  ): Intent {
+    return Intent(context, PlantScheduleWidgetRemoteViewsService::class.java).apply {
+      putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+      putExtra(EXTRA_COLUMN_TYPE, if (isHarvest) COLUMN_HARVEST else COLUMN_PLANTING)
+      data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+    }
+  }
+
+  private fun bindScrollableColumnList(
+    context: Context,
+    views: RemoteViews,
+    appWidgetId: Int,
+    listViewId: Int,
+    emptyViewId: Int,
+    plants: List<PlantItem>,
+    monthNumber: Int,
+    palette: TodoWidgetPalette,
+    isHarvest: Boolean,
+    itemTemplatePendingIntent: PendingIntent,
+  ) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      Api31PlantScheduleCollectionAdapter.setRemoteCollectionAdapter(
+        context = context,
+        views = views,
+        listViewId = listViewId,
+        plants = plants,
+        monthNumber = monthNumber,
+        palette = palette,
+        isHarvest = isHarvest,
+      )
+    } else {
+      val serviceIntent = buildColumnRemoteViewsServiceIntent(
+        context = context,
+        appWidgetId = appWidgetId,
+        isHarvest = isHarvest,
+      )
+      @Suppress("DEPRECATION")
+      views.setRemoteAdapter(listViewId, serviceIntent)
+    }
+    views.setEmptyView(listViewId, emptyViewId)
+    views.setPendingIntentTemplate(listViewId, itemTemplatePendingIntent)
+  }
+
   /**
    * Builds the full [RemoteViews] for a [PlantScheduleWidgetProvider] instance.
    */
@@ -413,7 +560,7 @@ object PlantScheduleWidgets {
       if (state.harvestingThisMonth.isEmpty()) palette.onSurfaceVariantArgb else palette.onSurfaceArgb,
     )
 
-    // Click listeners
+    // Click listeners & scrollable column adapters
     val openMonthIntent = buildOpenPlantSchedulePendingIntent(
       context = context,
       appWidgetId = appWidgetId,
@@ -426,10 +573,45 @@ object PlantScheduleWidgets {
       monthNumber = state.monthNumber,
       openCatalogSearch = true,
     )
+    val itemTemplateIntent = buildOpenPlantItemTemplatePendingIntent(
+      context = context,
+      appWidgetId = appWidgetId,
+      monthNumber = state.monthNumber,
+    )
+
+    bindScrollableColumnList(
+      context = context,
+      views = views,
+      appWidgetId = appWidgetId,
+      listViewId = R.id.widget_plant_schedule_planting_list_view,
+      emptyViewId = R.id.widget_plant_schedule_planting_list,
+      plants = state.plantingThisMonth,
+      monthNumber = state.monthNumber,
+      palette = palette,
+      isHarvest = false,
+      itemTemplatePendingIntent = itemTemplateIntent,
+    )
+    bindScrollableColumnList(
+      context = context,
+      views = views,
+      appWidgetId = appWidgetId,
+      listViewId = R.id.widget_plant_schedule_harvest_list_view,
+      emptyViewId = R.id.widget_plant_schedule_harvest_list,
+      plants = state.harvestingThisMonth,
+      monthNumber = state.monthNumber,
+      palette = palette,
+      isHarvest = true,
+      itemTemplatePendingIntent = itemTemplateIntent,
+    )
+
     views.setOnClickPendingIntent(R.id.widget_plant_schedule_header_badge, openMonthIntent)
     views.setOnClickPendingIntent(R.id.widget_plant_schedule_header_text_container, openMonthIntent)
-    views.setOnClickPendingIntent(R.id.widget_plant_schedule_planting_column, openMonthIntent)
-    views.setOnClickPendingIntent(R.id.widget_plant_schedule_harvest_column, openMonthIntent)
+    views.setOnClickPendingIntent(R.id.widget_plant_schedule_planting_bg, openMonthIntent)
+    views.setOnClickPendingIntent(R.id.widget_plant_schedule_planting_header_row, openMonthIntent)
+    views.setOnClickPendingIntent(R.id.widget_plant_schedule_planting_list, openMonthIntent)
+    views.setOnClickPendingIntent(R.id.widget_plant_schedule_harvest_bg, openMonthIntent)
+    views.setOnClickPendingIntent(R.id.widget_plant_schedule_harvest_header_row, openMonthIntent)
+    views.setOnClickPendingIntent(R.id.widget_plant_schedule_harvest_list, openMonthIntent)
     views.setOnClickPendingIntent(R.id.widget_plant_schedule_add_button, openSearchIntent)
     views.setOnClickPendingIntent(R.id.widget_plant_schedule_add_button_icon, openSearchIntent)
     views.setOnClickPendingIntent(
@@ -521,6 +703,55 @@ object PlantScheduleWidgets {
         appWidgetManager.updateAppWidget(appWidgetId, views)
       } catch (_: Throwable) {}
     }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      try {
+        @Suppress("DEPRECATION")
+        appWidgetManager.notifyAppWidgetViewDataChanged(
+          appWidgetIds,
+          R.id.widget_plant_schedule_planting_list_view,
+        )
+        @Suppress("DEPRECATION")
+        appWidgetManager.notifyAppWidgetViewDataChanged(
+          appWidgetIds,
+          R.id.widget_plant_schedule_harvest_list_view,
+        )
+      } catch (_: Throwable) {}
+    }
+  }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private object Api31PlantScheduleCollectionAdapter {
+  fun setRemoteCollectionAdapter(
+    context: Context,
+    views: RemoteViews,
+    listViewId: Int,
+    plants: List<PlantItem>,
+    monthNumber: Int,
+    palette: TodoWidgetPalette,
+    isHarvest: Boolean,
+  ) {
+    val builder = RemoteViews.RemoteCollectionItems.Builder()
+      .setHasStableIds(true)
+      .setViewTypeCount(1)
+    plants.forEachIndexed { index, plant ->
+      val itemViews = PlantScheduleWidgets.buildPlantListItemRemoteViews(
+        context = context,
+        plant = plant,
+        monthNumber = monthNumber,
+        palette = palette,
+        isHarvest = isHarvest,
+      )
+      val itemId = PlantScheduleWidgets.computePlantListItemId(
+        plant = plant,
+        position = index,
+        monthNumber = monthNumber,
+        isHarvest = isHarvest,
+        palette = palette,
+      )
+      builder.addItem(itemId, itemViews)
+    }
+    views.setRemoteAdapter(listViewId, builder.build())
   }
 }
 
@@ -552,4 +783,92 @@ class PlantScheduleWidgetProvider : AppWidgetProvider() {
       PlantScheduleWidgets.handleWidgetAction(context, intent)
     }
   }
+}
+
+/**
+ * [RemoteViewsService] that powers the scrollable Planting and Harvest [android.widget.ListView]s
+ * inside [PlantScheduleWidgetProvider] on Android versions prior to API 31.
+ */
+class PlantScheduleWidgetRemoteViewsService : RemoteViewsService() {
+  override fun onGetViewFactory(intent: Intent): RemoteViewsFactory {
+    val isHarvest = PlantScheduleWidgets.parseColumnIsHarvest(intent)
+    return PlantScheduleWidgetRemoteViewsFactory(
+      context = applicationContext,
+      isHarvest = isHarvest,
+    )
+  }
+}
+
+internal class PlantScheduleWidgetRemoteViewsFactory(
+  private val context: Context,
+  private val isHarvest: Boolean,
+  private val repositoryProvider: () -> PlantScheduleRepository? = {
+    SharedPreferencesPlantScheduleRepository(context)
+  },
+) : RemoteViewsService.RemoteViewsFactory {
+
+  private var plants: List<PlantItem> = emptyList()
+  private var monthNumber: Int = CalendarMonth.currentMonthNumber()
+  private var palette: TodoWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
+
+  override fun onCreate() {
+    reloadPlants()
+  }
+
+  override fun onDataSetChanged() {
+    reloadPlants()
+  }
+
+  internal fun reloadPlants() {
+    try {
+      val state = PlantScheduleWidgets.resolveWidgetState(
+        context = context,
+        repository = repositoryProvider(),
+      )
+      monthNumber = state.monthNumber
+      palette = state.palette
+      plants = if (isHarvest) state.harvestingThisMonth else state.plantingThisMonth
+    } catch (_: Throwable) {
+      plants = emptyList()
+    }
+  }
+
+  override fun onDestroy() {
+    plants = emptyList()
+  }
+
+  override fun getCount(): Int = plants.size
+
+  override fun getViewAt(position: Int): RemoteViews? {
+    val plant = plants.getOrNull(position) ?: return null
+    return PlantScheduleWidgets.buildPlantListItemRemoteViews(
+      context = context,
+      plant = plant,
+      monthNumber = monthNumber,
+      palette = palette,
+      isHarvest = isHarvest,
+    )
+  }
+
+  override fun getLoadingView(): RemoteViews {
+    return RemoteViews(context.packageName, R.layout.widget_plant_schedule_list_item).apply {
+      setTextViewText(R.id.widget_plant_schedule_item_bullet, "")
+      setTextViewText(R.id.widget_plant_schedule_item_name, "")
+    }
+  }
+
+  override fun getViewTypeCount(): Int = 1
+
+  override fun getItemId(position: Int): Long {
+    val plant = plants.getOrNull(position) ?: return position.toLong()
+    return PlantScheduleWidgets.computePlantListItemId(
+      plant = plant,
+      position = position,
+      monthNumber = monthNumber,
+      isHarvest = isHarvest,
+      palette = palette,
+    )
+  }
+
+  override fun hasStableIds(): Boolean = true
 }

@@ -703,6 +703,96 @@ data class TodoRecurrenceRule(
 }
 
 /**
+ * Single relative schedule quick-preset pill option inside [TodoSchedulePresetGroup].
+ */
+data class TodoSchedulePresetOption(
+  val label: String,
+  val calendarField: Int,
+  val amount: Int,
+) {
+  fun toPresetRule(): TodoRecurrenceRule =
+    TodoRecurrenceRule.fromPreset(label = label, calendarField = calendarField, amount = amount)
+}
+
+/**
+ * Grouped horizontally scrollable schedule quick-preset row in the To Do schedule panel.
+ */
+data class TodoSchedulePresetGroup(
+  val id: String,
+  val title: String,
+  val presets: List<TodoSchedulePresetOption>,
+)
+
+val TODO_SCHEDULE_PRESET_GROUPS: List<TodoSchedulePresetGroup> = listOf(
+  TodoSchedulePresetGroup(
+    id = "minutes_hours",
+    title = "Minutes / Hours",
+    presets = listOf(
+      TodoSchedulePresetOption("15 min", Calendar.MINUTE, 15),
+      TodoSchedulePresetOption("20 min", Calendar.MINUTE, 20),
+      TodoSchedulePresetOption("30 min", Calendar.MINUTE, 30),
+      TodoSchedulePresetOption("1 hr", Calendar.HOUR_OF_DAY, 1),
+      TodoSchedulePresetOption("2 hr", Calendar.HOUR_OF_DAY, 2),
+      TodoSchedulePresetOption("4 hr", Calendar.HOUR_OF_DAY, 4),
+    ),
+  ),
+  TodoSchedulePresetGroup(
+    id = "days_weeks",
+    title = "Days / Weeks",
+    presets = listOf(
+      TodoSchedulePresetOption("1 day", Calendar.DAY_OF_YEAR, 1),
+      TodoSchedulePresetOption("3 days", Calendar.DAY_OF_YEAR, 3),
+      TodoSchedulePresetOption("5 days", Calendar.DAY_OF_YEAR, 5),
+      TodoSchedulePresetOption("1 wk", Calendar.WEEK_OF_YEAR, 1),
+      TodoSchedulePresetOption("2 wks", Calendar.WEEK_OF_YEAR, 2),
+      TodoSchedulePresetOption("3 wks", Calendar.WEEK_OF_YEAR, 3),
+    ),
+  ),
+  TodoSchedulePresetGroup(
+    id = "months",
+    title = "Months",
+    presets = listOf(
+      TodoSchedulePresetOption("1 mo", Calendar.MONTH, 1),
+      TodoSchedulePresetOption("2 mo", Calendar.MONTH, 2),
+      TodoSchedulePresetOption("3 mo", Calendar.MONTH, 3),
+      TodoSchedulePresetOption("4 mo", Calendar.MONTH, 4),
+      TodoSchedulePresetOption("6 mo", Calendar.MONTH, 6),
+    ),
+  ),
+)
+
+/**
+ * Quick repeat preset options shown in the To Do schedule panel:
+ * `[ Does not repeat, Daily, Weekly, Monthly, Custom ]`.
+ */
+enum class TodoRepeatQuickPreset(
+  val label: String,
+  val builtInRule: TodoRecurrenceRule?,
+) {
+  DOES_NOT_REPEAT("Does not repeat", null),
+  DAILY("Daily", TodoRecurrenceRule.DAILY),
+  WEEKLY("Weekly", TodoRecurrenceRule.WEEKLY),
+  MONTHLY("Monthly", TodoRecurrenceRule.MONTHLY),
+  CUSTOM("Custom", null),
+  ;
+
+  companion object {
+    fun activePresetFor(rule: TodoRecurrenceRule?): TodoRepeatQuickPreset {
+      if (rule == null) return DOES_NOT_REPEAT
+      if (!rule.isCustomConfigured && rule.interval == 1) {
+        when (rule.unit) {
+          TodoRecurrenceUnit.DAY -> return DAILY
+          TodoRecurrenceUnit.WEEK -> return WEEKLY
+          TodoRecurrenceUnit.MONTH -> return MONTHLY
+          else -> Unit
+        }
+      }
+      return CUSTOM
+    }
+  }
+}
+
+/**
  * Represents a single todo task, optionally containing subtasks, notes, and a scheduled date/time range.
  */
 data class TodoItem(

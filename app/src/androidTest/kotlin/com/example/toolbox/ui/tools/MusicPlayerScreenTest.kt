@@ -1871,8 +1871,22 @@ class MusicPlayerScreenTest {
       composeTestRule.onNodeWithTag("expanded_player_lyrics_button").assertIsDisplayed().performClick()
       composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("expanded_player_lyrics_panel").assertIsDisplayed()
-      composeTestRule.onNodeWithText("Neon skyline shining bright").assertIsDisplayed()
-      composeTestRule.onNodeWithText("We ride into the dawn").assertIsDisplayed()
+      composeTestRule.onNodeWithTag("lyric_line_0").assertTextEquals("Neon skyline shining bright")
+      composeTestRule.onNodeWithTag("lyric_line_1").assertTextEquals("We ride into the dawn")
+
+      val line0Bounds = composeTestRule.onNodeWithTag("lyric_line_0").fetchSemanticsNode().boundsInRoot
+      val line0TextBounds = composeTestRule
+        .onNodeWithText("Neon skyline shining bright", useUnmergedTree = true)
+        .fetchSemanticsNode()
+        .boundsInRoot
+      assertTrue(kotlin.math.abs(line0TextBounds.center.x - line0Bounds.center.x) <= 2f)
+
+      val line1Bounds = composeTestRule.onNodeWithTag("lyric_line_1").fetchSemanticsNode().boundsInRoot
+      val line1TextBounds = composeTestRule
+        .onNodeWithText("We ride into the dawn", useUnmergedTree = true)
+        .fetchSemanticsNode()
+        .boundsInRoot
+      assertTrue(kotlin.math.abs(line1TextBounds.center.x - line1Bounds.center.x) <= 2f)
 
       composeTestRule.onNodeWithTag("lyric_line_1").performClick()
       composeTestRule.waitForIdle()

@@ -278,6 +278,9 @@ fun ChordBookScreen(
     val updated = ChordBookEngine.toggleFavoriteTuning(favoriteTuningIds, tuning)
     favoriteTuningIds = updated
     tuningRepo.saveFavoriteTuningIds(updated)
+    if (!isInspection) {
+      GuitarTunerWidgets.updateAllWidgets(context)
+    }
   }
 
   val matchingSearchTunings = remember(
