@@ -10,12 +10,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -26,10 +31,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.text.TextRange
 import com.example.toolbox.ui.main.ACCENT_COLOR_AUTO_TRIADIC
 import com.example.toolbox.ui.main.DEFAULT_THEME_COLOR_SYSTEM
 import com.example.toolbox.ui.main.InMemoryNavigationPreferencesRepository
@@ -1791,7 +1800,7 @@ class MusicPlayerScreenTest {
   }
 
   @Test
-  fun musicPlayer_backgroundWhisperIndexingGeneratesLrc_readsSrt_supportsLyricsSearch_andSyncedLiveLyricsSeek() {
+  fun musicPlayer_readsExistingSrtWithoutWhisperIndexing_showsTapToGenerateLyricsOnDemand_andSyncedLiveLyricsSeek() {
     val tempMusicDir = File(
       composeTestRule.activity.cacheDir,
       "music_whisper_ui_test_${System.currentTimeMillis()}",
@@ -1816,7 +1825,9 @@ class MusicPlayerScreenTest {
       Charsets.UTF_8,
     )
 
+    var whisperInvocationCount = 0
     MusicPlayerEngine.customWhisperTranscriberForTest = { _, track ->
+      whisperInvocationCount += 1
       SpeechTranscriptDocument(
         rawText = "Neon skyline shining bright We ride into the dawn",
         segments = listOf(
@@ -1843,15 +1854,16 @@ class MusicPlayerScreenTest {
       }
       composeTestRule.waitUntil(timeoutMillis = 5_000L) {
         val s = MusicPlayerEngine.getActivePlaybackSession()
-        s != null && s.trackLyricsMap.size == 2 && !s.isIndexingLyrics
+        s != null && s.trackLyricsMap.size == 1 && !s.isIndexingLyrics
       }
       composeTestRule.waitForIdle()
 
-      // 1. Background indexing generated the .lrc sidecar next to the first song and kept .srt on the second
-      assertTrue(File(tempMusicDir, "Aurora Synth - Starlight Vocal.lrc").exists())
+      // 1. Background indexing read the existing .srt sidecar without running Whisper on Starlight Vocal
+      assertEquals(0, whisperInvocationCount)
+      assertFalse(File(tempMusicDir, "Aurora Synth - Starlight Vocal.lrc").exists())
       assertFalse(File(tempMusicDir, "Velvet Trio - Midnight Cafe.lrc").exists())
 
-      // 2. Toolbar search in Songs finds songs by both Whisper-generated .lrc lyrics and .srt lyrics
+      // 2. Toolbar search in Songs finds Midnight Cafe by its existing .srt lyrics
       composeTestRule.onNodeWithTag("music_search_toggle").performClick()
       composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("music_search_input").performTextInput("jazz club")
@@ -1861,7 +1873,7 @@ class MusicPlayerScreenTest {
       composeTestRule.onNodeWithTag("music_search_toggle").performClick()
       composeTestRule.waitForIdle()
 
-      // 3. Play "Starlight Vocal", expand the full player, toggle Lyrics pill, and tap second lyric line to seek
+      // 3. Play "Starlight Vocal" (no lyric file yet), open Lyrics view, verify "Tap to generate lyrics", and tap it
       val starlightTrack = tracks.first { it.file == lrcGeneratedAudio }
       composeTestRule.onNodeWithTag("song_item_${starlightTrack.id}").performClick()
       composeTestRule.waitForIdle()
@@ -1871,6 +1883,18 @@ class MusicPlayerScreenTest {
       composeTestRule.onNodeWithTag("expanded_player_lyrics_button").assertIsDisplayed().performClick()
       composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("expanded_player_lyrics_panel").assertIsDisplayed()
+      composeTestRule.onNodeWithTag("expanded_player_lyrics_empty").assertIsDisplayed()
+      composeTestRule.onNodeWithText("Tap to generate lyrics").assertIsDisplayed()
+
+      composeTestRule.onNodeWithTag("expanded_player_lyrics_empty").performClick()
+      composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+        val s = MusicPlayerEngine.getActivePlaybackSession()
+        s != null && starlightTrack.id in s.trackLyricsMap
+      }
+      composeTestRule.waitForIdle()
+
+      assertEquals(1, whisperInvocationCount)
+      assertTrue(File(tempMusicDir, "Aurora Synth - Starlight Vocal.lrc").exists())
       composeTestRule.onNodeWithTag("lyric_line_0").assertTextEquals("Neon skyline shining bright")
       composeTestRule.onNodeWithTag("lyric_line_1").assertTextEquals("We ride into the dawn")
 
@@ -1893,6 +1917,142 @@ class MusicPlayerScreenTest {
       val session = MusicPlayerEngine.getActivePlaybackSession()!!
       assertTrue(session.currentPositionMs >= 6_500L)
       composeTestRule.onNodeWithTag("lyric_line_1").assertIsSelected()
+    } finally {
+      MusicPlayerEngine.resetPlaybackSession()
+      tempMusicDir.deleteRecursively()
+    }
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun musicPlayer_editLyricsButtonBetweenRegenerateAndFavorite_focusesCurrentLyric_movesHighlightWithoutMovingCursor_andEditsWithTimestamps() {
+    val tempMusicDir = File(
+      composeTestRule.activity.cacheDir,
+      "music_lyrics_editor_ui_test_${System.currentTimeMillis()}",
+    ).apply { mkdirs() }
+
+    val baseWav = MusicPlayerEngine.ensurePlayableSampleWavFile(
+      tempMusicDir,
+      MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS.first(),
+    )
+    val songFile = File(tempMusicDir, "Aurora Synth - Horizon Drive.wav")
+    baseWav.copyTo(songFile, overwrite = true)
+
+    val lrcFile = File(tempMusicDir, "Aurora Synth - Horizon Drive.lrc")
+    lrcFile.writeText(
+      """
+      [00:00.50] Opening synth intro
+      [00:03.00] Chasing silver streetlights
+      [00:06.00] Echoes on the highway
+      [00:09.00] Turning toward the coast
+      [00:12.00] Waves beneath the boardwalk
+      [00:15.00] Stars above the pier
+      [00:18.00] Midnight breeze is calling
+      [00:21.00] Drifting past the harbor
+      """.trimIndent(),
+      Charsets.UTF_8,
+    )
+
+    val tracks = MusicPlayerEngine.scanMusicDirectories(
+      directories = listOf(tempMusicDir),
+      inspectMetadataRetriever = false,
+    )
+
+    try {
+      composeTestRule.setContent {
+        ToolboxTheme {
+          MusicPlayerScreen(
+            initialTracks = tracks,
+            initialTab = MusicLibraryTab.SONGS,
+          )
+        }
+      }
+      composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+        val s = MusicPlayerEngine.getActivePlaybackSession()
+        s != null && s.trackLyricsMap.size == 1 && !s.isIndexingLyrics
+      }
+      composeTestRule.waitForIdle()
+
+      val horizonTrack = tracks.first()
+      composeTestRule.onNodeWithTag("song_item_${horizonTrack.id}").performClick()
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("mini_player_album_art").performClick()
+      composeTestRule.waitForIdle()
+
+      val session = MusicPlayerEngine.getActivePlaybackSession()!!
+      composeTestRule.runOnIdle {
+        session.seekToPositionMs(3_500L)
+      }
+      composeTestRule.waitForIdle()
+
+      composeTestRule.onNodeWithTag("expanded_player_lyrics_button").assertIsDisplayed().performClick()
+      composeTestRule.waitForIdle()
+
+      // 1. Verify Edit button sits horizontally between Regenerate and Favorite star
+      val regenBounds = composeTestRule
+        .onNodeWithTag("expanded_player_regenerate_lyrics_button")
+        .assertIsDisplayed()
+        .fetchSemanticsNode()
+        .boundsInRoot
+      val editBounds = composeTestRule
+        .onNodeWithTag("expanded_player_edit_lyrics_button")
+        .assertIsDisplayed()
+        .fetchSemanticsNode()
+        .boundsInRoot
+      val favBounds = composeTestRule
+        .onNodeWithTag("expanded_player_favorite_button")
+        .assertIsDisplayed()
+        .fetchSemanticsNode()
+        .boundsInRoot
+      assertTrue(regenBounds.center.x < editBounds.center.x && editBounds.center.x < favBounds.center.x)
+
+      // 2. Open Full Lyrics Editor while music is playing -> current lyric (index 1) is focused & highlighted, timestamps shown
+      assertTrue(session.isPlaying)
+      composeTestRule.onNodeWithTag("expanded_player_edit_lyrics_button").performClick()
+      composeTestRule.waitForIdle()
+
+      composeTestRule.onNodeWithTag("full_lyrics_editor_view").assertIsDisplayed()
+      assertTrue(session.isPlaying)
+      composeTestRule.onNodeWithTag("lyric_editor_timestamp_1").assertTextEquals("[00:03.00]")
+      composeTestRule.onNodeWithTag("lyric_editor_row_1").assertIsSelected()
+      composeTestRule.onNodeWithTag("lyric_editor_input_1").assertIsFocused()
+
+      // 3. Place cursor at index 7 inside line 1, advance playback to line 2 ([00:06.00]), and verify highlight moves while cursor stays put
+      composeTestRule.onNodeWithTag("lyric_editor_input_1").performTextInputSelection(TextRange(7))
+      composeTestRule.waitForIdle()
+      composeTestRule.runOnIdle {
+        session.seekToPositionMs(6_500L)
+      }
+      composeTestRule.waitForIdle()
+
+      assertTrue(session.isPlaying)
+      composeTestRule.onNodeWithTag("lyric_editor_row_2").assertIsSelected()
+      composeTestRule.onNodeWithTag("lyric_editor_row_1").assertIsNotSelected()
+      composeTestRule.onNodeWithTag("lyric_editor_input_1").assertIsFocused()
+      val selectionAfterHighlightMove = composeTestRule
+        .onNodeWithTag("lyric_editor_input_1")
+        .fetchSemanticsNode()
+        .config[SemanticsProperties.TextSelectionRange]
+      assertEquals(TextRange(7), selectionAfterHighlightMove)
+
+      // 4. Manually scroll to the bottom lyric (index 7, [00:21.00]) and edit it while music keeps playing
+      composeTestRule.onNodeWithTag("lyrics_editor_list").performScrollToIndex(7)
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("lyric_editor_timestamp_7").assertTextEquals("[00:21.00]")
+      composeTestRule.onNodeWithTag("lyric_editor_input_7").performClick()
+      composeTestRule.onNodeWithTag("lyric_editor_input_7").performTextReplacement("Sailing past the neon harbor")
+      composeTestRule.waitForIdle()
+      assertTrue(session.isPlaying)
+
+      // 5. Save & return to Lyric view -> updated lyric is persisted on disk and in session
+      composeTestRule.onNodeWithTag("lyrics_editor_save_button").performClick()
+      composeTestRule.waitForIdle()
+
+      assertEquals(
+        "Sailing past the neon harbor",
+        session.trackLyricsMap[horizonTrack.id]?.lines?.get(7)?.text,
+      )
+      assertTrue(lrcFile.readText(Charsets.UTF_8).contains("Sailing past the neon harbor"))
     } finally {
       MusicPlayerEngine.resetPlaybackSession()
       tempMusicDir.deleteRecursively()

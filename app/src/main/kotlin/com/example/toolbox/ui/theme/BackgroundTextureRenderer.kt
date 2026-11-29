@@ -1,16 +1,28 @@
 package com.example.toolbox.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonElevation
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.FloatingActionButtonElevation
@@ -18,11 +30,17 @@ import androidx.compose.material3.IconButtonColors
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButtonColors
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.SegmentedButton as Material3SegmentedButton
+import androidx.compose.material3.SegmentedButtonColors
+import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.SelectableChipElevation
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -44,7 +62,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.toolbox.ui.main.BackgroundTexture
@@ -571,6 +591,186 @@ fun FilterChip(
     border = border,
     interactionSource = interactionSource,
   )
+}
+
+/**
+ * Scope for [SingleChoiceSegmentedButtonRow] that delegates to Material 3 segmented buttons when
+ * **Hexagonify** is disabled, and renders equal-weight inner [HorizontalHexagonShape] segments
+ * inside a single unified hexagonal selector bar (matching the Dice Roller widget advantage bar)
+ * when **Hexagonify** is enabled.
+ */
+class ToolboxSingleChoiceSegmentedButtonRowScope internal constructor(
+  internal val isHexagonUnified: Boolean,
+  internal val materialScope: androidx.compose.material3.SingleChoiceSegmentedButtonRowScope?,
+  internal val rowScope: RowScope?,
+)
+
+/**
+ * Drop-in replacement for Material 3 [androidx.compose.material3.SingleChoiceSegmentedButtonRow]
+ * that renders a single unified [HorizontalHexagonShape] track container when **Hexagonify** is
+ * enabled in Settings (modeled after the Dice Roller widget advantage bar), and standard joined
+ * Material 3 segmented buttons when disabled.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SingleChoiceSegmentedButtonRow(
+  modifier: Modifier = Modifier,
+  space: Dp = SegmentedButtonDefaults.BorderWidth,
+  content: @Composable ToolboxSingleChoiceSegmentedButtonRowScope.() -> Unit,
+) {
+  val hexagonEnabled = currentHexagonIconButtons()
+  if (!hexagonEnabled) {
+    androidx.compose.material3.SingleChoiceSegmentedButtonRow(
+      modifier = modifier,
+      space = space,
+    ) {
+      val scope = ToolboxSingleChoiceSegmentedButtonRowScope(
+        isHexagonUnified = false,
+        materialScope = this,
+        rowScope = null,
+      )
+      scope.content()
+    }
+  } else {
+    androidx.compose.material3.Surface(
+      modifier = modifier.selectableGroup(),
+      shape = HorizontalHexagonShape,
+      color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(IntrinsicSize.Min)
+          .defaultMinSize(minHeight = 38.dp)
+          .padding(horizontal = 2.5.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        val scope = ToolboxSingleChoiceSegmentedButtonRowScope(
+          isHexagonUnified = true,
+          materialScope = null,
+          rowScope = this,
+        )
+        scope.content()
+      }
+    }
+  }
+}
+
+/**
+ * Segment item inside [SingleChoiceSegmentedButtonRow]: renders a [HorizontalHexagonShape] active
+ * pill highlight (`primaryContainer` fill + `1.dp` `primary` border) over a transparent unselected
+ * slot inside the unified outer hexagon bar when **Hexagonify** is enabled, and delegates to
+ * Material 3 [androidx.compose.material3.SegmentedButton] otherwise.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ToolboxSingleChoiceSegmentedButtonRowScope.SegmentedButton(
+  selected: Boolean,
+  onClick: () -> Unit,
+  shape: Shape = HorizontalHexagonShape,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  colors: SegmentedButtonColors = SegmentedButtonDefaults.colors(),
+  border: BorderStroke? = null,
+  contentPadding: PaddingValues? = null,
+  interactionSource: MutableInteractionSource? = null,
+  icon: (@Composable () -> Unit)? = null,
+  label: @Composable () -> Unit,
+) {
+  if (!isHexagonUnified) {
+    val m3Scope = materialScope ?: return
+    val resolvedIcon: @Composable () -> Unit = icon ?: { SegmentedButtonDefaults.Icon(selected) }
+    val resolvedPadding = contentPadding ?: SegmentedButtonDefaults.ContentPadding
+    with(m3Scope) {
+      if (border != null) {
+        Material3SegmentedButton(
+          selected = selected,
+          onClick = onClick,
+          shape = shape,
+          modifier = modifier,
+          enabled = enabled,
+          colors = colors,
+          border = border,
+          contentPadding = resolvedPadding,
+          interactionSource = interactionSource,
+          icon = resolvedIcon,
+          label = label,
+        )
+      } else {
+        Material3SegmentedButton(
+          selected = selected,
+          onClick = onClick,
+          shape = shape,
+          modifier = modifier,
+          enabled = enabled,
+          colors = colors,
+          contentPadding = resolvedPadding,
+          interactionSource = interactionSource,
+          icon = resolvedIcon,
+          label = label,
+        )
+      }
+    }
+  } else {
+    val rScope = rowScope ?: return
+    val containerColor by animateColorAsState(
+      targetValue = when {
+        !enabled && selected -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        else -> Color.Transparent
+      },
+      animationSpec = tween(durationMillis = 180),
+      label = "hex_seg_bg",
+    )
+    val contentColor by animateColorAsState(
+      targetValue = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        selected -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+      },
+      animationSpec = tween(durationMillis = 180),
+      label = "hex_seg_fg",
+    )
+    val segmentBorder = when {
+      !selected -> null
+      !enabled -> BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+      else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+    }
+    val effectivePadding = contentPadding ?: PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+    with(rScope) {
+      androidx.compose.material3.Surface(
+        selected = selected,
+        onClick = onClick,
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxHeight()
+          .then(modifier),
+        enabled = enabled,
+        shape = HorizontalHexagonShape,
+        color = containerColor,
+        contentColor = contentColor,
+        border = segmentBorder,
+        interactionSource = interactionSource,
+      ) {
+        ProvideTextStyle(
+          value = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+          ),
+        ) {
+          Row(
+            modifier = Modifier.padding(effectivePadding),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            icon?.invoke()
+            label()
+          }
+        }
+      }
+    }
+  }
 }
 
 /**

@@ -106,9 +106,9 @@ import com.example.toolbox.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SegmentedButton
+import com.example.toolbox.ui.theme.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.example.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -190,7 +190,6 @@ import com.example.toolbox.ui.main.resetAllSettingsToDefaults
 import com.example.toolbox.ui.theme.AccentHarmonyOption
 import com.example.toolbox.ui.theme.BackgroundTexturePreviewBox
 import com.example.toolbox.ui.theme.HexagonShape
-import com.example.toolbox.ui.theme.HorizontalHexagonShape
 import com.example.toolbox.ui.theme.MusicPlayerColorOption
 import com.example.toolbox.ui.theme.calculateAccentHarmonyColor
 import com.example.toolbox.ui.theme.colorToHexString
@@ -2226,11 +2225,7 @@ fun SettingsScreen(
                   SegmentedButton(
                     selected = toolSorting == option,
                     onClick = { preferencesRepository.setToolSorting(option) },
-                    shape = if (hexagonIconButtons) {
-                      HorizontalHexagonShape
-                    } else {
-                      SegmentedButtonDefaults.itemShape(index = index, count = sortingOptions.size)
-                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = sortingOptions.size),
                     icon = {},
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     modifier = Modifier
@@ -2292,11 +2287,7 @@ fun SettingsScreen(
                         SegmentedButton(
                           selected = categorySorting == option,
                           onClick = { preferencesRepository.setCategorySorting(option) },
-                          shape = if (hexagonIconButtons) {
-                            HorizontalHexagonShape
-                          } else {
-                            SegmentedButtonDefaults.itemShape(index = index, count = categoryOptions.size)
-                          },
+                          shape = SegmentedButtonDefaults.itemShape(index = index, count = categoryOptions.size),
                           icon = {},
                           contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                           modifier = Modifier
@@ -2360,11 +2351,7 @@ fun SettingsScreen(
                         SegmentedButton(
                           selected = categoryToolSorting == option,
                           onClick = { preferencesRepository.setCategoryToolSorting(option) },
-                          shape = if (hexagonIconButtons) {
-                            HorizontalHexagonShape
-                          } else {
-                            SegmentedButtonDefaults.itemShape(index = index, count = toolOptions.size)
-                          },
+                          shape = SegmentedButtonDefaults.itemShape(index = index, count = toolOptions.size),
                           icon = {},
                           contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                           modifier = Modifier
@@ -2426,11 +2413,7 @@ fun SettingsScreen(
                       SegmentedButton(
                         selected = toolSortOrder == order,
                         onClick = { preferencesRepository.setToolSortOrder(order) },
-                        shape = if (hexagonIconButtons) {
-                          HorizontalHexagonShape
-                        } else {
-                          SegmentedButtonDefaults.itemShape(index = index, count = sortOrders.size)
-                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = sortOrders.size),
                         icon = {},
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("sort_order_${order.name.lowercase()}"),
@@ -2647,11 +2630,7 @@ fun SettingsScreen(
             SegmentedButton(
               selected = themeMode == mode,
               onClick = { preferencesRepository.setThemeMode(mode) },
-              shape = if (hexagonIconButtons) {
-                HorizontalHexagonShape
-              } else {
-                SegmentedButtonDefaults.itemShape(index = index, count = modes.size)
-              },
+              shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
               icon = {},
               modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}"),
             ) {

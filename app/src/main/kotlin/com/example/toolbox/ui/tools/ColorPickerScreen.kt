@@ -66,9 +66,9 @@ import androidx.compose.material3.MaterialTheme
 import com.example.toolbox.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SegmentedButton
+import com.example.toolbox.ui.theme.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.example.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -1138,20 +1138,15 @@ private fun PrecisionSlidersCard(
         }
       }
 
-      val hexagonEnabled = currentHexagonIconButtons()
       SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
         ColorSliderMode.entries.forEachIndexed { index, mode ->
           SegmentedButton(
             selected = sliderMode == mode,
             onClick = { onSelectSliderMode(mode) },
-            shape = if (hexagonEnabled) {
-              HorizontalHexagonShape
-            } else {
-              SegmentedButtonDefaults.itemShape(
-                index = index,
-                count = ColorSliderMode.entries.size,
-              )
-            },
+            shape = SegmentedButtonDefaults.itemShape(
+              index = index,
+              count = ColorSliderMode.entries.size,
+            ),
           ) {
             Text(
               text = mode.label,

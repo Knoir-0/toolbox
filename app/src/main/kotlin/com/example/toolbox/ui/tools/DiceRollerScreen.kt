@@ -98,10 +98,10 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
+import com.example.toolbox.ui.theme.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.example.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.example.toolbox.ui.theme.TextButton
@@ -748,7 +748,6 @@ internal fun DiceRollerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
                 AnimatedVisibility(visible = selectedDie == DieType.D20 && diceCount == 1) {
-                  val hexagonEnabled = currentHexagonIconButtons()
                   SingleChoiceSegmentedButtonRow(
                     modifier = Modifier
                       .fillMaxWidth()
@@ -759,16 +758,16 @@ internal fun DiceRollerScreen(
                         selected = rollMode == mode,
                         onClick = { rollMode = mode },
                         modifier = Modifier.testTag("dice_roller_mode_${mode.name.lowercase()}"),
-                        shape = if (hexagonEnabled) {
-                          HorizontalHexagonShape
-                        } else {
-                          SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = RollMode.entries.size,
-                          )
-                        },
+                        shape = SegmentedButtonDefaults.itemShape(
+                          index = index,
+                          count = RollMode.entries.size,
+                        ),
                       ) {
-                        Text(mode.label)
+                        Text(
+                          text = mode.label,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
                       }
                     }
                   }

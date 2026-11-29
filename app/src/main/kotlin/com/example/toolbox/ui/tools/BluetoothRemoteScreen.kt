@@ -112,9 +112,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import com.example.toolbox.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
+import com.example.toolbox.ui.theme.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.example.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -1880,19 +1880,18 @@ private fun MousePanel(actions: RemoteInputActions, modifier: Modifier = Modifie
     modifier = modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    val hexagonEnabled = currentHexagonIconButtons()
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
       SegmentedButton(
         selected = pointerMode == PointerMode.TOUCHPAD,
         onClick = { pointerMode = PointerMode.TOUCHPAD },
-        shape = if (hexagonEnabled) HorizontalHexagonShape else SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
         icon = { Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(18.dp)) },
       ) { Text("Touchpad") }
       SegmentedButton(
         selected = pointerMode == PointerMode.GYRO,
         onClick = { pointerMode = PointerMode.GYRO },
         enabled = hasGyro,
-        shape = if (hexagonEnabled) HorizontalHexagonShape else SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
         icon = { Icon(Icons.Default.ScreenRotation, contentDescription = null, modifier = Modifier.size(18.dp)) },
       ) { Text(if (hasGyro) "Gyroscope" else "No gyroscope") }
     }

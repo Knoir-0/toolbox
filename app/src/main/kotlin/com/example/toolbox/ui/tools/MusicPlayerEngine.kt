@@ -4928,7 +4928,7 @@ object MusicPlayerEngine {
   }
 
   // ============================================================================
-  // SYNCHRONIZED LYRICS (.LRC & .SRT) + ON-DEVICE WHISPER BACKGROUND INDEXING
+  // SYNCHRONIZED LYRICS (.LRC & .SRT) + ON-DEMAND WHISPER GENERATION
   // ============================================================================
 
   private val lrcTimestampTagRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d+))?]""")
@@ -5696,6 +5696,179 @@ object MusicPlayerEngine {
     }
   }
 
+  private fun formatSrtTimestamp(ms: Long): String {
+    val safeMs = ms.coerceAtLeast(0L)
+    val millis = safeMs % 1_000L
+    val totalSeconds = safeMs / 1_000L
+    val seconds = totalSeconds % 60L
+    val totalMinutes = totalSeconds / 60L
+    val minutes = totalMinutes % 60L
+    val hours = totalMinutes / 60L
+    return String.format(Locale.US, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+  }
+
+  /**
+   * Formats user-edited [lines] into a `.lrc` document preserving user text and timestamps.
+   */
+  fun formatEditedLyricsAsLrc(
+    track: MusicTrack? = null,
+    lines: List<MusicLyricLine>,
+  ): String {
+    val sanitized = lines
+      .mapNotNull { line ->
+        val cleanText = line.text.replace('\r', ' ').replace('\n', ' ').trim()
+        if (cleanText.isEmpty()) {
+          null
+        } else {
+          line.copy(
+            startMs = line.startMs.coerceAtLeast(0L),
+            text = cleanText,
+          )
+        }
+      }
+      .sortedBy { it.startMs }
+
+    return buildString {
+      if (track != null) {
+        val cleanTitle = track.title.replace("\n", " ").replace("]", ")").trim()
+        val cleanArtist = track.artist.replace("\n", " ").replace("]", ")").trim()
+        val cleanAlbum = track.album.replace("\n", " ").replace("]", ")").trim()
+        if (cleanTitle.isNotEmpty()) appendLine("[ti:$cleanTitle]")
+        if (cleanArtist.isNotEmpty()) appendLine("[ar:$cleanArtist]")
+        if (cleanAlbum.isNotEmpty()) appendLine("[al:$cleanAlbum]")
+        if (track.durationMs > 0L) {
+          appendLine("[length:${AudioRecorderEngine.formatDurationMs(track.durationMs)}]")
+        }
+        appendLine()
+      }
+      if (sanitized.isEmpty()) {
+        appendLine("${formatLrcTimestamp(0L)} $INSTRUMENTAL_LYRIC_MARKER")
+      } else {
+        for (line in sanitized) {
+          val trailingCap = if (line.hasExplicitEnd && line.endMs > line.startMs) {
+            formatLrcTimestamp(line.endMs)
+          } else {
+            ""
+          }
+          appendLine("${formatLrcTimestamp(line.startMs)} ${line.text}$trailingCap")
+        }
+      }
+    }
+  }
+
+  /**
+   * Formats user-edited [lines] into a SubRip (`.srt`) document preserving user text and timestamps.
+   */
+  fun formatEditedLyricsAsSrt(
+    lines: List<MusicLyricLine>,
+    trackDurationMs: Long = 0L,
+  ): String {
+    val sanitized = lines
+      .mapNotNull { line ->
+        val cleanText = line.text.replace('\r', ' ').replace('\n', ' ').trim()
+        if (cleanText.isEmpty()) {
+          null
+        } else {
+          line.copy(
+            startMs = line.startMs.coerceAtLeast(0L),
+            text = cleanText,
+          )
+        }
+      }
+      .sortedBy { it.startMs }
+
+    if (sanitized.isEmpty()) {
+      val endMs = if (trackDurationMs > 0L) minOf(trackDurationMs, 4_000L) else 4_000L
+      return "1\n${formatSrtTimestamp(0L)} --> ${formatSrtTimestamp(endMs)}\n$INSTRUMENTAL_LYRIC_MARKER\n"
+    }
+
+    return buildString {
+      sanitized.forEachIndexed { idx, line ->
+        val nextStart = sanitized.getOrNull(idx + 1)?.startMs
+        val rawEnd = when {
+          line.endMs > line.startMs -> line.endMs
+          nextStart != null && nextStart > line.startMs -> nextStart
+          trackDurationMs > line.startMs -> trackDurationMs
+          else -> line.startMs + 4_000L
+        }
+        val safeEnd = if (nextStart != null && nextStart in (line.startMs + 1)..<rawEnd) {
+          nextStart
+        } else {
+          maxOf(rawEnd, line.startMs + 500L)
+        }
+        appendLine(idx + 1)
+        appendLine("${formatSrtTimestamp(line.startMs)} --> ${formatSrtTimestamp(safeEnd)}")
+        appendLine(line.text)
+        appendLine()
+      }
+    }
+  }
+
+  private fun writeTextAtomicallyToTarget(targetFile: File, content: String): File? {
+    return try {
+      targetFile.parentFile?.mkdirs()
+      val tmp = File(targetFile.parentFile, ".${targetFile.name}.tmp")
+      tmp.writeText(content, Charsets.UTF_8)
+      if (tmp.exists() && tmp.length() > 0L) {
+        if (targetFile.exists()) targetFile.delete()
+        if (tmp.renameTo(targetFile) && targetFile.exists()) {
+          return targetFile
+        }
+      }
+      tmp.delete()
+      targetFile.writeText(content, Charsets.UTF_8)
+      targetFile.takeIf { it.exists() && it.length() > 0L }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /**
+   * Saves user-edited [lines] to [track]'s sidecar `.lrc` (or existing `.srt`) lyric file, updates
+   * the in-memory lyrics cache, and returns the updated [MusicLyricsDocument].
+   */
+  fun saveEditedLyricsForTrack(
+    track: MusicTrack,
+    lines: List<MusicLyricLine>,
+    existingSourceFile: File? = null,
+  ): MusicLyricsDocument? {
+    val audioFile = track.file ?: return null
+    if (track.isSampleTrack || !audioFile.exists() || !audioFile.isFile) return null
+
+    val resolvedExisting = existingSourceFile ?: findExistingLyricsFile(audioFile)
+    if (resolvedExisting != null && resolvedExisting.extension.equals("srt", ignoreCase = true)) {
+      val srtContent = formatEditedLyricsAsSrt(lines = lines, trackDurationMs = track.durationMs)
+      val writtenSrt = writeTextAtomicallyToTarget(resolvedExisting, srtContent)
+      if (writtenSrt != null) {
+        val parsedSrt = parseSrtLyrics(
+          srtContent = srtContent,
+          trackDurationMs = track.durationMs,
+          sourceFile = writtenSrt,
+        )
+        synchronized(lyricsCacheLock) {
+          lyricsCacheByAudioPath[audioFile.absolutePath] = parsedSrt
+        }
+        return parsedSrt
+      }
+    }
+
+    val lrcContent = formatEditedLyricsAsLrc(track = track, lines = lines)
+    val savedFile = if (resolvedExisting != null && resolvedExisting.extension.equals("lrc", ignoreCase = true)) {
+      writeTextAtomicallyToTarget(resolvedExisting, lrcContent) ?: writeSidecarLrcAtomically(audioFile, lrcContent)
+    } else {
+      writeSidecarLrcAtomically(audioFile, lrcContent)
+    }
+    val parsedLrc = parseLrcLyrics(
+      lrcContent = lrcContent,
+      trackDurationMs = track.durationMs,
+      sourceFile = savedFile,
+    )
+    synchronized(lyricsCacheLock) {
+      lyricsCacheByAudioPath[audioFile.absolutePath] = parsedLrc
+    }
+    return parsedLrc
+  }
+
   private fun writeSidecarLrcAtomically(
     audioFile: File,
     lrcContent: String,
@@ -5831,16 +6004,11 @@ object MusicPlayerEngine {
   }
 
   /**
-   * Scans [tracks] in the background:
-   * 1. Immediately loads any pre-existing `.lrc` or `.srt` sidecar files alongside audio tracks.
-   * 2. Sequentially generates missing `.lrc` sidecar files via on-device Whisper Speech-to-Text,
-   *    dynamically prioritizing the currently playing track ([prioritizeTrackSelector]) when set.
+   * Scans [tracks] in the background to load any pre-existing `.lrc` or `.srt` sidecar lyric files
+   * alongside audio tracks without invoking Whisper Speech-to-Text.
    */
   suspend fun indexTrackLyricsInBackground(
     tracks: List<MusicTrack>,
-    context: Context? = null,
-    prioritizeTrackSelector: () -> String? = { null },
-    speechToTextRunner: (suspend (File, MusicTrack) -> SpeechTranscriptDocument?)? = customWhisperTranscriberForTest,
     onProgress: (
       indexedCount: Int,
       totalToIndex: Int,
@@ -5849,7 +6017,6 @@ object MusicPlayerEngine {
     ) -> Unit = { _, _, _, _ -> },
   ): Map<String, MusicLyricsDocument> = withContext(Dispatchers.IO) {
     val resolvedByTrackId = LinkedHashMap<String, MusicLyricsDocument>()
-    val unindexedTracks = ArrayList<MusicTrack>()
 
     for (track in tracks) {
       ensureActive()
@@ -5858,45 +6025,10 @@ object MusicPlayerEngine {
       val existing = loadExistingLyricsForTrack(track)
       if (existing != null) {
         resolvedByTrackId[track.id] = existing
-      } else {
-        unindexedTracks.add(track)
       }
     }
 
-    val canRunWhisper = speechToTextRunner != null || context != null
-    if (unindexedTracks.isEmpty() || !canRunWhisper) {
-      onProgress(0, 0, null, LinkedHashMap(resolvedByTrackId))
-      return@withContext LinkedHashMap(resolvedByTrackId)
-    }
-
-    val totalToIndex = unindexedTracks.size
-    onProgress(0, totalToIndex, null, LinkedHashMap(resolvedByTrackId))
-
-    val remaining = ArrayList(unindexedTracks)
-    var completed = 0
-    while (remaining.isNotEmpty()) {
-      ensureActive()
-      val priorityId = prioritizeTrackSelector()
-      val nextIdx = if (priorityId != null) {
-        remaining.indexOfFirst { it.id == priorityId }.takeIf { it >= 0 } ?: 0
-      } else {
-        0
-      }
-      val nextTrack = remaining.removeAt(nextIdx)
-      val generated = generateSidecarLyricsForTrack(
-        track = nextTrack,
-        context = context,
-        overwriteExisting = false,
-        speechToTextRunner = speechToTextRunner,
-      )
-      if (generated != null) {
-        resolvedByTrackId[nextTrack.id] = generated
-      }
-      completed += 1
-      onProgress(completed, totalToIndex, nextTrack.id, LinkedHashMap(resolvedByTrackId))
-      yield()
-    }
-
+    onProgress(resolvedByTrackId.size, resolvedByTrackId.size, null, LinkedHashMap(resolvedByTrackId))
     LinkedHashMap(resolvedByTrackId)
   }
 
@@ -11129,6 +11261,7 @@ class MusicPlaybackSession(
   private var sleepTimerJob: Job? = null
   private var libraryLoadJob: Job? = null
   private var lyricsIndexJob: Job? = null
+  private val lyricsGenerationJobs = ConcurrentHashMap<String, Job>()
   private var paletteLoadJob: Job? = null
   private var mediaArtworkLoadJob: Job? = null
   internal var favoritesRecalcJob: Job? = null
@@ -12745,7 +12878,7 @@ class MusicPlaybackSession(
   var isLoadingLibrary by mutableStateOf(false)
     internal set
 
-  // Background Whisper Lyrics Indexing & Synchronized Lyrics State
+  // Existing Sidecar Lyrics Cache & On-Demand Whisper Generation State
   var trackLyricsMap by mutableStateOf<Map<String, MusicLyricsDocument>>(emptyMap())
     internal set
 
@@ -12771,15 +12904,26 @@ class MusicPlaybackSession(
   }
 
   /**
-   * Suspends until any active background Whisper lyrics indexing job completes.
+   * Suspends until any active background sidecar lyrics scan completes.
    */
   suspend fun awaitLyricsIndexing() {
     lyricsIndexJob?.join()
   }
 
   /**
-   * Launches background scanning of existing `.lrc`/`.srt` sidecar files and sequential on-device
-   * Whisper `.lrc` generation for local tracks in [tracksToIndex].
+   * Suspends until any active on-demand Whisper lyric generation jobs complete.
+   */
+  suspend fun awaitLyricsGeneration() {
+    while (true) {
+      val activeJobs = lyricsGenerationJobs.values.toList()
+      if (activeJobs.isEmpty()) break
+      activeJobs.forEach { it.join() }
+    }
+  }
+
+  /**
+   * Launches lightweight background scanning of existing `.lrc`/`.srt` sidecar files for local
+   * tracks in [tracksToIndex] without invoking Whisper transcription.
    */
   fun startBackgroundLyricsIndexing(tracksToIndex: List<MusicTrack> = allTracks) {
     if (isInspection || isReleased) return
@@ -12792,25 +12936,22 @@ class MusicPlaybackSession(
       return
     }
     lyricsIndexJob?.cancel()
+    isIndexingLyrics = true
     lyricsIndexJob = scope.launch {
       try {
-        MusicPlayerEngine.indexTrackLyricsInBackground(
+        val indexed = MusicPlayerEngine.indexTrackLyricsInBackground(
           tracks = localTracks,
-          context = appContext,
-          prioritizeTrackSelector = { currentTrack?.id },
-          onProgress = { completed, total, _, snapshot ->
-            if (!isReleased) {
-              Snapshot.withMutableSnapshot {
-                if (snapshot.isNotEmpty() || trackLyricsMap.isNotEmpty()) {
-                  trackLyricsMap = trackLyricsMap + snapshot
-                }
-                lyricsIndexedCount = completed
-                lyricsTotalToIndex = total
-                isIndexingLyrics = total > 0 && completed < total
-              }
-            }
-          },
         )
+        if (!isReleased) {
+          Snapshot.withMutableSnapshot {
+            if (indexed.isNotEmpty() || trackLyricsMap.isNotEmpty()) {
+              trackLyricsMap = trackLyricsMap + indexed
+            }
+            lyricsIndexedCount = indexed.size
+            lyricsTotalToIndex = indexed.size
+            isIndexingLyrics = false
+          }
+        }
       } catch (_: kotlinx.coroutines.CancellationException) {
         throw kotlinx.coroutines.CancellationException()
       } catch (_: Throwable) {
@@ -12825,7 +12966,7 @@ class MusicPlaybackSession(
 
   /**
    * Generates (or regenerates when [overwriteExisting] is `true`) `.lrc` lyrics for a single [track]
-   * on a background thread and updates [trackLyricsMap] when finished.
+   * on demand on a background thread and updates [trackLyricsMap] when finished.
    */
   fun generateLyricsForTrackAsync(
     track: MusicTrack,
@@ -12834,7 +12975,7 @@ class MusicPlaybackSession(
     if (isInspection || isReleased || track.isSampleTrack || track.file == null) return
     if (track.id in transcribingTrackIds) return
     transcribingTrackIds = transcribingTrackIds + track.id
-    scope.launch {
+    val job = scope.launch {
       try {
         val doc = MusicPlayerEngine.generateSidecarLyricsForTrack(
           track = track,
@@ -12845,11 +12986,36 @@ class MusicPlaybackSession(
           trackLyricsMap = trackLyricsMap + (track.id to doc)
         }
       } finally {
+        lyricsGenerationJobs.remove(track.id)
         if (!isReleased) {
           transcribingTrackIds = transcribingTrackIds - track.id
         }
       }
     }
+    if (job.isActive) {
+      lyricsGenerationJobs[track.id] = job
+    }
+  }
+
+  /**
+   * Saves user-edited [lines] to [track]'s sidecar `.lrc` / `.srt` file and immediately updates
+   * [trackLyricsMap].
+   */
+  fun saveEditedLyricsForTrack(
+    track: MusicTrack,
+    lines: List<MusicLyricLine>,
+  ): MusicLyricsDocument? {
+    if (isInspection || isReleased || track.isSampleTrack || track.file == null) return null
+    val existingSourceFile = trackLyricsMap[track.id]?.sourceFile
+    val updated = MusicPlayerEngine.saveEditedLyricsForTrack(
+      track = track,
+      lines = lines,
+      existingSourceFile = existingSourceFile,
+    )
+    if (updated != null && !isReleased) {
+      trackLyricsMap = trackLyricsMap + (track.id to updated)
+    }
+    return updated
   }
 
   var hasFullFilesPermission by mutableStateOf(
@@ -14998,6 +15164,8 @@ class MusicPlaybackSession(
     sleepTimerJob?.cancel()
     libraryLoadJob?.cancel()
     lyricsIndexJob?.cancel()
+    lyricsGenerationJobs.values.forEach { it.cancel() }
+    lyricsGenerationJobs.clear()
     paletteLoadJob?.cancel()
     mediaArtworkLoadJob?.cancel()
     favoritesRecalcJob?.cancel()

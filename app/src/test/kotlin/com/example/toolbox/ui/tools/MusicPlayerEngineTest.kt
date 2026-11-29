@@ -3066,7 +3066,7 @@ class MusicPlayerEngineTest {
   }
 
   @Test
-  fun backgroundWhisperLyricsIndexing_generatesLrcSidecars_readsExistingSrt_prioritizesCurrentTrack_andSyncsFileOps() = runBlocking {
+  fun backgroundLyricsIndexing_readsExistingSrtWithoutWhisper_andGeneratesLrcOnDemandAndSyncsFileOps() = runBlocking {
     val tmpDir = Files.createTempDirectory("music_lyrics_index_test").toFile()
     val musicDir = File(tmpDir, "Music").apply { mkdirs() }
     val sampleWav = MusicPlayerEngine.ensurePlayableSampleWavFile(
@@ -3081,7 +3081,7 @@ class MusicPlayerEngineTest {
     sampleWav.copyTo(track2File, overwrite = true)
     sampleWav.copyTo(track3File, overwrite = true)
 
-    // Pre-populate a .srt sidecar next to track2File -> must be read without running Whisper
+    // Pre-populate a .srt sidecar next to track2File -> must be read during indexing without running Whisper
     val track2SrtFile = File(musicDir, "Velvet Trio - Existing Subtitle Song.srt")
     track2SrtFile.writeText(
       """
@@ -3123,45 +3123,60 @@ class MusicPlayerEngineTest {
       val t2 = scannedTracks.first { it.file == track2File }
       val t3 = scannedTracks.first { it.file == track3File }
 
-      // Prioritize track3 -> Whisper transcribes track3 BEFORE track1, and skips track2 (already has .srt)
+      // Background indexing ONLY loads existing .lrc/.srt sidecars and NEVER invokes Whisper
       val indexedMap = MusicPlayerEngine.indexTrackLyricsInBackground(
         tracks = scannedTracks,
-        prioritizeTrackSelector = { t3.id },
       )
 
-      assertEquals(
-        listOf("Sierra Pines - Priority Song.wav", "Aurora Synth - First Song.wav"),
-        transcribedOrder,
-      )
-      assertEquals(3, indexedMap.size)
+      assertTrue(transcribedOrder.isEmpty())
+      assertEquals(1, indexedMap.size)
+      assertEquals("SRT", indexedMap[t2.id]?.sourceFormat)
 
-      // Verify .lrc sidecar files were generated alongside track1 and track3, while track2 kept its .srt
       val track1Lrc = File(musicDir, "Aurora Synth - First Song.lrc")
       val track3Lrc = File(musicDir, "Sierra Pines - Priority Song.lrc")
-      assertTrue(track1Lrc.exists())
-      assertTrue(track3Lrc.exists())
+      assertFalse(track1Lrc.exists())
+      assertFalse(track3Lrc.exists())
       assertFalse(File(musicDir, "Velvet Trio - Existing Subtitle Song.lrc").exists())
-      assertEquals("SRT", indexedMap[t2.id]?.sourceFormat)
-      assertEquals("LRC", indexedMap[t1.id]?.sourceFormat)
-      assertEquals("LRC", indexedMap[t3.id]?.sourceFormat)
 
-      // Search filters tracks, albums, artists, and playlists by lyric content
-      val lyricFilteredTracks = MusicPlayerEngine.filterTracks(scannedTracks, "canyon ridge", indexedMap)
-      assertEquals(listOf(t3.id), lyricFilteredTracks.map { it.id })
+      // Existing .srt sidecars are immediately searchable
       val srtFilteredTracks = MusicPlayerEngine.filterTracks(scannedTracks, "saxophones", indexedMap)
       assertEquals(listOf(t2.id), srtFilteredTracks.map { it.id })
-      val lyricFilteredArtists = MusicPlayerEngine.filterArtists(
-        MusicPlayerEngine.buildArtists(scannedTracks),
-        "cyber horizon",
-        indexedMap,
-      )
-      assertEquals(listOf("Aurora Synth"), lyricFilteredArtists.map { it.name })
 
-      // Verify session duplicate, rename, and delete keep sidecar lyric files synchronized on disk
+      // Verify session startup does not run Whisper, while on-demand generation creates sidecar .lrc
+      // and duplicate, rename, and delete keep sidecar lyric files synchronized on disk
       val session = MusicPlaybackSession(context = null, initialTracks = scannedTracks)
       try {
         session.awaitLyricsIndexing()
+        assertTrue(transcribedOrder.isEmpty())
+        assertEquals(1, session.trackLyricsMap.size)
+        assertNull(session.trackLyricsMap[t1.id])
+        assertNull(session.trackLyricsMap[t3.id])
+
+        // On-demand lyric generation for track1 and track3
+        session.generateLyricsForTrackAsync(t3)
+        session.awaitLyricsGeneration()
+        session.generateLyricsForTrackAsync(t1)
+        session.awaitLyricsGeneration()
+
+        assertEquals(
+          listOf("Sierra Pines - Priority Song.wav", "Aurora Synth - First Song.wav"),
+          transcribedOrder,
+        )
+        assertTrue(track1Lrc.exists())
+        assertTrue(track3Lrc.exists())
         assertEquals(3, session.trackLyricsMap.size)
+        assertEquals("LRC", session.trackLyricsMap[t1.id]?.sourceFormat)
+        assertEquals("LRC", session.trackLyricsMap[t3.id]?.sourceFormat)
+
+        // Search filters tracks and artists by newly generated lyric content
+        val lyricFilteredTracks = MusicPlayerEngine.filterTracks(scannedTracks, "canyon ridge", session.trackLyricsMap)
+        assertEquals(listOf(t3.id), lyricFilteredTracks.map { it.id })
+        val lyricFilteredArtists = MusicPlayerEngine.filterArtists(
+          MusicPlayerEngine.buildArtists(scannedTracks),
+          "cyber horizon",
+          session.trackLyricsMap,
+        )
+        assertEquals(listOf("Aurora Synth"), lyricFilteredArtists.map { it.name })
 
         // Duplicate track1 -> copies sidecar .lrc
         val duplicated = session.duplicateTrack(t1)
@@ -3496,6 +3511,99 @@ class MusicPlayerEngineTest {
       assertTrue(MusicPlayerEngine.isWav16kHzMonoPcm16(convertedTempWav))
     } finally {
       tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun saveEditedLyricsForTrack_persistsUpdatedLrcAndSrtSidecarsAndUpdatesSessionLyricsMap() = runBlocking {
+    val tmpDir = Files.createTempDirectory("music_lyrics_edit_test").toFile()
+    val musicDir = File(tmpDir, "Music").apply { mkdirs() }
+    val sampleWav = MusicPlayerEngine.ensurePlayableSampleWavFile(
+      tmpDir,
+      MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS.first(),
+    )
+
+    val lrcTrackFile = File(musicDir, "Aurora Synth - City Lights.wav")
+    val srtTrackFile = File(musicDir, "Velvet Trio - Rainy Lounge.wav")
+    sampleWav.copyTo(lrcTrackFile, overwrite = true)
+    sampleWav.copyTo(srtTrackFile, overwrite = true)
+
+    val lrcFile = File(musicDir, "Aurora Synth - City Lights.lrc")
+    lrcFile.writeText(
+      """
+      [00:01.50] Original first line
+      [00:05.25] Original second line[00:09.00]
+      """.trimIndent(),
+      Charsets.UTF_8,
+    )
+
+    val srtFile = File(musicDir, "Velvet Trio - Rainy Lounge.srt")
+    srtFile.writeText(
+      """
+      1
+      00:00:02,000 --> 00:00:06,000
+      Original jazz subtitle
+      """.trimIndent(),
+      Charsets.UTF_8,
+    )
+
+    try {
+      val scannedTracks = MusicPlayerEngine.scanMusicDirectories(
+        directories = listOf(musicDir),
+        inspectMetadataRetriever = false,
+      )
+      val lrcTrack = scannedTracks.first { it.file == lrcTrackFile }
+      val srtTrack = scannedTracks.first { it.file == srtTrackFile }
+
+      val session = MusicPlaybackSession(context = null, initialTracks = scannedTracks)
+      try {
+        session.awaitLyricsIndexing()
+        assertEquals(2, session.trackLyricsMap.size)
+
+        // 1. Edit LRC lines via session -> saves to .lrc file, preserves timestamps, updates search & session state
+        val existingLrcDoc = session.trackLyricsMap.getValue(lrcTrack.id)
+        val editedLrcLines = listOf(
+          existingLrcDoc.lines[0].copy(text = "Edited neon skyline"),
+          existingLrcDoc.lines[1].copy(text = "Cruising past midnight"),
+          MusicLyricLine(startMs = 10_500L, endMs = 14_000L, text = "Added third verse"),
+        )
+        val savedLrcDoc = session.saveEditedLyricsForTrack(lrcTrack, editedLrcLines)
+        assertNotNull(savedLrcDoc)
+        assertEquals("LRC", savedLrcDoc!!.sourceFormat)
+        assertEquals(3, savedLrcDoc.lines.size)
+        assertEquals("Edited neon skyline", savedLrcDoc.lines[0].text)
+        assertEquals(1_500L, savedLrcDoc.lines[0].startMs)
+        assertEquals("Cruising past midnight", savedLrcDoc.lines[1].text)
+        assertEquals(9_000L, savedLrcDoc.lines[1].endMs)
+        assertTrue(savedLrcDoc.lines[1].hasExplicitEnd)
+        assertEquals("Added third verse", savedLrcDoc.lines[2].text)
+
+        val reloadedLrc = MusicPlayerEngine.parseLyricsFile(lrcFile, trackDurationMs = lrcTrack.durationMs)
+        assertNotNull(reloadedLrc)
+        assertEquals(listOf("Edited neon skyline", "Cruising past midnight", "Added third verse"), reloadedLrc!!.lines.map { it.text })
+        assertEquals(listOf(lrcTrack.id), MusicPlayerEngine.filterTracks(scannedTracks, "third verse", session.trackLyricsMap).map { it.id })
+
+        // 2. Edit SRT lines via session -> preserves .srt file format without creating duplicate .lrc
+        val existingSrtDoc = session.trackLyricsMap.getValue(srtTrack.id)
+        val editedSrtLines = listOf(
+          existingSrtDoc.lines[0].copy(text = "Refined saxophone solo"),
+        )
+        val savedSrtDoc = session.saveEditedLyricsForTrack(srtTrack, editedSrtLines)
+        assertNotNull(savedSrtDoc)
+        assertEquals("SRT", savedSrtDoc!!.sourceFormat)
+        assertEquals("Refined saxophone solo", savedSrtDoc.lines.single().text)
+        assertFalse(File(musicDir, "Velvet Trio - Rainy Lounge.lrc").exists())
+
+        val reloadedSrt = MusicPlayerEngine.parseLyricsFile(srtFile, trackDurationMs = srtTrack.durationMs)
+        assertNotNull(reloadedSrt)
+        assertEquals("Refined saxophone solo", reloadedSrt!!.lines.single().text)
+      } finally {
+        session.release()
+      }
+    } finally {
+      MusicPlayerEngine.resetPlaybackSession()
+      MusicPlayerEngine.clearTrackMetadataCache()
+      tmpDir.deleteRecursively()
     }
   }
 }

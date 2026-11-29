@@ -108,6 +108,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.Folder
@@ -187,12 +188,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -597,9 +600,6 @@ fun MusicPlayerScreen(
   val allTracks = session.allTracks
   val sortedLibraryTracks = session.sortedLibraryTracks
   val trackLyricsMap = session.trackLyricsMap
-  val isIndexingLyrics = session.isIndexingLyrics
-  val lyricsIndexedCount = session.lyricsIndexedCount
-  val lyricsTotalToIndex = session.lyricsTotalToIndex
   val transcribingTrackIds = session.transcribingTrackIds
   val hasDrillDown = selectedArtistName != null || selectedAlbumKey != null || selectedGenreName != null || selectedPlaylistId != null
 
@@ -799,6 +799,8 @@ fun MusicPlayerScreen(
   var showMultiSelectDeleteDialog by remember { mutableStateOf(false) }
   var inlineColorPickerHex by rememberSaveable { mutableStateOf<String?>(null) }
   var showSortMenu by remember { mutableStateOf(false) }
+  var lyricsEditorRequest by remember { mutableStateOf<LyricsEditorSessionRequest?>(null) }
+  var nextLyricsEditorSessionId by remember { mutableLongStateOf(1L) }
   val crossToolHostState = rememberCrossToolFileHostState()
 
   fun clearSelection() {
@@ -1390,19 +1392,14 @@ fun MusicPlayerScreen(
         selectedCustomFolder != null -> selectedCustomFolder.pillLabel
         else -> "Music"
       }
-      val lyricsIndexingSuffix = if (isIndexingLyrics && lyricsTotalToIndex > 0) {
-        " • Indexing lyrics ($lyricsIndexedCount/$lyricsTotalToIndex)…"
-      } else {
-        ""
-      }
       val headerSubtext = when {
         activeAlbum != null -> "${activeAlbum.artist} • ${activeAlbum.songCount} songs • ${activeAlbum.totalDurationFormatted}"
         activeArtist != null -> "${activeArtist.albumCount} albums • ${activeArtist.songCount} songs"
         activeGenre != null -> "${activeGenre.songCount} songs • ${activeGenre.artistCount} artists"
         activePlaylist != null -> activePlaylist.summaryText
-        selectedCustomFolder != null -> "${selectedCustomFolder.folderPath} • ${customFolderTracks.size} songs$lyricsIndexingSuffix"
+        selectedCustomFolder != null -> "${selectedCustomFolder.folderPath} • ${customFolderTracks.size} songs"
         !isMusicFolderGranted -> "Storage access locked • Grant access to /Music"
-        else -> "${baseArtists.size} artists • ${baseAlbums.size} albums • ${allTracks.size} songs$lyricsIndexingSuffix"
+        else -> "${baseArtists.size} artists • ${baseAlbums.size} albums • ${allTracks.size} songs"
       }
       val searchPlaceholder = when {
         activeAlbum != null -> "Search in ${activeAlbum.name}..."
@@ -2348,10 +2345,7 @@ fun MusicPlayerScreen(
         val activeTrackLyrics = remember(effectiveTrack.id, trackLyricsMap, ext) {
           if (ext != null) null else trackLyricsMap[effectiveTrack.id] ?: session.getLyricsForTrack(effectiveTrack)
         }
-        val isTranscribingActiveTrack = ext == null && (
-          effectiveTrack.id in transcribingTrackIds ||
-            (isIndexingLyrics && activeTrackLyrics == null && !effectiveTrack.isSampleTrack && effectiveTrack.file != null)
-          )
+        val isTranscribingActiveTrack = ext == null && effectiveTrack.id in transcribingTrackIds
 
         ExpandedMusicPlayerOverlay(
           track = effectiveTrack,
@@ -2413,6 +2407,18 @@ fun MusicPlayerScreen(
           onGenerateLyrics = { overwrite ->
             if (ext == null && currentTrack != null) {
               session.generateLyricsForTrackAsync(currentTrack, overwriteExisting = overwrite)
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+          },
+          onEditLyrics = {
+            if (ext == null && currentTrack != null) {
+              val latestLyrics = trackLyricsMap[currentTrack.id] ?: session.getLyricsForTrack(currentTrack)
+              lyricsEditorRequest = LyricsEditorSessionRequest(
+                sessionId = nextLyricsEditorSessionId++,
+                track = currentTrack,
+                initialLyrics = latestLyrics,
+                initialPositionMs = currentPositionMs,
+              )
               haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
           },
@@ -2492,6 +2498,77 @@ fun MusicPlayerScreen(
               selectedAlbumKey = "${currentTrack.album}|${currentTrack.artist}"
               sectionFocusVersion++
             }
+          },
+        )
+      }
+    }
+
+    // 5b. Full-Screen Live Synchronized Lyrics Editor View
+    AnimatedVisibility(
+      visible = lyricsEditorRequest != null,
+      enter = slideInVertically(initialOffsetY = { it / 4 }) + fadeIn(),
+      exit = slideOutVertically(targetOffsetY = { it / 4 }) + fadeOut(),
+    ) {
+      val activeEditorRequest = lyricsEditorRequest
+      if (activeEditorRequest != null) {
+        val isEditingCurrentPlayingTrack = activeExternalMedia == null && currentTrack?.id == activeEditorRequest.track.id
+        val editorLivePositionMs = if (isEditingCurrentPlayingTrack) {
+          if (session.isDraggingSeek) (session.dragSeekFraction * session.trackDurationMs).toLong() else session.currentPositionMs
+        } else {
+          0L
+        }
+        val editorDurationMs = if (isEditingCurrentPlayingTrack) {
+          session.trackDurationMs.coerceAtLeast(1_000L)
+        } else {
+          activeEditorRequest.track.durationMs.coerceAtLeast(1_000L)
+        }
+        val editorSeekFraction = if (!isEditingCurrentPlayingTrack) {
+          0f
+        } else if (session.isDraggingSeek) {
+          session.dragSeekFraction
+        } else if (editorDurationMs > 0L) {
+          (editorLivePositionMs.toFloat() / editorDurationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+          0f
+        }
+
+        FullScreenLyricsEditorOverlay(
+          request = activeEditorRequest,
+          isPlayingThisTrack = isEditingCurrentPlayingTrack,
+          isPlaying = isEditingCurrentPlayingTrack && isPlaying,
+          currentPositionMs = editorLivePositionMs,
+          durationMs = editorDurationMs,
+          seekFraction = editorSeekFraction,
+          onPlayPause = {
+            if (isEditingCurrentPlayingTrack) {
+              session.togglePlayPause()
+            } else {
+              playTrackInContext(activeEditorRequest.track, playbackQueue.ifEmpty { listOf(activeEditorRequest.track) })
+            }
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          },
+          onSeekChange = { fraction ->
+            if (isEditingCurrentPlayingTrack) {
+              session.updateSeekDrag(fraction)
+            }
+          },
+          onSeekFinished = {
+            if (isEditingCurrentPlayingTrack) {
+              session.finishSeekDrag()
+            }
+          },
+          onSeekToLyricMs = { targetMs ->
+            if (isEditingCurrentPlayingTrack) {
+              session.seekToPositionMs(targetMs)
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+          },
+          onSaveLyrics = { updatedLines ->
+            session.saveEditedLyricsForTrack(activeEditorRequest.track, updatedLines)
+          },
+          onClose = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            lyricsEditorRequest = null
           },
         )
       }
@@ -8984,6 +9061,7 @@ private fun ExpandedMusicPlayerOverlay(
   onSeekFinished: () -> Unit,
   onSeekToLyricMs: (Long) -> Unit = {},
   onGenerateLyrics: (Boolean) -> Unit = {},
+  onEditLyrics: () -> Unit = {},
   onToggleShuffle: () -> Unit,
   onPrevious: () -> Unit,
   onPlayPause: () -> Unit,
@@ -9245,6 +9323,7 @@ private fun ExpandedMusicPlayerOverlay(
               onToggleFavorite = onToggleFavorite,
               onSeekToLyricMs = onSeekToLyricMs,
               onGenerateLyrics = onGenerateLyrics,
+              onEditLyrics = onEditLyrics,
             )
           } else {
             Card(
@@ -9993,6 +10072,7 @@ private fun ExpandedPlayerSyncedLyricsCard(
   onToggleFavorite: () -> Unit,
   onSeekToLyricMs: (Long) -> Unit,
   onGenerateLyrics: (Boolean) -> Unit,
+  onEditLyrics: () -> Unit = {},
 ) {
   val activeLineIndex = remember(lyrics, currentPositionMs) {
     if (lyrics != null && lyrics.hasLyrics) {
@@ -10035,7 +10115,7 @@ private fun ExpandedPlayerSyncedLyricsCard(
           color = Color.White.copy(alpha = 0.14f),
         ) {
           val badgeLabel = when {
-            isTranscribing -> "Whisper STT • Indexing…"
+            isTranscribing -> "Whisper STT • Generating…"
             lyrics != null && lyrics.isInstrumental -> "${lyrics.sourceFormat} • Instrumental"
             lyrics != null && lyrics.lines.isNotEmpty() -> {
               val lineCount = lyrics.lines.size
@@ -10074,6 +10154,23 @@ private fun ExpandedPlayerSyncedLyricsCard(
                 modifier = Modifier.size(16.dp),
               )
             }
+
+            IconButton(
+              onClick = onEditLyrics,
+              colors = IconButtonDefaults.iconButtonColors(
+                containerColor = ArtworkOverlayButtonBackground,
+              ),
+              modifier = Modifier
+                .size(30.dp)
+                .testTag("expanded_player_edit_lyrics_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Edit,
+                contentDescription = "Edit lyrics",
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp),
+              )
+            }
           }
 
           IconButton(
@@ -10098,6 +10195,42 @@ private fun ExpandedPlayerSyncedLyricsCard(
       Spacer(modifier = Modifier.height(8.dp))
 
       when {
+        isTranscribing -> {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .weight(1f)
+              .padding(16.dp)
+              .testTag("expanded_player_lyrics_transcribing"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Lyrics,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(32.dp),
+              )
+              Text(
+                text = "Generating synced .lrc lyrics with Whisper…",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+              )
+              Text(
+                text = "Runs completely offline on device",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.7f),
+                textAlign = TextAlign.Center,
+              )
+            }
+          }
+        }
+
         lyrics != null && lyrics.hasLyrics -> {
           LazyColumn(
             state = lyricsListState,
@@ -10150,42 +10283,6 @@ private fun ExpandedPlayerSyncedLyricsCard(
           }
         }
 
-        isTranscribing -> {
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .weight(1f)
-              .padding(16.dp)
-              .testTag("expanded_player_lyrics_transcribing"),
-            contentAlignment = Alignment.Center,
-          ) {
-            Column(
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Default.Lyrics,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(32.dp),
-              )
-              Text(
-                text = "Generating synced .lrc lyrics with Whisper…",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                textAlign = TextAlign.Center,
-              )
-              Text(
-                text = "Runs completely offline on device",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.7f),
-                textAlign = TextAlign.Center,
-              )
-            }
-          }
-        }
-
         lyrics != null && lyrics.isInstrumental -> {
           Box(
             modifier = Modifier
@@ -10217,10 +10314,19 @@ private fun ExpandedPlayerSyncedLyricsCard(
         }
 
         else -> {
+          val canGenerateLyrics = !track.isSampleTrack && track.file != null
           Box(
             modifier = Modifier
               .fillMaxWidth()
               .weight(1f)
+              .clip(RoundedCornerShape(18.dp))
+              .then(
+                if (canGenerateLyrics) {
+                  Modifier.clickable { onGenerateLyrics(false) }
+                } else {
+                  Modifier
+                }
+              )
               .padding(16.dp)
               .testTag("expanded_player_lyrics_empty"),
             contentAlignment = Alignment.Center,
@@ -10229,23 +10335,50 @@ private fun ExpandedPlayerSyncedLyricsCard(
               horizontalAlignment = Alignment.CenterHorizontally,
               verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              Icon(
-                imageVector = Icons.Default.Lyrics,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.65f),
-                modifier = Modifier.size(32.dp),
-              )
+              Box(
+                modifier = Modifier
+                  .size(52.dp)
+                  .clip(CircleShape)
+                  .background(
+                    if (canGenerateLyrics) {
+                      accentColor.copy(alpha = 0.22f)
+                    } else {
+                      Color.White.copy(alpha = 0.12f)
+                    }
+                  ),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Lyrics,
+                  contentDescription = null,
+                  tint = if (canGenerateLyrics) accentColor else Color.White.copy(alpha = 0.65f),
+                  modifier = Modifier.size(26.dp),
+                )
+              }
               Text(
-                text = if (track.isSampleTrack) {
+                text = if (canGenerateLyrics) {
+                  "Tap to generate lyrics"
+                } else if (track.isSampleTrack) {
                   "Synthesized sample track (Instrumental)"
                 } else {
-                  "No lyric file (.lrc / .srt) found yet"
+                  "No lyric file (.lrc / .srt) found"
                 },
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.85f),
+                style = if (canGenerateLyrics) {
+                  MaterialTheme.typography.titleMedium
+                } else {
+                  MaterialTheme.typography.bodyMedium
+                },
+                fontWeight = if (canGenerateLyrics) FontWeight.Bold else FontWeight.Normal,
+                color = Color.White.copy(alpha = if (canGenerateLyrics) 0.96f else 0.85f),
                 textAlign = TextAlign.Center,
               )
-              if (!track.isSampleTrack && track.file != null) {
+              if (canGenerateLyrics) {
+                Text(
+                  text = "No .lrc or .srt file found • Runs offline with Whisper",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = Color.White.copy(alpha = 0.7f),
+                  textAlign = TextAlign.Center,
+                )
                 FilledTonalButton(
                   onClick = { onGenerateLyrics(false) },
                   shape = CircleShape,
@@ -10270,6 +10403,473 @@ private fun ExpandedPlayerSyncedLyricsCard(
               }
             }
           }
+        }
+      }
+    }
+  }
+}
+
+private data class LyricsEditorSessionRequest(
+  val sessionId: Long,
+  val track: MusicTrack,
+  val initialLyrics: MusicLyricsDocument?,
+  val initialPositionMs: Long,
+)
+
+private class EditableLyricLineState(
+  val uid: Long,
+  startMs: Long,
+  endMs: Long,
+  val hasExplicitEnd: Boolean,
+  initialText: String,
+  initialCursorAtEnd: Boolean = false,
+) {
+  var startMs by mutableLongStateOf(startMs)
+  var endMs by mutableLongStateOf(endMs)
+  var textFieldValue by mutableStateOf(
+    TextFieldValue(
+      text = initialText,
+      selection = if (initialCursorAtEnd) TextRange(initialText.length) else TextRange.Zero,
+    )
+  )
+}
+
+@Composable
+private fun FullScreenLyricsEditorOverlay(
+  request: LyricsEditorSessionRequest,
+  isPlayingThisTrack: Boolean,
+  isPlaying: Boolean,
+  currentPositionMs: Long,
+  durationMs: Long,
+  seekFraction: Float,
+  onPlayPause: () -> Unit,
+  onSeekChange: (Float) -> Unit,
+  onSeekFinished: () -> Unit,
+  onSeekToLyricMs: (Long) -> Unit,
+  onSaveLyrics: (List<MusicLyricLine>) -> Unit,
+  onClose: () -> Unit,
+) {
+  val haptic = LocalHapticFeedback.current
+  val hexagonEnabled = currentHexagonIconButtons()
+  val pillShape = if (hexagonEnabled) HorizontalHexagonShape else CircleShape
+
+  val initialFocusIndex = remember(request.sessionId) {
+    val lines = request.initialLyrics?.takeIf { it.hasLyrics }?.lines.orEmpty()
+    if (lines.isEmpty()) {
+      0
+    } else {
+      val resolved = MusicPlayerEngine.resolveActiveLyricLineIndex(lines, request.initialPositionMs)
+      if (resolved in lines.indices) {
+        resolved
+      } else {
+        lines.indexOfLast { it.startMs <= request.initialPositionMs }.takeIf { it >= 0 } ?: 0
+      }
+    }
+  }
+
+  var nextRowUid by remember(request.sessionId) { mutableLongStateOf(1_000L) }
+  val editableRows = remember(request.sessionId) {
+    val sourceLines = request.initialLyrics?.takeIf { it.hasLyrics }?.lines.orEmpty()
+    mutableStateListOf<EditableLyricLineState>().apply {
+      if (sourceLines.isEmpty()) {
+        val start = request.initialPositionMs.coerceAtLeast(0L)
+        add(
+          EditableLyricLineState(
+            uid = 1L,
+            startMs = start,
+            endMs = (start + 4_000L).coerceAtMost(durationMs.coerceAtLeast(start + 4_000L)),
+            hasExplicitEnd = false,
+            initialText = "",
+            initialCursorAtEnd = true,
+          )
+        )
+      } else {
+        sourceLines.forEachIndexed { index, line ->
+          add(
+            EditableLyricLineState(
+              uid = (index + 1).toLong(),
+              startMs = line.startMs,
+              endMs = line.endMs,
+              hasExplicitEnd = line.hasExplicitEnd,
+              initialText = line.text,
+              initialCursorAtEnd = index == initialFocusIndex,
+            )
+          )
+        }
+      }
+    }
+  }
+
+  val rowFocusRequesters = remember(request.sessionId) { HashMap<Long, FocusRequester>() }
+  fun focusRequesterFor(uid: Long): FocusRequester =
+    rowFocusRequesters.getOrPut(uid) { FocusRequester() }
+
+  val listState = rememberLazyListState(
+    initialFirstVisibleItemIndex = (initialFocusIndex - 1).coerceAtLeast(0),
+  )
+
+  var pendingFocusRowUid by remember(request.sessionId) { mutableStateOf<Long?>(null) }
+  var hasUnsavedChanges by remember(request.sessionId) { mutableStateOf(false) }
+  var editRevision by remember(request.sessionId) { mutableIntStateOf(0) }
+  val currentOnSaveLyrics by rememberUpdatedState(onSaveLyrics)
+
+  fun buildLinesSnapshot(): List<MusicLyricLine> {
+    return editableRows.mapIndexed { idx, row ->
+      val nextStart = editableRows.getOrNull(idx + 1)?.startMs
+      val resolvedEnd = when {
+        row.hasExplicitEnd && row.endMs > row.startMs -> row.endMs
+        nextStart != null && nextStart > row.startMs -> nextStart
+        durationMs > row.startMs -> durationMs
+        else -> row.startMs + 4_000L
+      }
+      MusicLyricLine(
+        startMs = row.startMs,
+        endMs = resolvedEnd,
+        text = row.textFieldValue.text,
+        hasExplicitEnd = row.hasExplicitEnd,
+      )
+    }
+  }
+
+  fun flushUnsavedEditsNow() {
+    if (hasUnsavedChanges) {
+      currentOnSaveLyrics(buildLinesSnapshot())
+      hasUnsavedChanges = false
+    }
+  }
+
+  fun saveAndClose() {
+    flushUnsavedEditsNow()
+    onClose()
+  }
+
+  // Focus the current lyric once on opening without moving cursor or scrolling afterward as music plays
+  LaunchedEffect(request.sessionId) {
+    val targetRow = editableRows.getOrNull(initialFocusIndex)
+    if (targetRow != null) {
+      val scrollTarget = (initialFocusIndex - 1).coerceAtLeast(0)
+      listState.scrollToItem(scrollTarget)
+      withFrameNanos { }
+      if (listState.layoutInfo.visibleItemsInfo.none { it.index == initialFocusIndex }) {
+        listState.scrollToItem(initialFocusIndex)
+        withFrameNanos { }
+      }
+      runCatching { focusRequesterFor(targetRow.uid).requestFocus() }
+    }
+  }
+
+  // Focus newly added line when user explicitly taps "+ Add line"
+  LaunchedEffect(pendingFocusRowUid) {
+    val uid = pendingFocusRowUid ?: return@LaunchedEffect
+    val idx = editableRows.indexOfFirst { it.uid == uid }
+    if (idx >= 0) {
+      if (listState.layoutInfo.visibleItemsInfo.none { it.index == idx }) {
+        listState.animateScrollToItem((idx - 1).coerceAtLeast(0))
+      }
+      withFrameNanos { }
+      runCatching { focusRequesterFor(uid).requestFocus() }
+    }
+    pendingFocusRowUid = null
+  }
+
+  // Debounced auto-save while editing so changes persist seamlessly without disturbing cursor state
+  LaunchedEffect(editRevision) {
+    if (hasUnsavedChanges && editRevision > 0) {
+      delay(300L)
+      flushUnsavedEditsNow()
+    }
+  }
+
+  DisposableEffect(request.sessionId) {
+    onDispose {
+      flushUnsavedEditsNow()
+    }
+  }
+
+  BackHandler(onBack = ::saveAndClose)
+
+  val liveLines = buildLinesSnapshot()
+  val liveActiveLineIndex = if (isPlayingThisTrack) {
+    MusicPlayerEngine.resolveActiveLyricLineIndex(liveLines, currentPositionMs)
+  } else {
+    -1
+  }
+
+  Surface(
+    color = MaterialTheme.colorScheme.background,
+    modifier = Modifier
+      .fillMaxSize()
+      .pointerInput(Unit) {
+        detectTapGestures {}
+      }
+      .testTag("full_lyrics_editor_view"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .toolboxScreenBackground()
+        .navigationBarsPadding()
+        .imePadding(),
+    ) {
+      ToolboxTopBar(
+        title = "Edit Lyrics",
+        subtext = "${request.track.title} • ${request.track.artist}",
+        icon = Icons.Default.Lyrics,
+        onNavigateBack = ::saveAndClose,
+        backContentDescription = "Back to player",
+        backButtonTestTag = "lyrics_editor_back_button",
+        actions = {
+          IconButton(
+            onClick = {
+              val stampMs = currentPositionMs.coerceAtLeast(0L)
+              val newUid = nextRowUid++
+              val insertIdx = editableRows.indexOfFirst { it.startMs > stampMs }
+                .let { if (it < 0) editableRows.size else it }
+              editableRows.add(
+                insertIdx,
+                EditableLyricLineState(
+                  uid = newUid,
+                  startMs = stampMs,
+                  endMs = stampMs + 4_000L,
+                  hasExplicitEnd = false,
+                  initialText = "",
+                  initialCursorAtEnd = true,
+                ),
+              )
+              hasUnsavedChanges = true
+              editRevision++
+              pendingFocusRowUid = newUid
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            },
+            modifier = Modifier
+              .size(36.dp)
+              .testTag("lyrics_editor_add_line_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Add,
+              contentDescription = "Add lyric line at current time",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+
+          IconButton(
+            onClick = {
+              currentOnSaveLyrics(buildLinesSnapshot())
+              hasUnsavedChanges = false
+              onClose()
+            },
+            modifier = Modifier
+              .size(36.dp)
+              .testTag("lyrics_editor_save_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Check,
+              contentDescription = "Save lyrics",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        },
+      )
+
+      LazyColumn(
+        state = listState,
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f)
+          .testTag("lyrics_editor_list"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        itemsIndexed(
+          items = editableRows,
+          key = { _, row -> row.uid },
+        ) { index, row ->
+          val isCurrentPlayingLine = index == liveActiveLineIndex
+          val formattedTimestamp = MusicPlayerEngine.formatLrcTimestamp(row.startMs)
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = if (isCurrentPlayingLine) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+              } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+              },
+            ),
+            border = BorderStroke(
+              width = if (isCurrentPlayingLine) 2.dp else 1.dp,
+              color = if (isCurrentPlayingLine) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+              },
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .semantics { selected = isCurrentPlayingLine }
+              .testTag("lyric_editor_row_$index"),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Surface(
+                    shape = pillShape,
+                    color = if (isCurrentPlayingLine) {
+                      MaterialTheme.colorScheme.primary
+                    } else {
+                      MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier
+                      .clip(pillShape)
+                      .clickable { onSeekToLyricMs(row.startMs) }
+                      .testTag("lyric_editor_timestamp_$index"),
+                  ) {
+                    Text(
+                      text = formattedTimestamp,
+                      style = MaterialTheme.typography.labelMedium,
+                      fontFamily = FontFamily.Monospace,
+                      fontWeight = FontWeight.SemiBold,
+                      color = if (isCurrentPlayingLine) {
+                        MaterialTheme.colorScheme.onPrimary
+                      } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                      },
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                  }
+
+                  if (isCurrentPlayingLine) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                      )
+                      Text(
+                        text = "Current lyric",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                      )
+                    }
+                  }
+                }
+
+                if (editableRows.size > 1) {
+                  IconButton(
+                    onClick = {
+                      rowFocusRequesters.remove(row.uid)
+                      editableRows.remove(row)
+                      hasUnsavedChanges = true
+                      editRevision++
+                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    modifier = Modifier
+                      .size(28.dp)
+                      .testTag("lyric_editor_delete_$index"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.Close,
+                      contentDescription = "Remove lyric line",
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
+                }
+              }
+
+              OutlinedTextField(
+                value = row.textFieldValue,
+                onValueChange = { updated ->
+                  row.textFieldValue = updated
+                  hasUnsavedChanges = true
+                  editRevision++
+                },
+                placeholder = {
+                  Text(
+                    text = "Lyric text…",
+                    style = MaterialTheme.typography.bodyMedium,
+                  )
+                },
+                shape = RoundedCornerShape(14.dp),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                  fontWeight = if (isCurrentPlayingLine) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .focusRequester(focusRequesterFor(row.uid))
+                  .testTag("lyric_editor_input_$index"),
+              )
+            }
+          }
+        }
+      }
+
+      Surface(
+        tonalElevation = 3.dp,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("lyrics_editor_playback_bar"),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          FilledIconButton(
+            onClick = onPlayPause,
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledIconButtonColors(
+              containerColor = MaterialTheme.colorScheme.primaryContainer,
+              contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
+            modifier = Modifier
+              .size(38.dp)
+              .testTag("lyrics_editor_play_pause_button"),
+          ) {
+            Icon(
+              imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+              contentDescription = if (isPlaying) "Pause" else "Play",
+              modifier = Modifier.size(20.dp),
+            )
+          }
+
+          MusicSlimDotSlider(
+            value = seekFraction,
+            onValueChange = onSeekChange,
+            onValueChangeFinished = onSeekFinished,
+            accentColor = MaterialTheme.colorScheme.primary,
+            inactiveColor = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.weight(1f),
+          )
+
+          Text(
+            text = "${AudioRecorderEngine.formatDurationMs(currentPositionMs)} / ${AudioRecorderEngine.formatDurationMs(durationMs)}",
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("lyrics_editor_playback_time"),
+          )
         }
       }
     }
@@ -11362,9 +11962,11 @@ private fun TrackDetailsDialog(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
         // 3-Tab Segmented Selector (Song Info, Stats, File Info)
+        val hexagonTabs = currentHexagonIconButtons()
+        val trackDetailsTabShape = if (hexagonTabs) HorizontalHexagonShape else CircleShape
         Surface(
-          shape = CircleShape,
-          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+          shape = trackDetailsTabShape,
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (hexagonTabs) 0.45f else 0.55f),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
           modifier = Modifier
             .fillMaxWidth()
@@ -11373,18 +11975,23 @@ private fun TrackDetailsDialog(
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(3.dp),
+              .padding(horizontal = if (hexagonTabs) 2.5.dp else 3.dp, vertical = if (hexagonTabs) 2.dp else 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (hexagonTabs) 2.dp else 4.dp),
           ) {
             sections.forEachIndexed { index, section ->
               val isSelected = pagerState.currentPage == index
               Surface(
-                shape = CircleShape,
+                shape = trackDetailsTabShape,
                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                border = if (isSelected && hexagonTabs) {
+                  BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                } else {
+                  null
+                },
                 modifier = Modifier
                   .weight(1f)
-                  .clip(CircleShape)
+                  .clip(trackDetailsTabShape)
                   .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     coroutineScope.launch {

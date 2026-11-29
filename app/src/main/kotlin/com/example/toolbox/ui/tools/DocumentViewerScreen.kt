@@ -75,9 +75,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.example.toolbox.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
+import com.example.toolbox.ui.theme.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.example.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -662,7 +662,6 @@ fun DocumentViewerScreen(
 
           Spacer(Modifier.height(8.dp))
 
-          val hexagonEnabled = currentHexagonIconButtons()
           SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             DocumentEditMode.entries.forEachIndexed { index, mode ->
               SegmentedButton(
@@ -671,14 +670,10 @@ fun DocumentViewerScreen(
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   editMode = mode
                 },
-                shape = if (hexagonEnabled) {
-                  HorizontalHexagonShape
-                } else {
-                  SegmentedButtonDefaults.itemShape(
-                    index = index,
-                    count = DocumentEditMode.entries.size,
-                  )
-                },
+                shape = SegmentedButtonDefaults.itemShape(
+                  index = index,
+                  count = DocumentEditMode.entries.size,
+                ),
                 icon = {
                   val modeIcon =
                     when (mode) {

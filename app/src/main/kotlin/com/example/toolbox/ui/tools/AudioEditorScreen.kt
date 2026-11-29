@@ -77,9 +77,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.example.toolbox.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
+import com.example.toolbox.ui.theme.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.example.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.example.toolbox.ui.theme.TextButton
@@ -2855,18 +2855,13 @@ private fun AudioExportDialog(
             false to "Save as Copy",
             true to "Overwrite Original",
           )
-          val hexagonEnabled = currentHexagonIconButtons()
           SingleChoiceSegmentedButtonRow(
             modifier = Modifier.fillMaxWidth(),
           ) {
             saveModes.forEachIndexed { index, (isOverwriteOption, label) ->
               val selected = overwriteOriginal == isOverwriteOption
               SegmentedButton(
-                shape = if (hexagonEnabled) {
-                  HorizontalHexagonShape
-                } else {
-                  SegmentedButtonDefaults.itemShape(index = index, count = saveModes.size)
-                },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = saveModes.size),
                 onClick = { overwriteOriginal = isOverwriteOption },
                 selected = selected,
                 icon = {},

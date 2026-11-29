@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -279,21 +281,32 @@ class DiceRollerScreenTest {
       }
     }
 
-    composeTestRule.onNodeWithTag("dice_roller_advantage_selector").assertIsDisplayed()
+    val selectorNode = composeTestRule.onNodeWithTag("dice_roller_advantage_selector")
+    selectorNode.assertIsDisplayed()
     val disBtn = composeTestRule.onNodeWithTag("dice_roller_mode_disadvantage")
     val normBtn = composeTestRule.onNodeWithTag("dice_roller_mode_normal")
     val advBtn = composeTestRule.onNodeWithTag("dice_roller_mode_advantage")
 
-    disBtn.assertIsDisplayed()
-    normBtn.assertIsDisplayed()
-    advBtn.assertIsDisplayed()
+    disBtn.assertIsDisplayed().assertIsNotSelected()
+    normBtn.assertIsDisplayed().assertIsSelected()
+    advBtn.assertIsDisplayed().assertIsNotSelected()
+
+    val outerBounds = selectorNode.getUnclippedBoundsInRoot()
+    val disBounds = disBtn.getUnclippedBoundsInRoot()
+    val advBounds = advBtn.getUnclippedBoundsInRoot()
+    assertTrue("Leftmost segment should be nested inside unified outer selector", disBounds.left > outerBounds.left)
+    assertTrue("Rightmost segment should be nested inside unified outer selector", advBounds.right < outerBounds.right)
 
     advBtn.performClick()
     composeTestRule.waitForIdle()
+    advBtn.assertIsSelected()
+    normBtn.assertIsNotSelected()
     composeTestRule.onNodeWithText("Roll 1d20 (Adv)").assertIsDisplayed()
 
     disBtn.performClick()
     composeTestRule.waitForIdle()
+    disBtn.assertIsSelected()
+    advBtn.assertIsNotSelected()
     composeTestRule.onNodeWithText("Roll 1d20 (Dis)").assertIsDisplayed()
   }
 }

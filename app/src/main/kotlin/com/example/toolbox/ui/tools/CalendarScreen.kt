@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,7 +51,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AccessTime
@@ -91,6 +91,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -633,8 +634,8 @@ fun CalendarScreen(
   var selectedEventIds by remember { mutableStateOf(setOf<String>()) }
   var showSelectionOverflowMenu by remember { mutableStateOf(false) }
 
-  // Dialog States (Section 5.2 of DESIGN_LANGUAGE.md)
-  var showEventEditorDialog by remember { mutableStateOf(false) }
+  // Full-Screen Event View / Editor & Dialog States
+  var isEventEditorActive by remember { mutableStateOf(false) }
   var editingEvent by remember { mutableStateOf<CalendarEvent?>(null) }
   var prefillEvent by remember { mutableStateOf<CalendarEvent?>(null) }
   var editorInitialHour by remember { mutableIntStateOf(9) }
@@ -661,7 +662,9 @@ fun CalendarScreen(
       closeSearch()
       exitSelectionMode()
       inspectingEvents = emptyList()
-      showEventEditorDialog = false
+      isEventEditorActive = false
+      editingEvent = null
+      prefillEvent = null
       showFilterCalendarsDialog = false
     }
   }
@@ -718,20 +721,21 @@ fun CalendarScreen(
     }
   }
 
-  fun openNewEventDialog(day: CalendarDay = selectedDay, initialHour: Int = 9) {
+  fun openNewEventView(day: CalendarDay = selectedDay, initialHour: Int = 9) {
     if (!isCalendarAccessGranted) {
       requestCalendarPermissionPrompt()
       return
     }
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     setSelectedDay(day)
+    inspectingEvents = emptyList()
     editingEvent = null
     prefillEvent = null
     editorInitialHour = initialHour.coerceIn(0, 23)
-    showEventEditorDialog = true
+    isEventEditorActive = true
   }
 
-  fun openEditEventDialog(event: CalendarEvent) {
+  fun openEditEventView(event: CalendarEvent) {
     if (!isCalendarAccessGranted) {
       requestCalendarPermissionPrompt()
       return
@@ -756,7 +760,7 @@ fun CalendarScreen(
       editingEvent = event
       prefillEvent = null
     }
-    showEventEditorDialog = true
+    isEventEditorActive = true
   }
 
   fun duplicateEvents(eventsToCopy: List<CalendarEvent>) {
@@ -841,11 +845,14 @@ fun CalendarScreen(
       repo.setViewMode(it)
     }
     if (req.openAddEvent) {
-      openNewEventDialog(req.targetDay ?: selectedDay)
+      openNewEventView(req.targetDay ?: selectedDay)
     } else if (!req.openEventId.isNullOrBlank()) {
       val target = allEvents.firstOrNull { it.id == req.openEventId }
       if (target != null) {
         setSelectedDay(target.startDay)
+        isEventEditorActive = false
+        editingEvent = null
+        prefillEvent = null
         inspectingEvents = listOf(target)
       }
     }
@@ -864,8 +871,14 @@ fun CalendarScreen(
     }
   }
 
-  BackHandler(enabled = inspectingEvents.isNotEmpty() || isSelectionMode || isSearchActive) {
+  BackHandler(enabled = isEventEditorActive || inspectingEvents.isNotEmpty() || isSelectionMode || isSearchActive) {
     when {
+      isEventEditorActive -> {
+        focusManager.clearFocus()
+        isEventEditorActive = false
+        editingEvent = null
+        prefillEvent = null
+      }
       inspectingEvents.isNotEmpty() -> inspectingEvents = emptyList()
       isSelectionMode -> exitSelectionMode()
       isSearchActive -> closeSearch()
@@ -931,20 +944,153 @@ fun CalendarScreen(
 
   val hexagonEnabled = currentHexagonIconButtons()
 
-  if (resolvedInspectingEvents.isNotEmpty() && isCalendarAccessGranted) {
+  val resolvedDefaultTargetDeviceCalendarId = remember(
+    preferredTargetCalendarId,
+    writableDeviceCalendars,
+    activeDeviceCalendarIds,
+    syncDeviceCalendars,
+  ) {
+    CalendarEngine.resolveDefaultTargetDeviceCalendarId(
+      preferredId = preferredTargetCalendarId,
+      writableCalendars = writableDeviceCalendars,
+      enabledDeviceCalendarIds = activeDeviceCalendarIds,
+      syncEnabled = syncDeviceCalendars,
+    )
+  }
+
+  if ((isEventEditorActive || resolvedInspectingEvents.isNotEmpty()) && isCalendarAccessGranted) {
     CalendarEventDetailView(
       modifier = modifier
         .fillMaxSize()
         .toolboxScreenBackground(MaterialTheme.colorScheme.background)
         .testTag("calendar_event_detail_view"),
       events = resolvedInspectingEvents,
+      isEditing = isEventEditorActive,
+      editingEvent = editingEvent,
+      prefillEvent = prefillEvent,
+      defaultDay = selectedDay,
+      defaultStartHour = editorInitialHour,
+      writableDeviceCalendars = writableDeviceCalendars,
+      defaultTargetDeviceCalendarId = resolvedDefaultTargetDeviceCalendarId,
+      hasWriteCalendarPermission = hasWriteCalendarPermission,
+      allowInMemorySaveWithoutDeviceCalendar = isInMemoryTestOrPreview && writableDeviceCalendars.isEmpty(),
       isDarkTheme = isDarkTheme,
       onNavigateBack = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        inspectingEvents = emptyList()
+        focusManager.clearFocus()
+        if (isEventEditorActive) {
+          isEventEditorActive = false
+          editingEvent = null
+          prefillEvent = null
+        } else {
+          inspectingEvents = emptyList()
+        }
+      },
+      onRequestWritePermission = {
+        requestDeviceCalendarAccess(openSettingsIfAlreadyDenied = true)
       },
       onToggleFavorite = { toggleEventFavorite(it) },
-      onEdit = { event -> openEditEventDialog(event) },
+      onEdit = { event -> openEditEventView(event) },
+      onSave = { savedEvent, targetDeviceCalendarId ->
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        focusManager.clearFocus()
+        if (targetDeviceCalendarId != null) {
+          preferredTargetCalendarId = targetDeviceCalendarId
+          repo.setPreferredTargetCalendarId(targetDeviceCalendarId)
+        }
+
+        val targetDeviceCalendar = targetDeviceCalendarId?.let { id ->
+          writableDeviceCalendars.firstOrNull { it.id == id }
+        }
+
+        var writtenDeviceEventId: Long? = null
+        var writeSucceeded = false
+
+        if (!isInMemoryTestOrPreview) {
+          if (targetDeviceCalendar != null && DeviceCalendarHelper.hasWritePermission(context)) {
+            writtenDeviceEventId = if (
+              editingEvent != null &&
+              editingEvent?.isDeviceCalendarEvent == true &&
+              editingEvent?.deviceEventId != null
+            ) {
+              DeviceCalendarHelper.updateDeviceEvent(
+                context = context,
+                existingEventId = editingEvent!!.deviceEventId!!,
+                existingCalendarId = editingEvent!!.deviceCalendarId,
+                updatedEvent = savedEvent,
+                targetCalendar = targetDeviceCalendar,
+                originalEvent = editingEvent,
+              )
+            } else {
+              DeviceCalendarHelper.insertDeviceEvent(
+                context = context,
+                event = savedEvent,
+                targetCalendar = targetDeviceCalendar,
+              )
+            }
+
+            if (writtenDeviceEventId != null) {
+              writeSucceeded = true
+              if (!syncDeviceCalendars) {
+                syncDeviceCalendars = true
+                repo.setSyncDeviceCalendars(true)
+              }
+              val currentStoredIds = storedEnabledDeviceCalendarIds
+              if (currentStoredIds != null && targetDeviceCalendar.id !in currentStoredIds) {
+                val nextIds = currentStoredIds + targetDeviceCalendar.id
+                storedEnabledDeviceCalendarIds = nextIds
+                repo.setEnabledDeviceCalendarIds(nextIds)
+              }
+              deviceCalendarRefreshTick++
+              CalendarWidgets.updateAllWidgets(context)
+            } else {
+              Toast.makeText(
+                context,
+                "Unable to write event to ${targetDeviceCalendar.displayName}",
+                Toast.LENGTH_SHORT,
+              ).show()
+            }
+          }
+        } else {
+          val updated = if (editingEvent != null) {
+            inMemoryEvents.map { if (it.id == savedEvent.id) savedEvent else it }
+          } else {
+            listOf(savedEvent) + inMemoryEvents
+          }
+          persistInMemoryEvents(updated)
+          writeSucceeded = true
+        }
+
+        if (writeSucceeded) {
+          val resolvedDeviceEventId = writtenDeviceEventId ?: editingEvent?.deviceEventId ?: savedEvent.deviceEventId
+          val finalSavedEvent = savedEvent.copy(
+            deviceCalendarId = targetDeviceCalendar?.id ?: savedEvent.deviceCalendarId,
+            deviceEventId = resolvedDeviceEventId,
+            deviceCalendarName = targetDeviceCalendar?.displayName ?: savedEvent.deviceCalendarName,
+            deviceAccountName = targetDeviceCalendar?.accountName ?: savedEvent.deviceAccountName,
+            deviceCalendarColorArgb = targetDeviceCalendar?.colorArgb ?: savedEvent.deviceCalendarColorArgb,
+          )
+          if (!isInMemoryTestOrPreview && editingEvent != null) {
+            deviceEvents = deviceEvents.map { existing ->
+              if (
+                existing.id == editingEvent?.id ||
+                (editingEvent?.deviceEventId != null && existing.deviceEventId == editingEvent?.deviceEventId)
+              ) {
+                finalSavedEvent.copy(id = existing.id)
+              } else {
+                existing
+              }
+            }
+          }
+          if (inspectingEvents.size == 1 && (editingEvent != null || prefillEvent != null)) {
+            inspectingEvents = listOf(finalSavedEvent)
+          }
+          setSelectedDay(savedEvent.startDay)
+          isEventEditorActive = false
+          editingEvent = null
+          prefillEvent = null
+        }
+      },
       onDuplicate = { event -> duplicateEvents(listOf(event)) },
       onDelete = { event ->
         if (!event.isReadOnlyBuiltIn) {
@@ -952,34 +1098,11 @@ fun CalendarScreen(
         }
       },
       onOpenColorPicker = { hex ->
+        isEventEditorActive = false
+        editingEvent = null
+        prefillEvent = null
         inspectingEvents = emptyList()
         onOpenColorPicker?.invoke(hex)
-      },
-      onOpenTodoList = onOpenTodoList?.let { openTodo ->
-        {
-          inspectingEvents = emptyList()
-          openTodo()
-        }
-      },
-      onSaveToNotes = { event ->
-        inspectingEvents = emptyList()
-        CrossToolActions.saveTextToNotes(
-          context = context,
-          title = event.title,
-          content = CalendarEngine.formatEventPlainText(event),
-          label = "calendar",
-        )
-        onOpenNotes?.invoke()
-      },
-      onAddToTodo = { event ->
-        inspectingEvents = emptyList()
-        CrossToolActions.saveTaskToTodoList(
-          context = context,
-          title = event.title,
-          notes = event.description,
-          scheduledAtMillis = event.startMillis,
-        )
-        onOpenTodoList?.invoke()
       },
       onExportIcs = { eventsToExport ->
         val ics = CalendarEngine.exportEventsToIcs(eventsToExport)
@@ -1430,7 +1553,7 @@ fun CalendarScreen(
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   setSelectedDay(day)
                 },
-                onOpenNewEvent = { day -> openNewEventDialog(day) },
+                onOpenNewEvent = { day -> openNewEventView(day) },
                 onEventClick = { event ->
                   if (isSelectionMode) {
                     if (!event.isReadOnlyBuiltIn) {
@@ -1475,7 +1598,7 @@ fun CalendarScreen(
                   setSelectedDay(day)
                 },
                 onEmptySlotClick = { day, hour ->
-                  openNewEventDialog(day, initialHour = hour)
+                  openNewEventView(day, initialHour = hour)
                 },
                 onEventClick = { event ->
                   if (isSelectionMode && !event.isReadOnlyBuiltIn) {
@@ -1760,7 +1883,7 @@ fun CalendarScreen(
         // Floating Action Button (+) to create new event (Section 5.3)
         if (!isSearchActive && !isSelectionMode) {
           FloatingActionButton(
-            onClick = { openNewEventDialog(selectedDay) },
+            onClick = { openNewEventView(selectedDay) },
             shape = CircleShape,
             containerColor = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1781,122 +1904,6 @@ fun CalendarScreen(
   }
 
   // 4. Dialogs (Section 5.2)
-  if (showEventEditorDialog && isCalendarAccessGranted) {
-    val resolvedDefaultTargetDeviceCalendarId = remember(
-      preferredTargetCalendarId,
-      writableDeviceCalendars,
-      activeDeviceCalendarIds,
-      syncDeviceCalendars,
-    ) {
-      CalendarEngine.resolveDefaultTargetDeviceCalendarId(
-        preferredId = preferredTargetCalendarId,
-        writableCalendars = writableDeviceCalendars,
-        enabledDeviceCalendarIds = activeDeviceCalendarIds,
-        syncEnabled = syncDeviceCalendars,
-      )
-    }
-
-    CalendarEventEditorDialog(
-      editingEvent = editingEvent,
-      prefillEvent = prefillEvent,
-      defaultDay = selectedDay,
-      defaultStartHour = editorInitialHour,
-      writableDeviceCalendars = writableDeviceCalendars,
-      defaultTargetDeviceCalendarId = resolvedDefaultTargetDeviceCalendarId,
-      hasWriteCalendarPermission = hasWriteCalendarPermission,
-      allowInMemorySaveWithoutDeviceCalendar = isInMemoryTestOrPreview && writableDeviceCalendars.isEmpty(),
-      isDarkTheme = isDarkTheme,
-      onRequestWritePermission = {
-        requestDeviceCalendarAccess(openSettingsIfAlreadyDenied = true)
-      },
-      onDismiss = {
-        showEventEditorDialog = false
-        editingEvent = null
-        prefillEvent = null
-      },
-      onSave = { savedEvent, targetDeviceCalendarId ->
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        if (targetDeviceCalendarId != null) {
-          preferredTargetCalendarId = targetDeviceCalendarId
-          repo.setPreferredTargetCalendarId(targetDeviceCalendarId)
-        }
-
-        val targetDeviceCalendar = targetDeviceCalendarId?.let { id ->
-          writableDeviceCalendars.firstOrNull { it.id == id }
-        }
-
-        if (!isInMemoryTestOrPreview) {
-          if (targetDeviceCalendar != null && DeviceCalendarHelper.hasWritePermission(context)) {
-            val writtenDeviceEventId = if (
-              editingEvent != null &&
-              editingEvent?.isDeviceCalendarEvent == true &&
-              editingEvent?.deviceEventId != null
-            ) {
-              DeviceCalendarHelper.updateDeviceEvent(
-                context = context,
-                existingEventId = editingEvent!!.deviceEventId!!,
-                existingCalendarId = editingEvent!!.deviceCalendarId,
-                updatedEvent = savedEvent,
-                targetCalendar = targetDeviceCalendar,
-                originalEvent = editingEvent,
-              )
-            } else {
-              DeviceCalendarHelper.insertDeviceEvent(
-                context = context,
-                event = savedEvent,
-                targetCalendar = targetDeviceCalendar,
-              )
-            }
-
-            if (writtenDeviceEventId != null) {
-              if (!syncDeviceCalendars) {
-                syncDeviceCalendars = true
-                repo.setSyncDeviceCalendars(true)
-              }
-              val currentStoredIds = storedEnabledDeviceCalendarIds
-              if (currentStoredIds != null && targetDeviceCalendar.id !in currentStoredIds) {
-                val nextIds = currentStoredIds + targetDeviceCalendar.id
-                storedEnabledDeviceCalendarIds = nextIds
-                repo.setEnabledDeviceCalendarIds(nextIds)
-              }
-              deviceCalendarRefreshTick++
-              CalendarWidgets.updateAllWidgets(context)
-            } else {
-              Toast.makeText(
-                context,
-                "Unable to write event to ${targetDeviceCalendar.displayName}",
-                Toast.LENGTH_SHORT,
-              ).show()
-            }
-          }
-        } else {
-          val updated = if (editingEvent != null) {
-            inMemoryEvents.map { if (it.id == savedEvent.id) savedEvent else it }
-          } else {
-            listOf(savedEvent) + inMemoryEvents
-          }
-          persistInMemoryEvents(updated)
-        }
-
-        if (inspectingEvents.size == 1 && editingEvent != null) {
-          inspectingEvents = listOf(
-            savedEvent.copy(
-              deviceCalendarId = targetDeviceCalendar?.id ?: savedEvent.deviceCalendarId,
-              deviceEventId = editingEvent?.deviceEventId ?: savedEvent.deviceEventId,
-              deviceCalendarName = targetDeviceCalendar?.displayName ?: savedEvent.deviceCalendarName,
-              deviceAccountName = targetDeviceCalendar?.accountName ?: savedEvent.deviceAccountName,
-              deviceCalendarColorArgb = targetDeviceCalendar?.colorArgb ?: savedEvent.deviceCalendarColorArgb,
-            )
-          )
-        }
-        setSelectedDay(savedEvent.startDay)
-        showEventEditorDialog = false
-        editingEvent = null
-        prefillEvent = null
-      },
-    )
-  }
-
   if (pendingDeleteEvents.isNotEmpty() && isCalendarAccessGranted) {
     CalendarDeleteConfirmDialog(
       events = pendingDeleteEvents,
@@ -3051,15 +3058,17 @@ private fun CalendarEventListCard(
 }
 
 /**
- * Create / Edit Device Calendar Event Dialog adhering to DESIGN_LANGUAGE.md Section 5.2:
- * - 28.dp rounded corners, `surfaceContainerHigh`, `tonalElevation = 6.dp`
- * - 44.dp circular icon badge + title + subtitle
- * - Context preview card showing active date, time range, destination device calendar, and color swatch
- * - Autofocus + pre-selected text in title field, inline validation, and `CircleShape` buttons
+ * Unified Full-Screen Event Detail & Create/Edit View adhering to DESIGN_LANGUAGE.md Section 5.1, 5.3 & 5.4:
+ * - Read-only mode: Fixed 68.dp `ToolboxTopBar` with plain 36.dp `ArrowBack` button, Star, Duplicate, Share, and Delete actions,
+ *   scrollable event metadata cards, swatch/theme color pill linking to Colors, and floating Edit FAB.
+ * - Create / Edit mode: Fixed 68.dp `ToolboxTopBar` ("New Event" when creating, "Edit Event" when editing), live hero preview card,
+ *   autofocused title field, schedule/calendar/color/recurrence/reminder controls, location & description inputs, and Save FAB.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun CalendarEventEditorDialog(
+private fun CalendarEventDetailView(
+  events: List<CalendarEvent>,
+  isEditing: Boolean,
   editingEvent: CalendarEvent?,
   prefillEvent: CalendarEvent?,
   defaultDay: CalendarDay,
@@ -3069,13 +3078,31 @@ private fun CalendarEventEditorDialog(
   hasWriteCalendarPermission: Boolean = true,
   allowInMemorySaveWithoutDeviceCalendar: Boolean = false,
   isDarkTheme: Boolean,
+  onNavigateBack: () -> Unit,
   onRequestWritePermission: () -> Unit = {},
-  onDismiss: () -> Unit,
+  onToggleFavorite: (CalendarEvent) -> Unit,
+  onEdit: (CalendarEvent) -> Unit,
   onSave: (CalendarEvent, Long?) -> Unit,
+  onDuplicate: (CalendarEvent) -> Unit,
+  onDelete: (CalendarEvent) -> Unit,
+  onOpenColorPicker: (String) -> Unit,
+  onExportIcs: (List<CalendarEvent>) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  val source = editingEvent ?: prefillEvent
+  val context = LocalContext.current
+  val single = events.singleOrNull()
+  val hexagonEnabled = currentHexagonIconButtons()
+  val themePrimaryHex = String.format(
+    Locale.US,
+    "#%06X",
+    MaterialTheme.colorScheme.primary.toArgb() and 0xFFFFFF,
+  )
+
+  // Editor state keyed on active edit session so opening "+" starts completely empty and tapping Edit populates from source
+  val source = if (isEditing) (editingEvent ?: prefillEvent) else null
+  val editorSessionKey = Triple(isEditing, editingEvent?.id ?: prefillEvent?.id, Pair(defaultDay, defaultStartHour))
   val initialTitle = source?.title.orEmpty()
-  val initialTargetCalendarId = remember(editingEvent, writableDeviceCalendars, defaultTargetDeviceCalendarId) {
+  val initialTargetCalendarId = remember(editorSessionKey, writableDeviceCalendars, defaultTargetDeviceCalendarId) {
     val existingCalId = editingEvent?.deviceCalendarId
     when {
       existingCalId != null && writableDeviceCalendars.any { it.id == existingCalId } -> existingCalId
@@ -3084,14 +3111,14 @@ private fun CalendarEventEditorDialog(
       else -> writableDeviceCalendars.firstOrNull()?.id
     }
   }
-  var selectedTargetDeviceCalendarId by remember(writableDeviceCalendars) {
+  var selectedTargetDeviceCalendarId by remember(editorSessionKey, writableDeviceCalendars) {
     mutableStateOf(initialTargetCalendarId)
   }
   val activeTargetDeviceCalendar = remember(selectedTargetDeviceCalendarId, writableDeviceCalendars) {
     selectedTargetDeviceCalendarId?.let { id -> writableDeviceCalendars.firstOrNull { it.id == id } }
   }
 
-  var titleField by remember {
+  var titleField by remember(editorSessionKey) {
     mutableStateOf(
       TextFieldValue(
         text = initialTitle,
@@ -3099,33 +3126,33 @@ private fun CalendarEventEditorDialog(
       )
     )
   }
-  var locationText by remember { mutableStateOf(source?.location.orEmpty()) }
-  var descriptionText by remember { mutableStateOf(source?.description.orEmpty()) }
-  var isAllDay by remember { mutableStateOf(source?.isAllDay ?: false) }
-  var selectedColor by remember {
+  var locationText by remember(editorSessionKey) { mutableStateOf(source?.location.orEmpty()) }
+  var descriptionText by remember(editorSessionKey) { mutableStateOf(source?.description.orEmpty()) }
+  var isAllDay by remember(editorSessionKey) { mutableStateOf(source?.isAllDay ?: false) }
+  var selectedColor by remember(editorSessionKey) {
     mutableStateOf(
       source?.color?.takeUnless { source.isTodoTask }
         ?: activeTargetDeviceCalendar?.closestSwatch
         ?: CalendarEventColor.PEACOCK
     )
   }
-  var selectedRecurrence by remember {
+  var selectedRecurrence by remember(editorSessionKey) {
     mutableStateOf(source?.recurrence ?: CalendarRecurrence.NONE)
   }
-  var selectedCustomRecurrence by remember {
+  var selectedCustomRecurrence by remember(editorSessionKey) {
     mutableStateOf(source?.customRecurrence)
   }
-  var showCustomRecurrenceDialog by remember { mutableStateOf(false) }
-  var selectedReminder by remember {
+  var showCustomRecurrenceDialog by remember(editorSessionKey) { mutableStateOf(false) }
+  var selectedReminder by remember(editorSessionKey) {
     mutableStateOf(source?.reminderOption ?: CalendarReminderOption.THIRTY_MINUTES)
   }
 
-  val initialDay = remember(source, defaultDay) {
+  val initialDay = remember(editorSessionKey) {
     source?.startDay ?: defaultDay
   }
-  var eventDay by remember { mutableStateOf(initialDay) }
+  var eventDay by remember(editorSessionKey) { mutableStateOf(initialDay) }
   // Track the end day separately so editing a multi-day event never collapses it onto its start day.
-  var endDay by remember(source, defaultDay) {
+  var endDay by remember(editorSessionKey) {
     mutableStateOf(source?.endDay?.let { maxOf(initialDay, it) } ?: initialDay)
   }
   val updateEventDay: (CalendarDay) -> Unit = { newDay ->
@@ -3135,30 +3162,34 @@ private fun CalendarEventEditorDialog(
     }
   }
 
-  val initialStartCal = remember(source, defaultDay, defaultStartHour) {
+  val initialStartCal = remember(editorSessionKey) {
     Calendar.getInstance().apply {
       timeInMillis = source?.startMillis ?: defaultDay.withTime(defaultStartHour, 0)
     }
   }
-  val initialEndCal = remember(source, defaultDay, defaultStartHour) {
+  val initialEndCal = remember(editorSessionKey) {
     Calendar.getInstance().apply {
       timeInMillis = source?.endMillis ?: defaultDay.withTime((defaultStartHour + 1).coerceAtMost(23), 0)
     }
   }
 
-  var startHour by remember { mutableIntStateOf(initialStartCal.get(Calendar.HOUR_OF_DAY)) }
-  var startMinute by remember { mutableIntStateOf(initialStartCal.get(Calendar.MINUTE)) }
-  var endHour by remember { mutableIntStateOf(initialEndCal.get(Calendar.HOUR_OF_DAY)) }
-  var endMinute by remember { mutableIntStateOf(initialEndCal.get(Calendar.MINUTE)) }
+  var startHour by remember(editorSessionKey) { mutableIntStateOf(initialStartCal.get(Calendar.HOUR_OF_DAY)) }
+  var startMinute by remember(editorSessionKey) { mutableIntStateOf(initialStartCal.get(Calendar.MINUTE)) }
+  var endHour by remember(editorSessionKey) { mutableIntStateOf(initialEndCal.get(Calendar.HOUR_OF_DAY)) }
+  var endMinute by remember(editorSessionKey) { mutableIntStateOf(initialEndCal.get(Calendar.MINUTE)) }
 
-  var showDatePicker by remember { mutableStateOf(false) }
-  var showStartTimePicker by remember { mutableStateOf(false) }
-  var showEndTimePicker by remember { mutableStateOf(false) }
+  var showDatePicker by remember(editorSessionKey) { mutableStateOf(false) }
+  var showStartTimePicker by remember(editorSessionKey) { mutableStateOf(false) }
+  var showEndTimePicker by remember(editorSessionKey) { mutableStateOf(false) }
 
   val focusRequester = remember { FocusRequester() }
-  LaunchedEffect(Unit) {
-    delay(80)
-    runCatching { focusRequester.requestFocus() }
+  val scrollState = rememberScrollState()
+  LaunchedEffect(isEditing) {
+    scrollState.scrollTo(0)
+    if (isEditing) {
+      delay(80)
+      runCatching { focusRequester.requestFocus() }
+    }
   }
 
   val startMillis = remember(eventDay, isAllDay, startHour, startMinute) {
@@ -3193,928 +3224,159 @@ private fun CalendarEventEditorDialog(
   val canConfirm = trimmedTitle.isNotEmpty() && isTimeRangeValid && hasValidTargetCalendar && !isUnchanged
   val destinationSubtitle = activeTargetDeviceCalendar?.displayName ?: "Device Calendar"
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = if (editingEvent != null) Icons.Default.Edit else Icons.Default.Event,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
-          Text(
-            text = if (editingEvent != null) "Edit Event" else "New Calendar Event",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "${eventDay.monthShortName} ${eventDay.dayOfMonth}, ${eventDay.year} • $destinationSubtitle",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 440.dp)
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        // Context Preview Card
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          border = BorderStroke(1.dp, selectedColor.accentColor.copy(alpha = 0.45f)),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(selectedColor.containerColor(isDarkTheme))
-                .border(1.5.dp, selectedColor.accentColor, CircleShape),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Default.Event,
-                contentDescription = null,
-                tint = selectedColor.contentColor(isDarkTheme),
-                modifier = Modifier.size(16.dp),
-              )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = trimmedTitle.ifEmpty { "Untitled event" },
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              val previewRecurrenceSuffix = when {
-                selectedCustomRecurrence != null ->
-                  " • ${selectedCustomRecurrence!!.formatShortLabel(eventDay)}"
-                selectedRecurrence != CalendarRecurrence.NONE ->
-                  " • ${selectedRecurrence.shortLabel}"
-                else -> ""
-              }
-              Text(
-                text = "${CalendarEngine.formatDayHeader(eventDay)} • ${
-                  CalendarEngine.formatTimeRange(startMillis, maxOf(startMillis, endMillis), isAllDay)
-                }$previewRecurrenceSuffix",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-        }
-
-        // Event Title Input
-        OutlinedTextField(
-          value = titleField,
-          onValueChange = { titleField = it },
-          label = { Text("Event title") },
-          placeholder = { Text("Add title, meeting, or appointment...") },
-          singleLine = true,
-          shape = RoundedCornerShape(14.dp),
-          leadingIcon = {
-            Icon(Icons.Default.Event, contentDescription = null)
-          },
-          trailingIcon = {
-            if (titleField.text.isNotEmpty()) {
-              IconButton(onClick = { titleField = TextFieldValue("") }) {
-                Icon(Icons.Default.Clear, contentDescription = "Clear title")
-              }
-            }
-          },
-          isError = titleField.text.isNotEmpty() && trimmedTitle.isEmpty(),
-          supportingText = if (titleField.text.isNotEmpty() && trimmedTitle.isEmpty()) {
-            { Text("Event title cannot be blank") }
-          } else if (!isTimeRangeValid) {
-            { Text("End time must be at or after start time", color = MaterialTheme.colorScheme.error) }
-          } else {
-            null
-          },
-          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-          modifier = Modifier
-            .fillMaxWidth()
-            .focusRequester(focusRequester)
-            .testTag("calendar_editor_title_input"),
-        )
-
-        // All-Day Switch
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Default.AccessTime,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(18.dp),
-            )
-            Text(
-              text = "All-day",
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.Medium,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-          }
-          Switch(
-            checked = isAllDay,
-            onCheckedChange = { isAllDay = it },
-            modifier = Modifier.testTag("calendar_editor_all_day_switch"),
-          )
-        }
-
-        // Date & Time Selector Row
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Surface(
-            onClick = { showDatePicker = true },
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-            modifier = Modifier.weight(1.2f),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Default.CalendarToday,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(16.dp),
-              )
-              Text(
-                text = if (endDay > eventDay) {
-                  "${eventDay.monthShortName} ${eventDay.dayOfMonth} – ${endDay.monthShortName} ${endDay.dayOfMonth}, ${endDay.year}"
-                } else {
-                  "${eventDay.monthShortName} ${eventDay.dayOfMonth}, ${eventDay.year}"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-              )
-            }
-          }
-
-          if (!isAllDay) {
-            Surface(
-              onClick = { showStartTimePicker = true },
-              shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-              modifier = Modifier.weight(0.9f),
-            ) {
-              Box(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = CalendarEngine.formatTime(startMillis),
-                  style = MaterialTheme.typography.labelMedium,
-                  fontWeight = FontWeight.SemiBold,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-              }
-            }
-
-            Surface(
-              onClick = { showEndTimePicker = true },
-              shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-              border = BorderStroke(
-                1.dp,
-                if (isTimeRangeValid) {
-                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                } else {
-                  MaterialTheme.colorScheme.error
-                },
-              ),
-              modifier = Modifier.weight(0.9f),
-            ) {
-              Box(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = CalendarEngine.formatTime(endMillis),
-                  style = MaterialTheme.typography.labelMedium,
-                  fontWeight = FontWeight.SemiBold,
-                  color = if (isTimeRangeValid) {
-                    MaterialTheme.colorScheme.onSurface
-                  } else {
-                    MaterialTheme.colorScheme.error
-                  },
-                )
-              }
-            }
-          }
-        }
-
-        // Save Destination Device Calendar Picker
-        if (writableDeviceCalendars.isNotEmpty()) {
-          Text(
-            text = "Save to Calendar",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            writableDeviceCalendars.forEach { cal ->
-              ToolboxPillNavigationItem(
-                selected = selectedTargetDeviceCalendarId == cal.id,
-                onClick = {
-                  selectedTargetDeviceCalendarId = cal.id
-                  selectedColor = cal.closestSwatch
-                },
-                label = cal.displayName,
-                leadingIconContent = {
-                  Box(
-                    modifier = Modifier
-                      .size(10.dp)
-                      .clip(CircleShape)
-                      .background(cal.accentColor),
-                  )
-                },
-                testTag = "calendar_editor_target_device_${cal.id}",
-              )
-            }
-          }
-        } else if (!allowInMemorySaveWithoutDeviceCalendar) {
-          Card(
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-              containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-            ),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Text(
-                text = if (!hasWriteCalendarPermission) {
-                  "Write permission required"
-                } else {
-                  "No writable device calendar found"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-              )
-              Text(
-                text = if (!hasWriteCalendarPermission) {
-                  "Grant calendar write permission to create and edit events on your device calendars."
-                } else {
-                  "Add or enable a writable calendar account in your device settings to save events."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-              )
-              if (!hasWriteCalendarPermission) {
-                Button(
-                  onClick = onRequestWritePermission,
-                  shape = CircleShape,
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                  Text("Grant Write Access", style = MaterialTheme.typography.labelMedium)
-                }
-              }
-            }
-          }
-        }
-
-        // Google Calendar 11 Color Swatches
-        Text(
-          text = "Event Color (${selectedColor.displayName})",
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          CalendarEventColor.entries.forEach { swatch ->
-            val isSwatchSelected = selectedColor == swatch
-            Box(
-              modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(swatch.accentColor)
-                .border(
-                  width = if (isSwatchSelected) 2.5.dp else 1.dp,
-                  color = if (isSwatchSelected) {
-                    MaterialTheme.colorScheme.onSurface
-                  } else {
-                    Color.Transparent
-                  },
-                  shape = CircleShape,
-                )
-                .clickable { selectedColor = swatch }
-                .testTag("calendar_editor_color_${swatch.name.lowercase()}"),
-              contentAlignment = Alignment.Center,
-            ) {
-              if (isSwatchSelected) {
-                Icon(
-                  imageVector = Icons.Default.Check,
-                  contentDescription = swatch.displayName,
-                  tint = Color.White,
-                  modifier = Modifier.size(16.dp),
-                )
-              }
-            }
-          }
-        }
-
-        // Recurrence Header & Pills + Custom Recurrence Trigger
-        val activeRecurrenceSummary = selectedCustomRecurrence?.formatLabel(eventDay) ?: selectedRecurrence.label
-        val isAnyRecurrenceActive = selectedCustomRecurrence != null || selectedRecurrence != CalendarRecurrence.NONE
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Default.Repeat,
-              contentDescription = null,
-              tint = if (isAnyRecurrenceActive) {
-                MaterialTheme.colorScheme.primary
-              } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-              },
-              modifier = Modifier.size(16.dp),
-            )
-            Text(
-              text = "Recurrence",
-              style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-          Text(
-            text = activeRecurrenceSummary,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = if (isAnyRecurrenceActive) {
-              MaterialTheme.colorScheme.primary
-            } else {
-              MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-              .padding(start = 8.dp)
-              .testTag("calendar_editor_recurrence_status"),
-          )
-        }
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          CalendarRecurrence.entries.forEach { rule ->
-            ToolboxPillNavigationItem(
-              selected = selectedCustomRecurrence == null && selectedRecurrence == rule,
-              onClick = {
-                selectedCustomRecurrence = null
-                selectedRecurrence = rule
-              },
-              label = rule.shortLabel,
-              leadingIcon = if (rule != CalendarRecurrence.NONE) Icons.Default.Repeat else null,
-              testTag = "calendar_editor_recurrence_${rule.name.lowercase()}",
-            )
-          }
-          val isCustomRecurrenceSelected = selectedCustomRecurrence != null
-          ToolboxPillNavigationItem(
-            selected = isCustomRecurrenceSelected,
-            onClick = { showCustomRecurrenceDialog = true },
-            label = if (isCustomRecurrenceSelected) {
-              "Custom (${selectedCustomRecurrence!!.formatShortLabel(eventDay)})"
-            } else {
-              "Custom..."
-            },
-            leadingIcon = Icons.Default.Repeat,
-            testTag = "calendar_editor_recurrence_custom",
-          )
-        }
-
-        // Reminder Notification Pills
-        Text(
-          text = "Notification Reminder",
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          CalendarReminderOption.entries.forEach { rem ->
-            ToolboxPillNavigationItem(
-              selected = selectedReminder == rem,
-              onClick = { selectedReminder = rem },
-              label = rem.label,
-              leadingIcon = if (rem != CalendarReminderOption.NONE) Icons.Default.NotificationsActive else null,
-            )
-          }
-        }
-
-        // Location Input
-        OutlinedTextField(
-          value = locationText,
-          onValueChange = { locationText = it },
-          label = { Text("Location") },
-          placeholder = { Text("Add location or meeting link") },
-          singleLine = true,
-          shape = RoundedCornerShape(14.dp),
-          leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null) },
-          trailingIcon = {
-            if (locationText.isNotEmpty()) {
-              IconButton(onClick = { locationText = "" }) {
-                Icon(Icons.Default.Clear, contentDescription = "Clear location")
-              }
-            }
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("calendar_editor_location_input"),
-        )
-
-        // Notes / Description Input
-        OutlinedTextField(
-          value = descriptionText,
-          onValueChange = { descriptionText = it },
-          label = { Text("Description & notes") },
-          placeholder = { Text("Add agenda, guests, or notes...") },
-          minLines = 2,
-          maxLines = 4,
-          shape = RoundedCornerShape(14.dp),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("calendar_editor_description_input"),
-        )
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          if (canConfirm) {
-            val result = CalendarEvent(
-              id = editingEvent?.id ?: UUID.randomUUID().toString(),
-              title = trimmedTitle,
-              description = descriptionText.trim(),
-              location = locationText.trim(),
-              startMillis = startMillis,
-              endMillis = maxOf(startMillis, endMillis),
-              isAllDay = isAllDay,
-              color = selectedColor,
-              recurrence = if (selectedCustomRecurrence != null) CalendarRecurrence.NONE else selectedRecurrence,
-              customRecurrence = selectedCustomRecurrence,
-              reminderMinutesBefore = selectedReminder.minutesBefore,
-              isFavorite = editingEvent?.isFavorite ?: false,
-              deviceCalendarId = activeTargetDeviceCalendar?.id,
-              deviceEventId = editingEvent?.deviceEventId?.takeIf { activeTargetDeviceCalendar != null },
-              deviceCalendarName = activeTargetDeviceCalendar?.displayName,
-              deviceAccountName = activeTargetDeviceCalendar?.accountName,
-              deviceCalendarColorArgb = activeTargetDeviceCalendar?.colorArgb,
-            )
-            onSave(result, selectedTargetDeviceCalendarId)
-          }
-        },
-        enabled = canConfirm,
-        shape = CircleShape,
-        modifier = Modifier.testTag("calendar_editor_save_button"),
-      ) {
-        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(if (editingEvent != null) "Save" else "Create")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
-
-  if (showCustomRecurrenceDialog) {
-    val seedCustomRule = remember(selectedCustomRecurrence, selectedRecurrence, eventDay) {
-      selectedCustomRecurrence ?: CustomRecurrenceRule.fromCalendarPreset(selectedRecurrence, eventDay)
-    }
-    CustomRecurrenceDialog(
-      initialRule = seedCustomRule,
-      anchorDay = eventDay,
-      allowSubDailyUnits = false,
-      confirmButtonTestTag = "calendar_custom_recurrence_confirm",
-      intervalInputTestTag = "calendar_custom_recurrence_interval_input",
-      onDismiss = { showCustomRecurrenceDialog = false },
-      onConfirm = { customRule ->
-        updateEventDay(CustomRecurrenceEngine.firstMatchingDayOnOrAfter(eventDay, customRule))
-        selectedCustomRecurrence = customRule
-        selectedRecurrence = CalendarRecurrence.NONE
-        showCustomRecurrenceDialog = false
-      },
-    )
-  }
-
-  if (showDatePicker) {
-    val datePickerState = rememberDatePickerState(
-      initialSelectedDateMillis = CalendarEngine.calendarDayToDatePickerUtcMillis(eventDay),
-    )
-    DatePickerDialog(
-      onDismissRequest = { showDatePicker = false },
-      shape = RoundedCornerShape(28.dp),
-      confirmButton = {
-        TextButton(
-          onClick = {
-            datePickerState.selectedDateMillis?.let { utcMillis ->
-              updateEventDay(CalendarEngine.datePickerUtcMillisToCalendarDay(utcMillis))
-            }
-            showDatePicker = false
-          },
-          shape = CircleShape,
-        ) {
-          Text("OK")
-        }
-      },
-      dismissButton = {
-        TextButton(
-          onClick = { showDatePicker = false },
-          shape = CircleShape,
-        ) {
-          Text("Cancel")
-        }
-      },
-    ) {
-      DatePicker(state = datePickerState)
+  val commitSave: () -> Unit = {
+    if (canConfirm) {
+      val result = CalendarEvent(
+        id = editingEvent?.id ?: UUID.randomUUID().toString(),
+        title = trimmedTitle,
+        description = trimmedDescription,
+        location = trimmedLocation,
+        startMillis = startMillis,
+        endMillis = maxOf(startMillis, endMillis),
+        isAllDay = isAllDay,
+        color = selectedColor,
+        recurrence = if (selectedCustomRecurrence != null) CalendarRecurrence.NONE else selectedRecurrence,
+        customRecurrence = selectedCustomRecurrence,
+        reminderMinutesBefore = selectedReminder.minutesBefore,
+        isFavorite = editingEvent?.isFavorite ?: false,
+        deviceCalendarId = activeTargetDeviceCalendar?.id,
+        deviceEventId = editingEvent?.deviceEventId?.takeIf { activeTargetDeviceCalendar != null },
+        deviceCalendarName = activeTargetDeviceCalendar?.displayName,
+        deviceAccountName = activeTargetDeviceCalendar?.accountName,
+        deviceCalendarColorArgb = activeTargetDeviceCalendar?.colorArgb,
+      )
+      onSave(result, selectedTargetDeviceCalendarId)
     }
   }
-
-  if (showStartTimePicker) {
-    val timeState = rememberTimePickerState(
-      initialHour = startHour,
-      initialMinute = startMinute,
-    )
-    AlertDialog(
-      onDismissRequest = { showStartTimePicker = false },
-      shape = RoundedCornerShape(28.dp),
-      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-      tonalElevation = 6.dp,
-      title = {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .clip(CircleShape)
-              .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-          ) {
-            Icon(
-              imageVector = Icons.Default.AccessTime,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(24.dp),
-            )
-          }
-          Column {
-            Text(
-              text = "Select Start Time",
-              style = MaterialTheme.typography.titleLarge,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-              text = "Choose when this event begins on ${eventDay.monthShortName} ${eventDay.dayOfMonth}",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      },
-      text = {
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-          TimePicker(state = timeState)
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            startHour = timeState.hour
-            startMinute = timeState.minute
-            if (endHour < startHour || (endHour == startHour && endMinute < startMinute)) {
-              endHour = (startHour + 1).coerceAtMost(23)
-              endMinute = startMinute
-            }
-            showStartTimePicker = false
-          },
-          shape = CircleShape,
-        ) {
-          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Confirm")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { showStartTimePicker = false }, shape = CircleShape) {
-          Text("Cancel")
-        }
-      },
-    )
-  }
-
-  if (showEndTimePicker) {
-    val timeState = rememberTimePickerState(
-      initialHour = endHour,
-      initialMinute = endMinute,
-    )
-    AlertDialog(
-      onDismissRequest = { showEndTimePicker = false },
-      shape = RoundedCornerShape(28.dp),
-      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-      tonalElevation = 6.dp,
-      title = {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .clip(CircleShape)
-              .background(MaterialTheme.colorScheme.primaryContainer),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Default.AccessTime,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-              )
-            }
-            Column {
-              Text(
-                text = "Select End Time",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Text(
-                text = "Choose when this event finishes on ${endDay.monthShortName} ${endDay.dayOfMonth}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-        }
-      },
-      text = {
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-          TimePicker(state = timeState)
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            endHour = timeState.hour
-            endMinute = timeState.minute
-            showEndTimePicker = false
-          },
-          shape = CircleShape,
-        ) {
-          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Confirm")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { showEndTimePicker = false }, shape = CircleShape) {
-          Text("Cancel")
-        }
-      },
-    )
-  }
-}
-
-/**
- * Full-Screen Event Detail View adhering to DESIGN_LANGUAGE.md Section 5.1 & 5.4:
- * - Fixed 68.dp `ToolboxTopBar` with plain 36.dp `ArrowBack` navigation button and trailing Star, Edit, Share, and Delete actions
- * - Full-screen scrollable breakdown of date/time, calendar source, recurrence, reminder, location, and description
- * - Theme-colored or swatch-colored hex pill linking to Colors, plus cross-tool actions for Notes, To Do, and `.ics` export
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CalendarEventDetailView(
-  events: List<CalendarEvent>,
-  isDarkTheme: Boolean,
-  onNavigateBack: () -> Unit,
-  onToggleFavorite: (CalendarEvent) -> Unit,
-  onEdit: (CalendarEvent) -> Unit,
-  onDuplicate: (CalendarEvent) -> Unit,
-  onDelete: (CalendarEvent) -> Unit,
-  onOpenColorPicker: (String) -> Unit,
-  onOpenTodoList: (() -> Unit)?,
-  onSaveToNotes: (CalendarEvent) -> Unit,
-  onAddToTodo: (CalendarEvent) -> Unit,
-  onExportIcs: (List<CalendarEvent>) -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val context = LocalContext.current
-  val single = events.singleOrNull()
-  val hexagonEnabled = currentHexagonIconButtons()
-  val themePrimaryHex = String.format(
-    Locale.US,
-    "#%06X",
-    MaterialTheme.colorScheme.primary.toArgb() and 0xFFFFFF,
-  )
 
   Column(modifier = modifier) {
     ToolboxTopBar(
-      title = single?.title ?: "${events.size} Calendar Events",
-      subtext = if (single != null) {
-        "${single.calendarSourceLabel} • ${CalendarEngine.formatDayHeader(single.startDay)}"
-      } else {
-        "Selected events summary & actions"
+      title = when {
+        isEditing && editingEvent != null -> "Edit Event"
+        isEditing -> "New Event"
+        single != null -> single.title
+        else -> "${events.size} Calendar Events"
       },
-      icon = if (single?.isTodoTask == true) Icons.Default.Checklist else Icons.Default.Event,
+      subtext = when {
+        isEditing -> "${eventDay.monthShortName} ${eventDay.dayOfMonth}, ${eventDay.year} • $destinationSubtitle"
+        single != null -> "${single.calendarSourceLabel} • ${CalendarEngine.formatDayHeader(single.startDay)}"
+        else -> "Selected events summary & actions"
+      },
+      icon = if (!isEditing && single?.isTodoTask == true) Icons.Default.Checklist else Icons.Default.Event,
       onNavigateBack = onNavigateBack,
-      backContentDescription = "Back to calendar",
+      backContentDescription = if (isEditing && events.isNotEmpty()) "Cancel editing" else "Back to calendar",
       backButtonTestTag = "calendar_event_detail_back",
       titleTestTag = "calendar_event_detail_title",
       subtextTestTag = "calendar_event_detail_subtext",
       actions = {
-        if (single != null) {
-          if (!single.isReadOnlyBuiltIn) {
-            IconButton(
-              onClick = { onToggleFavorite(single) },
-              modifier = Modifier
-                .size(36.dp)
-                .testTag("calendar_event_detail_star"),
-            ) {
-              Icon(
-                imageVector = if (single.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
-                contentDescription = if (single.isFavorite) "Remove from starred" else "Star event",
-                tint = if (single.isFavorite) {
-                  MaterialTheme.colorScheme.primary
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-
-          IconButton(
-            onClick = { onEdit(single) },
-            modifier = Modifier
-              .size(36.dp)
-              .testTag("calendar_inspector_edit_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.Edit,
-              contentDescription = if (single.isReadOnlyBuiltIn) "Customize copy" else "Edit event",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-
-          IconButton(
-            onClick = {
-              CrossToolActions.shareText(
-                context = context,
-                title = single.title,
-                text = CalendarEngine.formatEventPlainText(single),
-              )
-            },
-            modifier = Modifier
-              .size(36.dp)
-              .testTag("calendar_event_detail_share"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.Share,
-              contentDescription = "Share event",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-
-          if (!single.isReadOnlyBuiltIn) {
-            IconButton(
-              onClick = { onDelete(single) },
-              modifier = Modifier
-                .size(36.dp)
-                .testTag("calendar_inspector_delete_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Default.Delete,
-                contentDescription = "Delete event",
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-        } else {
-          IconButton(
-            onClick = {
-              val summary = events.joinToString("\n\n---\n\n") {
-                CalendarEngine.formatEventPlainText(it)
+        if (!isEditing) {
+          if (single != null) {
+            if (!single.isReadOnlyBuiltIn) {
+              IconButton(
+                onClick = { onToggleFavorite(single) },
+                modifier = Modifier
+                  .size(36.dp)
+                  .testTag("calendar_event_detail_star"),
+              ) {
+                Icon(
+                  imageVector = if (single.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                  contentDescription = if (single.isFavorite) "Remove from starred" else "Star event",
+                  tint = if (single.isFavorite) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+                  modifier = Modifier.size(20.dp),
+                )
               }
-              CrossToolActions.shareText(
-                context = context,
-                title = "Calendar Events (${events.size})",
-                text = summary,
-              )
-            },
-            modifier = Modifier
-              .size(36.dp)
-              .testTag("calendar_event_detail_share"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.Share,
-              contentDescription = "Share selected events",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
-          }
+            }
 
-          IconButton(
-            onClick = { onExportIcs(events) },
-            modifier = Modifier
-              .size(36.dp)
-              .testTag("calendar_event_detail_export_ics"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.FileDownload,
-              contentDescription = "Export .ics",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
+            IconButton(
+              onClick = { onDuplicate(single) },
+              modifier = Modifier
+                .size(36.dp)
+                .testTag("calendar_event_detail_duplicate"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.ContentCopy,
+                contentDescription = "Duplicate event",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+
+            IconButton(
+              onClick = {
+                CrossToolActions.shareText(
+                  context = context,
+                  title = single.title,
+                  text = CalendarEngine.formatEventPlainText(single),
+                )
+              },
+              modifier = Modifier
+                .size(36.dp)
+                .testTag("calendar_event_detail_share"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = "Share event",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+
+            if (!single.isReadOnlyBuiltIn) {
+              IconButton(
+                onClick = { onDelete(single) },
+                modifier = Modifier
+                  .size(36.dp)
+                  .testTag("calendar_inspector_delete_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Delete,
+                  contentDescription = "Delete event",
+                  tint = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            }
+          } else {
+            IconButton(
+              onClick = {
+                val summary = events.joinToString("\n\n---\n\n") {
+                  CalendarEngine.formatEventPlainText(it)
+                }
+                CrossToolActions.shareText(
+                  context = context,
+                  title = "Calendar Events (${events.size})",
+                  text = summary,
+                )
+              },
+              modifier = Modifier
+                .size(36.dp)
+                .testTag("calendar_event_detail_share"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = "Share selected events",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+
+            IconButton(
+              onClick = { onExportIcs(events) },
+              modifier = Modifier
+                .size(36.dp)
+                .testTag("calendar_event_detail_export_ics"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.FileDownload,
+                contentDescription = "Export .ics",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+            }
           }
         }
       },
@@ -4122,15 +3384,529 @@ private fun CalendarEventDetailView(
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .imePadding(),
+    ) {
       Column(
         modifier = Modifier
           .fillMaxSize()
-          .verticalScroll(rememberScrollState())
+          .verticalScroll(scrollState)
           .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        if (single != null) {
+        if (isEditing) {
+          // 1. Live Hero Preview Card
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
+            border = BorderStroke(1.dp, selectedColor.accentColor.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(48.dp)
+                  .clip(CircleShape)
+                  .background(selectedColor.containerColor(isDarkTheme))
+                  .border(1.5.dp, selectedColor.accentColor, CircleShape),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Event,
+                  contentDescription = null,
+                  tint = selectedColor.contentColor(isDarkTheme),
+                  modifier = Modifier.size(24.dp),
+                )
+              }
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text = trimmedTitle.ifEmpty { "Untitled event" },
+                  style = MaterialTheme.typography.titleLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = if (trimmedTitle.isEmpty()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  } else {
+                    MaterialTheme.colorScheme.onSurface
+                  },
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                val previewRecurrenceSuffix = when {
+                  selectedCustomRecurrence != null ->
+                    " • ${selectedCustomRecurrence!!.formatShortLabel(eventDay)}"
+                  selectedRecurrence != CalendarRecurrence.NONE ->
+                    " • ${selectedRecurrence.shortLabel}"
+                  else -> ""
+                }
+                val previewDateHeader = if (endDay > eventDay) {
+                  "${CalendarEngine.formatDayHeader(eventDay)} – ${CalendarEngine.formatDayHeader(endDay)}"
+                } else {
+                  CalendarEngine.formatDayHeader(eventDay)
+                }
+                Text(
+                  text = "$previewDateHeader • ${
+                    CalendarEngine.formatTimeRange(startMillis, maxOf(startMillis, endMillis), isAllDay)
+                  }$previewRecurrenceSuffix",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+
+          // 2. Event Title Input
+          OutlinedTextField(
+            value = titleField,
+            onValueChange = { titleField = it },
+            label = { Text("Event title") },
+            placeholder = { Text("Add title, meeting, or appointment...") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            leadingIcon = {
+              Icon(Icons.Default.Event, contentDescription = null)
+            },
+            trailingIcon = {
+              if (titleField.text.isNotEmpty()) {
+                IconButton(onClick = { titleField = TextFieldValue("") }) {
+                  Icon(Icons.Default.Clear, contentDescription = "Clear title")
+                }
+              }
+            },
+            isError = titleField.text.isNotEmpty() && trimmedTitle.isEmpty(),
+            supportingText = if (titleField.text.isNotEmpty() && trimmedTitle.isEmpty()) {
+              { Text("Event title cannot be blank") }
+            } else if (!isTimeRangeValid) {
+              { Text("End time must be at or after start time", color = MaterialTheme.colorScheme.error) }
+            } else {
+              null
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            modifier = Modifier
+              .fillMaxWidth()
+              .focusRequester(focusRequester)
+              .testTag("calendar_editor_title_input"),
+          )
+
+          // 3. Schedule, Calendar, Color, Recurrence & Reminder Card
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+              verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              // All-Day Switch
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.AccessTime,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  Text(
+                    text = "All-day",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+                Switch(
+                  checked = isAllDay,
+                  onCheckedChange = { isAllDay = it },
+                  modifier = Modifier.testTag("calendar_editor_all_day_switch"),
+                )
+              }
+
+              // Date & Time Selector Row
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Surface(
+                  onClick = { showDatePicker = true },
+                  shape = RoundedCornerShape(14.dp),
+                  color = MaterialTheme.colorScheme.surface,
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                  modifier = Modifier.weight(1.2f),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.CalendarToday,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                      text = if (endDay > eventDay) {
+                        "${eventDay.monthShortName} ${eventDay.dayOfMonth} – ${endDay.monthShortName} ${endDay.dayOfMonth}, ${endDay.year}"
+                      } else {
+                        "${eventDay.monthShortName} ${eventDay.dayOfMonth}, ${eventDay.year}"
+                      },
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      color = MaterialTheme.colorScheme.onSurface,
+                      maxLines = 1,
+                    )
+                  }
+                }
+
+                if (!isAllDay) {
+                  Surface(
+                    onClick = { showStartTimePicker = true },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.weight(0.9f),
+                  ) {
+                    Box(
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Text(
+                        text = CalendarEngine.formatTime(startMillis),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                  }
+
+                  Surface(
+                    onClick = { showEndTimePicker = true },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                      1.dp,
+                      if (isTimeRangeValid) {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                      } else {
+                        MaterialTheme.colorScheme.error
+                      },
+                    ),
+                    modifier = Modifier.weight(0.9f),
+                  ) {
+                    Box(
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Text(
+                        text = CalendarEngine.formatTime(endMillis),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isTimeRangeValid) {
+                          MaterialTheme.colorScheme.onSurface
+                        } else {
+                          MaterialTheme.colorScheme.error
+                        },
+                      )
+                    }
+                  }
+                }
+              }
+
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+              // Save Destination Device Calendar Picker
+              if (writableDeviceCalendars.isNotEmpty()) {
+                Text(
+                  text = "Save to Calendar",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  writableDeviceCalendars.forEach { cal ->
+                    ToolboxPillNavigationItem(
+                      selected = selectedTargetDeviceCalendarId == cal.id,
+                      onClick = {
+                        selectedTargetDeviceCalendarId = cal.id
+                        selectedColor = cal.closestSwatch
+                      },
+                      label = cal.displayName,
+                      leadingIconContent = {
+                        Box(
+                          modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(cal.accentColor),
+                        )
+                      },
+                      testTag = "calendar_editor_target_device_${cal.id}",
+                    )
+                  }
+                }
+              } else if (!allowInMemorySaveWithoutDeviceCalendar) {
+                Card(
+                  shape = RoundedCornerShape(14.dp),
+                  colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                  ),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Text(
+                      text = if (!hasWriteCalendarPermission) {
+                        "Write permission required"
+                      } else {
+                        "No writable device calendar found"
+                      },
+                      style = MaterialTheme.typography.bodyMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                      text = if (!hasWriteCalendarPermission) {
+                        "Grant calendar write permission to create and edit events on your device calendars."
+                      } else {
+                        "Add or enable a writable calendar account in your device settings to save events."
+                      },
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    if (!hasWriteCalendarPermission) {
+                      Button(
+                        onClick = onRequestWritePermission,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                      ) {
+                        Text("Grant Write Access", style = MaterialTheme.typography.labelMedium)
+                      }
+                    }
+                  }
+                }
+              }
+
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+              // Google Calendar 11 Color Swatches
+              Text(
+                text = "Event Color (${selectedColor.displayName})",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                CalendarEventColor.entries.forEach { swatch ->
+                  val isSwatchSelected = selectedColor == swatch
+                  Box(
+                    modifier = Modifier
+                      .size(32.dp)
+                      .clip(CircleShape)
+                      .background(swatch.accentColor)
+                      .border(
+                        width = if (isSwatchSelected) 2.5.dp else 1.dp,
+                        color = if (isSwatchSelected) {
+                          MaterialTheme.colorScheme.onSurface
+                        } else {
+                          Color.Transparent
+                        },
+                        shape = CircleShape,
+                      )
+                      .clickable { selectedColor = swatch }
+                      .testTag("calendar_editor_color_${swatch.name.lowercase()}"),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    if (isSwatchSelected) {
+                      Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = swatch.displayName,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                      )
+                    }
+                  }
+                }
+              }
+
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+              // Recurrence Header & Pills + Custom Recurrence Trigger
+              val activeRecurrenceSummary = selectedCustomRecurrence?.formatLabel(eventDay) ?: selectedRecurrence.label
+              val isAnyRecurrenceActive = selectedCustomRecurrence != null || selectedRecurrence != CalendarRecurrence.NONE
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Repeat,
+                    contentDescription = null,
+                    tint = if (isAnyRecurrenceActive) {
+                      MaterialTheme.colorScheme.primary
+                    } else {
+                      MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = "Recurrence",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Text(
+                  text = activeRecurrenceSummary,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = if (isAnyRecurrenceActive) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier
+                    .padding(start = 8.dp)
+                    .testTag("calendar_editor_recurrence_status"),
+                )
+              }
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                CalendarRecurrence.entries.forEach { rule ->
+                  ToolboxPillNavigationItem(
+                    selected = selectedCustomRecurrence == null && selectedRecurrence == rule,
+                    onClick = {
+                      selectedCustomRecurrence = null
+                      selectedRecurrence = rule
+                    },
+                    label = rule.shortLabel,
+                    leadingIcon = if (rule != CalendarRecurrence.NONE) Icons.Default.Repeat else null,
+                    testTag = "calendar_editor_recurrence_${rule.name.lowercase()}",
+                  )
+                }
+                val isCustomRecurrenceSelected = selectedCustomRecurrence != null
+                ToolboxPillNavigationItem(
+                  selected = isCustomRecurrenceSelected,
+                  onClick = { showCustomRecurrenceDialog = true },
+                  label = if (isCustomRecurrenceSelected) {
+                    "Custom (${selectedCustomRecurrence!!.formatShortLabel(eventDay)})"
+                  } else {
+                    "Custom..."
+                  },
+                  leadingIcon = Icons.Default.Repeat,
+                  testTag = "calendar_editor_recurrence_custom",
+                )
+              }
+
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+              // Reminder Notification Pills
+              Text(
+                text = "Notification Reminder",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                CalendarReminderOption.entries.forEach { rem ->
+                  ToolboxPillNavigationItem(
+                    selected = selectedReminder == rem,
+                    onClick = { selectedReminder = rem },
+                    label = rem.label,
+                    leadingIcon = if (rem != CalendarReminderOption.NONE) Icons.Default.NotificationsActive else null,
+                  )
+                }
+              }
+            }
+          }
+
+          // 4. Location Input
+          OutlinedTextField(
+            value = locationText,
+            onValueChange = { locationText = it },
+            label = { Text("Location") },
+            placeholder = { Text("Add location or meeting link") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null) },
+            trailingIcon = {
+              if (locationText.isNotEmpty()) {
+                IconButton(onClick = { locationText = "" }) {
+                  Icon(Icons.Default.Clear, contentDescription = "Clear location")
+                }
+              }
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("calendar_editor_location_input"),
+          )
+
+          // 5. Notes / Description Input
+          OutlinedTextField(
+            value = descriptionText,
+            onValueChange = { descriptionText = it },
+            label = { Text("Description & notes") },
+            placeholder = { Text("Add agenda, guests, or notes...") },
+            minLines = 3,
+            maxLines = 8,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("calendar_editor_description_input"),
+          )
+        } else if (single != null) {
           val pillAccent = resolveCalendarEventAccentColor(single)
           val pillContainer = resolveCalendarEventContainerColor(single, isDarkTheme)
           val pillContent = resolveCalendarEventContentColor(single, isDarkTheme)
@@ -4464,92 +4240,6 @@ private fun CalendarEventDetailView(
               }
             }
           }
-
-          // 4. Actions & Cross-Tool Handoffs
-          Text(
-            text = "Actions",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            if (single.isTodoTask && onOpenTodoList != null) {
-              ToolboxPillNavigationItem(
-                selected = false,
-                onClick = onOpenTodoList,
-                label = "Open in To Do",
-                leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-              )
-            }
-            ToolboxPillNavigationItem(
-              selected = false,
-              onClick = { onEdit(single) },
-              label = if (single.isReadOnlyBuiltIn) "Customize Copy" else "Edit Event",
-              leadingIcon = Icons.Default.Edit,
-            )
-            ToolboxPillNavigationItem(
-              selected = false,
-              onClick = { onDuplicate(single) },
-              label = "Duplicate",
-              leadingIcon = Icons.Default.ContentCopy,
-            )
-            ToolboxPillNavigationItem(
-              selected = false,
-              onClick = {
-                CrossToolActions.copyTextToClipboard(
-                  context = context,
-                  label = single.title,
-                  text = CalendarEngine.formatEventPlainText(single),
-                )
-              },
-              label = "Copy Text",
-              leadingIcon = Icons.Default.ContentCopy,
-            )
-            ToolboxPillNavigationItem(
-              selected = false,
-              onClick = {
-                CrossToolActions.shareText(
-                  context = context,
-                  title = single.title,
-                  text = CalendarEngine.formatEventPlainText(single),
-                )
-              },
-              label = "Share",
-              leadingIcon = Icons.Default.Share,
-            )
-            ToolboxPillNavigationItem(
-              selected = false,
-              onClick = { onSaveToNotes(single) },
-              label = "Save to Notes",
-              leadingIcon = Icons.AutoMirrored.Filled.StickyNote2,
-            )
-            if (!single.isTodoTask) {
-              ToolboxPillNavigationItem(
-                selected = false,
-                onClick = { onAddToTodo(single) },
-                label = "Add to To Do",
-                leadingIcon = Icons.Default.Checklist,
-              )
-            }
-            ToolboxPillNavigationItem(
-              selected = false,
-              onClick = { onExportIcs(listOf(single)) },
-              label = "Export .ics",
-              leadingIcon = Icons.Default.FileDownload,
-            )
-            if (!single.isReadOnlyBuiltIn) {
-              ToolboxPillNavigationItem(
-                selected = false,
-                onClick = { onDelete(single) },
-                label = "Delete",
-                leadingIcon = Icons.Default.Delete,
-              )
-            }
-          }
         } else {
           events.forEach { ev ->
             val evAccent = resolveCalendarEventAccentColor(ev)
@@ -4591,32 +4281,264 @@ private fun CalendarEventDetailView(
         }
       }
 
-      FloatingActionButton(
-        onClick = {
-          if (single != null) {
-            onEdit(single)
+      if (isEditing) {
+        FloatingActionButton(
+          onClick = { commitSave() },
+          shape = CircleShape,
+          containerColor = if (canConfirm) {
+            MaterialTheme.colorScheme.primaryContainer
           } else {
-            onExportIcs(events)
-          }
-        },
-        shape = CircleShape,
-        containerColor = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        modifier = Modifier
-          .align(Alignment.BottomEnd)
-          .padding(16.dp)
-          .testTag("calendar_event_detail_fab"),
-      ) {
-        Icon(
-          imageVector = if (single != null) Icons.Default.Edit else Icons.Default.FileDownload,
-          contentDescription = if (single != null) {
-            if (single.isReadOnlyBuiltIn) "Customize copy" else "Edit event"
-          } else {
-            "Export .ics"
+            MaterialTheme.colorScheme.surfaceVariant
           },
-        )
+          contentColor = if (canConfirm) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+          },
+          elevation = if (canConfirm) {
+            FloatingActionButtonDefaults.elevation()
+          } else {
+            FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)
+          },
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(16.dp)
+            .testTag("calendar_editor_save_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = if (editingEvent != null) "Save event" else "Create event",
+          )
+        }
+      } else {
+        FloatingActionButton(
+          onClick = {
+            if (single != null) {
+              onEdit(single)
+            } else {
+              onExportIcs(events)
+            }
+          },
+          shape = CircleShape,
+          containerColor = MaterialTheme.colorScheme.primaryContainer,
+          contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(16.dp)
+            .testTag("calendar_event_detail_fab"),
+        ) {
+          Icon(
+            imageVector = if (single != null) Icons.Default.Edit else Icons.Default.FileDownload,
+            contentDescription = if (single != null) {
+              if (single.isReadOnlyBuiltIn) "Customize copy" else "Edit event"
+            } else {
+              "Export .ics"
+            },
+          )
+        }
       }
     }
+  }
+
+  if (isEditing && showCustomRecurrenceDialog) {
+    val seedCustomRule = remember(selectedCustomRecurrence, selectedRecurrence, eventDay) {
+      selectedCustomRecurrence ?: CustomRecurrenceRule.fromCalendarPreset(selectedRecurrence, eventDay)
+    }
+    CustomRecurrenceDialog(
+      initialRule = seedCustomRule,
+      anchorDay = eventDay,
+      allowSubDailyUnits = false,
+      confirmButtonTestTag = "calendar_custom_recurrence_confirm",
+      intervalInputTestTag = "calendar_custom_recurrence_interval_input",
+      onDismiss = { showCustomRecurrenceDialog = false },
+      onConfirm = { customRule ->
+        updateEventDay(CustomRecurrenceEngine.firstMatchingDayOnOrAfter(eventDay, customRule))
+        selectedCustomRecurrence = customRule
+        selectedRecurrence = CalendarRecurrence.NONE
+        showCustomRecurrenceDialog = false
+      },
+    )
+  }
+
+  if (isEditing && showDatePicker) {
+    val datePickerState = rememberDatePickerState(
+      initialSelectedDateMillis = CalendarEngine.calendarDayToDatePickerUtcMillis(eventDay),
+    )
+    DatePickerDialog(
+      onDismissRequest = { showDatePicker = false },
+      shape = RoundedCornerShape(28.dp),
+      confirmButton = {
+        TextButton(
+          onClick = {
+            datePickerState.selectedDateMillis?.let { utcMillis ->
+              updateEventDay(CalendarEngine.datePickerUtcMillisToCalendarDay(utcMillis))
+            }
+            showDatePicker = false
+          },
+          shape = CircleShape,
+        ) {
+          Text("OK")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showDatePicker = false },
+          shape = CircleShape,
+        ) {
+          Text("Cancel")
+        }
+      },
+    ) {
+      DatePicker(state = datePickerState)
+    }
+  }
+
+  if (isEditing && showStartTimePicker) {
+    val timeState = rememberTimePickerState(
+      initialHour = startHour,
+      initialMinute = startMinute,
+    )
+    AlertDialog(
+      onDismissRequest = { showStartTimePicker = false },
+      shape = RoundedCornerShape(28.dp),
+      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+      tonalElevation = 6.dp,
+      title = {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(44.dp)
+              .clip(CircleShape)
+              .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Default.AccessTime,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(24.dp),
+            )
+          }
+          Column {
+            Text(
+              text = "Select Start Time",
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Choose when this event begins on ${eventDay.monthShortName} ${eventDay.dayOfMonth}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      },
+      text = {
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+          TimePicker(state = timeState)
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            startHour = timeState.hour
+            startMinute = timeState.minute
+            if (endHour < startHour || (endHour == startHour && endMinute < startMinute)) {
+              endHour = (startHour + 1).coerceAtMost(23)
+              endMinute = startMinute
+            }
+            showStartTimePicker = false
+          },
+          shape = CircleShape,
+        ) {
+          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Confirm")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showStartTimePicker = false }, shape = CircleShape) {
+          Text("Cancel")
+        }
+      },
+    )
+  }
+
+  if (isEditing && showEndTimePicker) {
+    val timeState = rememberTimePickerState(
+      initialHour = endHour,
+      initialMinute = endMinute,
+    )
+    AlertDialog(
+      onDismissRequest = { showEndTimePicker = false },
+      shape = RoundedCornerShape(28.dp),
+      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+      tonalElevation = 6.dp,
+      title = {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(44.dp)
+              .clip(CircleShape)
+              .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Default.AccessTime,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(24.dp),
+            )
+          }
+          Column {
+            Text(
+              text = "Select End Time",
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Choose when this event finishes on ${endDay.monthShortName} ${endDay.dayOfMonth}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      },
+      text = {
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+          TimePicker(state = timeState)
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            endHour = timeState.hour
+            endMinute = timeState.minute
+            showEndTimePicker = false
+          },
+          shape = CircleShape,
+        ) {
+          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Confirm")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showEndTimePicker = false }, shape = CircleShape) {
+          Text("Cancel")
+        }
+      },
+    )
   }
 }
 

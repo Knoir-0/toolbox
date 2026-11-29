@@ -38,9 +38,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
+import com.example.toolbox.ui.theme.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.example.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -767,14 +767,10 @@ private fun RulerHeroCard(
             SegmentedButton(
               selected = rulerMode == mode,
               onClick = { onSelectMode(mode) },
-              shape = if (hexagonEnabled) {
-                HorizontalHexagonShape
-              } else {
-                SegmentedButtonDefaults.itemShape(
-                  index = index,
-                  count = RulerMode.entries.size,
-                )
-              },
+              shape = SegmentedButtonDefaults.itemShape(
+                index = index,
+                count = RulerMode.entries.size,
+              ),
             ) {
               Text(
                 text = mode.label,
