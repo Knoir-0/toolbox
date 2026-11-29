@@ -783,14 +783,7 @@ fun NotesScreen(
       },
       onDuplicate = { note ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        val now = System.currentTimeMillis()
-        val copy = note.copy(
-          id = java.util.UUID.randomUUID().toString(),
-          title = if (note.title.isNotBlank()) "${note.title} (Copy)" else "",
-          createdAt = now,
-          updatedAt = now,
-        )
-        applyStateChange(listOf(copy) + notes)
+        applyStateChange(NotesEngine.duplicateNote(notes, note.id))
         Toast.makeText(context, "Duplicated note", Toast.LENGTH_SHORT).show()
       },
       onCopyText = { note ->

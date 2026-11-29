@@ -4,6 +4,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
 import junit.framework.TestCase.assertEquals
 import junit.framework.TestCase.assertFalse
+import junit.framework.TestCase.assertNull
 import junit.framework.TestCase.assertTrue
 import org.junit.Test
 
@@ -519,5 +520,19 @@ class MainScreenViewModelTest {
         }
       }
     }
+  }
+
+  @Test
+  fun clampToolDragTargetIndex_handlesEmptyListAndSettingsAtIndexZeroWithoutCrashing() {
+    assertNull(clampToolDragTargetIndex(0, emptyList()))
+    assertNull(clampToolDragTargetIndex(0, listOf(Tool.SETTINGS)))
+    assertNull(clampToolDragTargetIndex(1, listOf(Tool.SETTINGS, Tool.CALCULATOR)))
+
+    val normalTools = listOf(Tool.CALCULATOR, Tool.NOTES, Tool.RULER, Tool.SETTINGS)
+    assertEquals(0, clampToolDragTargetIndex(-2, normalTools))
+    assertEquals(1, clampToolDragTargetIndex(1, normalTools))
+    // Clamps attempts to drop onto or past Tool.SETTINGS (index 3) to index 2
+    assertEquals(2, clampToolDragTargetIndex(3, normalTools))
+    assertEquals(2, clampToolDragTargetIndex(9, normalTools))
   }
 }

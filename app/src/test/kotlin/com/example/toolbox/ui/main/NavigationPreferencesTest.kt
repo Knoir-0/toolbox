@@ -2,11 +2,14 @@ package com.example.toolbox.ui.main
 
 import android.content.SharedPreferences
 import junit.framework.TestCase.assertEquals
+import junit.framework.TestCase.assertFalse
+import junit.framework.TestCase.assertNull
 import junit.framework.TestCase.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Test
 
 class NavigationPreferencesTest {
@@ -1120,6 +1123,72 @@ class NavigationPreferencesTest {
       collectJob.cancel()
       NavigationPreferencesBridge.themeSettings = ToolboxThemeSettings()
     }
+  }
+
+  @Test
+  fun toolDataSharedPreferencesNames_includesScreenRecorderAndTerminal_andSkipsNonFiniteFloats() {
+    assertTrue(TOOL_DATA_SHARED_PREFERENCES_NAMES.contains("screen_recorder_preferences"))
+    assertTrue(TOOL_DATA_SHARED_PREFERENCES_NAMES.contains("terminal_preferences"))
+
+    val prefs = FakeSharedPreferences()
+    prefs.edit()
+      .putFloat("valid_font_size", 14.5f)
+      .putFloat("nan_float", Float.NaN)
+      .putFloat("pos_inf_float", Float.POSITIVE_INFINITY)
+      .putFloat("neg_inf_float", Float.NEGATIVE_INFINITY)
+      .putString("terminal_backend_mode", "LOCAL_SHELL")
+      .apply()
+
+    val exportedObj = exportSharedPreferencesToJsonObject(prefs)
+    assertTrue(exportedObj.has("valid_font_size"))
+    assertEquals(14.5, exportedObj.getJSONObject("valid_font_size").getDouble("value"), 0.0001)
+    assertFalse(exportedObj.has("nan_float"))
+    assertFalse(exportedObj.has("pos_inf_float"))
+    assertFalse(exportedObj.has("neg_inf_float"))
+    assertEquals("LOCAL_SHELL", exportedObj.getJSONObject("terminal_backend_mode").getString("value"))
+
+    // Verify full exportDataToJson / importDataFromJson round-trip for screen_recorder_preferences & terminal_preferences
+    val sourceMap = mutableMapOf<String, FakeSharedPreferences>()
+    sourceMap["screen_recorder_preferences"] = FakeSharedPreferences().apply {
+      edit().putString("screen_record_audio_source", "DEVICE_AND_MIC").apply()
+    }
+    sourceMap["terminal_preferences"] = prefs
+
+    val backupJson = exportDataToJson(
+      ToolboxDataRepositories(sharedPreferencesProvider = { sourceMap.getOrPut(it) { FakeSharedPreferences() } })
+    )
+
+    val targetMap = mutableMapOf<String, FakeSharedPreferences>()
+    assertTrue(
+      importDataFromJson(
+        backupJson,
+        ToolboxDataRepositories(sharedPreferencesProvider = { targetMap.getOrPut(it) { FakeSharedPreferences() } }),
+      )
+    )
+    assertEquals(
+      "DEVICE_AND_MIC",
+      targetMap["screen_recorder_preferences"]?.getString("screen_record_audio_source", null),
+    )
+    assertEquals(14.5f, targetMap["terminal_preferences"]?.getFloat("valid_font_size", 0f))
+    assertFalse(targetMap["terminal_preferences"]?.contains("nan_float") == true)
+  }
+
+  @Test
+  fun exportAndImportSettingsJson_nullLastOpenedToolRoundTripsAndClearsTargetRepository() {
+    val sourceRepo = InMemoryNavigationPreferencesRepository()
+    sourceRepo.setLastOpenedTool(null)
+
+    val exportedJson = exportSettingsToJson(sourceRepo)
+    val parsedJson = JSONObject(exportedJson)
+    assertTrue(parsedJson.has(PREF_KEY_LAST_OPENED_TOOL))
+    assertTrue(parsedJson.isNull(PREF_KEY_LAST_OPENED_TOOL))
+
+    val targetRepo = InMemoryNavigationPreferencesRepository()
+    targetRepo.setLastOpenedTool(Tool.CALCULATOR)
+    assertEquals(Tool.CALCULATOR, targetRepo.getLastOpenedTool())
+
+    assertTrue(importSettingsFromJson(exportedJson, targetRepo))
+    assertNull(targetRepo.getLastOpenedTool())
   }
 }
 

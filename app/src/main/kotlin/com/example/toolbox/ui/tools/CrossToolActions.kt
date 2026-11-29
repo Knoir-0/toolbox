@@ -294,6 +294,12 @@ object CrossToolActions {
     )
     existing.add(0, created)
     repo.saveTasks(existing)
+    if (scheduledAtMillis != null) {
+      try {
+        TodoNotificationHelper.syncTaskAlarms(context, existing)
+      } catch (_: Throwable) {}
+      CalendarWidgets.updateAllWidgets(context)
+    }
     TodoListWidgets.updateAllWidgets(context)
     if (showToast) {
       val subSuffix = if (subItems.isNotEmpty()) " (${subItems.size} subtasks)" else ""
@@ -322,7 +328,11 @@ object CrossToolActions {
     val repo = SharedPreferencesTodoListRepository(context)
     val imported = FileManagerEngine.importFileToTodoList(file, repo)
     if (imported != null) {
+      try {
+        TodoNotificationHelper.syncTaskAlarms(context, repo.loadTasks())
+      } catch (_: Throwable) {}
       TodoListWidgets.updateAllWidgets(context)
+      CalendarWidgets.updateAllWidgets(context)
     }
     if (showToast) {
       if (imported != null) {

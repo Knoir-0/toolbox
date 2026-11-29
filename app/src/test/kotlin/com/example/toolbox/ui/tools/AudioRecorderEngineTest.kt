@@ -399,4 +399,110 @@ class AudioRecorderEngineTest {
     assertEquals("start_device", AudioRecorderWidgets.quickActionModeForSource(AudioCaptureSource.DEVICE_AUDIO))
     assertEquals("start_both", AudioRecorderWidgets.quickActionModeForSource(AudioCaptureSource.DEVICE_AND_MIC))
   }
+
+  @Test
+  fun readWavDurationMs_scansRiffChunksWithJunkAndListChunksBeforeAndAfterData_andSupportsSubSecondClips() {
+    val tempDir = Files.createTempDirectory("wav_riff_chunks_test").toFile()
+    try {
+      // Build a WAV file with:
+      // 1) Odd-sized "JUNK" chunk (25 bytes + 1 padding byte) BEFORE "fmt "
+      // 2) "fmt " chunk (16-bit mono @ 16,000 Hz => byteRate = 32,000 bytes/sec)
+      // 3) Odd-sized "bext" chunk (11 bytes + 1 padding byte) BEFORE "data"
+      // 4) "data" chunk with exactly 12,000 PCM bytes (= 375 ms, sub-second!)
+      // 5) Large "LIST"/"INFO" chunk (2,048 bytes) AFTER "data"
+      val junkPayload = ByteArray(25) { 0x20 }
+      val bextPayload = ByteArray(11) { 0x41 }
+      val pcmBytes = ByteArray(12_000) // 12,000 / 32,000 = 0.375s = 375ms
+      val listPayload = ByteArray(2_048) { 0x5A }
+
+      val out = java.io.ByteArrayOutputStream()
+      fun writeAscii(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
+      fun writeIntLE(v: Int) {
+        out.write(v and 0xFF)
+        out.write((v ushr 8) and 0xFF)
+        out.write((v ushr 16) and 0xFF)
+        out.write((v ushr 24) and 0xFF)
+      }
+      fun writeShortLE(v: Int) {
+        out.write(v and 0xFF)
+        out.write((v ushr 8) and 0xFF)
+      }
+      fun writeChunk(id: String, payload: ByteArray) {
+        writeAscii(id)
+        writeIntLE(payload.size)
+        out.write(payload)
+        if (payload.size % 2 == 1) {
+          out.write(0) // RIFF word-alignment pad byte
+        }
+      }
+
+      val fmtPayload = java.io.ByteArrayOutputStream().apply {
+        val sampleRate = 16_000
+        val channels = 1
+        val bitsPerSample = 16
+        val byteRate = sampleRate * channels * (bitsPerSample / 8)
+        val blockAlign = channels * (bitsPerSample / 8)
+        val bb = java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bb.putShort(1) // PCM
+        bb.putShort(channels.toShort())
+        bb.putInt(sampleRate)
+        bb.putInt(byteRate)
+        bb.putShort(blockAlign.toShort())
+        bb.putShort(bitsPerSample.toShort())
+        write(bb.array())
+      }.toByteArray()
+
+      val body = java.io.ByteArrayOutputStream()
+      val savedOut = out
+      writeChunk("JUNK", junkPayload)
+      writeChunk("fmt ", fmtPayload)
+      writeChunk("bext", bextPayload)
+      writeChunk("data", pcmBytes)
+      writeChunk("LIST", listPayload)
+      val chunksBytes = savedOut.toByteArray()
+
+      val wavFile = File(tempDir, "broadcast_wave_subsecond.wav")
+      java.io.FileOutputStream(wavFile).use { fos ->
+        fos.write("RIFF".toByteArray(Charsets.US_ASCII))
+        val riffSize = 4 + chunksBytes.size
+        fos.write(
+          byteArrayOf(
+            (riffSize and 0xFF).toByte(),
+            ((riffSize ushr 8) and 0xFF).toByte(),
+            ((riffSize ushr 16) and 0xFF).toByte(),
+            ((riffSize ushr 24) and 0xFF).toByte(),
+          )
+        )
+        fos.write("WAVE".toByteArray(Charsets.US_ASCII))
+        fos.write(chunksBytes)
+      }
+      body.close()
+
+      // Must report exact 375ms from "data" chunk (not inflated by JUNK/bext/LIST and not clamped up to 1000ms)
+      assertEquals(375L, AudioRecorderEngine.readWavDurationMs(wavFile))
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun audioRecordingFormat_availableFormats_excludesOggBelowApi29AndIncludesOggOnApi29Plus() {
+    val api28Formats = AudioRecordingFormat.availableFormats(sdkInt = 28)
+    assertFalse(api28Formats.contains(AudioRecordingFormat.OGG))
+    assertFalse(AudioRecordingFormat.OGG.isSupportedOnSdk(sdkInt = 28))
+    assertEquals(
+      listOf(
+        AudioRecordingFormat.M4A,
+        AudioRecordingFormat.WAV,
+        AudioRecordingFormat.AAC,
+        AudioRecordingFormat.THREE_GPP,
+      ),
+      api28Formats,
+    )
+
+    val api29Formats = AudioRecordingFormat.availableFormats(sdkInt = 29)
+    assertTrue(api29Formats.contains(AudioRecordingFormat.OGG))
+    assertTrue(AudioRecordingFormat.OGG.isSupportedOnSdk(sdkInt = 29))
+    assertEquals(AudioRecordingFormat.entries.toList(), api29Formats)
+  }
 }

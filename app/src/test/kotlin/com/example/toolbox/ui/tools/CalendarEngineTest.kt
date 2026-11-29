@@ -687,4 +687,95 @@ class CalendarEngineTest {
     assertEquals(customWeeklyRule, icsImported[0].customRecurrence)
     assertEquals(untilRule, icsImported[1].customRecurrence)
   }
+
+  @Test
+  fun icsRfc5545_handlesUtcZ_multiDayAllDay_dstSpringForward_foldedLines_andLeapYearAlarms() {
+    val savedTz = java.util.TimeZone.getDefault()
+    try {
+      java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Chicago"))
+
+      // 1. Multi-day all-day round-trip (Nov 24 -> Nov 28 = 5 days, DTEND;VALUE=DATE:20261129)
+      val fiveDayVacation = CalendarEvent(
+        id = "vac_5d",
+        title = "Thanksgiving Trip",
+        startMillis = CalendarDay(2026, 11, 24).toStartOfDayMillis(),
+        endMillis = CalendarDay(2026, 11, 28).toEndOfDayMillis(),
+        isAllDay = true,
+      )
+      val exportedVacationIcs = CalendarEngine.exportEventsToIcs(listOf(fiveDayVacation))
+      assertTrue(exportedVacationIcs.contains("DTSTART;VALUE=DATE:20261124"))
+      assertTrue(exportedVacationIcs.contains("DTEND;VALUE=DATE:20261129"))
+      val importedVacation = CalendarEngine.importEventsFromIcs(exportedVacationIcs).single()
+      assertEquals(CalendarDay(2026, 11, 24), importedVacation.startDay)
+      assertEquals(CalendarDay(2026, 11, 28), importedVacation.endDay)
+
+      // 2. UTC Z timestamp (15:00Z == 09:00 CST), folded DESCRIPTION, \\n vs \N, and DST 2026-03-08 all-day without DTEND
+      val externalIcs = """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        BEGIN:VEVENT
+        UID:utc-test-1
+        SUMMARY:Global Sync
+        DESCRIPTION:Folded first part 
+         second part\\nliteral and\Nnewline
+        DTSTART:20261128T150000Z
+        DTEND:20261128T160000Z
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:dst-allday-1
+        SUMMARY:Spring Forward Day
+        DTSTART;VALUE=DATE:20260308
+        END:VEVENT
+        END:VCALENDAR
+      """.trimIndent()
+      val parsed = CalendarEngine.importEventsFromIcs(externalIcs)
+      assertEquals(2, parsed.size)
+      val utcEv = parsed[0]
+      val cal = Calendar.getInstance().apply { timeInMillis = utcEv.startMillis }
+      assertEquals(9, cal.get(Calendar.HOUR_OF_DAY))
+      assertEquals("Folded first part second part\\nliteral and\nnewline", utcEv.description)
+
+      val dstEv = parsed[1]
+      assertTrue(dstEv.isAllDay)
+      assertEquals(CalendarDay(2026, 3, 8), dstEv.startDay)
+      assertEquals(CalendarDay(2026, 3, 8), dstEv.endDay)
+
+      // 3. Leap-year Feb 29 YEARLY reminder finds Feb 29, 2028 (> 730 days ahead)
+      val leapBirthday = CalendarEvent(
+        id = "leap_bday",
+        title = "Leap Day Anniversary",
+        startMillis = CalendarDay(2024, 2, 29).withTime(9, 0),
+        endMillis = CalendarDay(2024, 2, 29).withTime(10, 0),
+        recurrence = CalendarRecurrence.YEARLY,
+        reminderMinutesBefore = 0,
+      )
+      val nextLeapAlarm = leapBirthday.triggerAlarmAtMillis(nowMillis = CalendarDay(2025, 3, 1).withTime(12, 0))
+      assertNotNull("Expected Feb 29, 2028 alarm to be found past 2-year horizon", nextLeapAlarm)
+      assertEquals(CalendarDay(2028, 2, 29), CalendarDay.fromMillis(nextLeapAlarm!!))
+
+      // 4. DatePicker UTC midnight in UTC+9 (Asia/Tokyo) must land on exact calendar date
+      java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
+      val utcPickerMillis = CalendarEngine.calendarDayToDatePickerUtcMillis(CalendarDay(2026, 11, 28))
+      val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+        timeInMillis = utcPickerMillis
+      }
+      assertEquals(2026, utcCal.get(Calendar.YEAR))
+      assertEquals(Calendar.NOVEMBER, utcCal.get(Calendar.MONTH))
+      assertEquals(28, utcCal.get(Calendar.DAY_OF_MONTH))
+
+      // 5. Custom recurrence badge appears in CalendarWidgets schedule metadata
+      val customEvent = CalendarEvent(
+        id = "cust_meta",
+        title = "Biweekly Review",
+        startMillis = CalendarDay(2026, 11, 28).withTime(10, 0),
+        endMillis = CalendarDay(2026, 11, 28).withTime(11, 0),
+        recurrence = CalendarRecurrence.NONE,
+        customRecurrence = CustomRecurrenceRule(interval = 2, frequency = CustomRecurrenceFrequency.WEEK),
+      )
+      val metaText = CalendarWidgets.buildScheduleItemMetadata(customEvent)
+      assertTrue("Expected custom recurrence label in metadata: $metaText", metaText.contains("wk", ignoreCase = true) || metaText.contains("week", ignoreCase = true))
+    } finally {
+      java.util.TimeZone.setDefault(savedTz)
+    }
+  }
 }

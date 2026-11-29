@@ -282,11 +282,16 @@ object NotesWidgets {
   const val KEY_WIDGET_CONFIG_PREFIX = "notes_widget_config_"
   const val WIDGET_CORNER_RADIUS_DP = 16f
 
-  private const val REQUEST_CODE_OPEN_NOTES_BASE = 4100
-  private const val REQUEST_CODE_ITEM_TEMPLATE_BASE = 4200
-  private const val REQUEST_CODE_FAB_NEW_NOTE_BASE = 4300
-  private const val REQUEST_CODE_FAB_NEW_CHECKLIST_BASE = 4400
-  private const val REQUEST_CODE_CYCLE_VIEW_MODE_BASE = 4500
+  private const val WIDGET_REQUEST_CODE_NAMESPACE = 0x0400_0000
+  private const val SLOT_OPEN_NOTES = 0
+  private const val SLOT_ITEM_TEMPLATE = 1
+  private const val SLOT_FAB_NEW_NOTE = 2
+  private const val SLOT_FAB_NEW_CHECKLIST = 3
+  private const val SLOT_CYCLE_VIEW_MODE = 4
+
+  internal fun widgetRequestCode(appWidgetId: Int, actionSlot: Int): Int {
+    return WIDGET_REQUEST_CODE_NAMESPACE + appWidgetId * 16 + (actionSlot and 0x0F)
+  }
 
   private val inMemoryConfigs = mutableMapOf<Int, NotesWidgetConfig>()
 
@@ -548,6 +553,25 @@ object NotesWidgets {
     return parts.joinToString(" • ")
   }
 
+  private fun attachWidgetQueryParams(
+    intent: Intent,
+    appWidgetId: Int,
+    slotName: String,
+    extraKey: String? = null,
+    extraVal: String? = null,
+  ) {
+    try {
+      val baseUri = intent.data ?: Uri.parse("toolbox://notes_widget")
+      val builder = baseUri.buildUpon()
+        .appendQueryParameter("widget_id", appWidgetId.toString())
+        .appendQueryParameter("widget_slot", slotName)
+      if (!extraKey.isNullOrBlank() && !extraVal.isNullOrBlank()) {
+        builder.appendQueryParameter(extraKey, extraVal)
+      }
+      intent.data = builder.build()
+    } catch (_: Throwable) {}
+  }
+
   fun buildOpenNotesPendingIntent(
     context: Context,
     appWidgetId: Int,
@@ -557,10 +581,18 @@ object NotesWidgets {
       context = context,
       filterMode = config.effectiveFilterMode.storageValue,
       label = config.normalizedLabelName,
-    )
+    ).also {
+      attachWidgetQueryParams(
+        intent = it,
+        appWidgetId = appWidgetId,
+        slotName = "open_notes",
+        extraKey = "filter",
+        extraVal = "${config.effectiveFilterMode.storageValue}:${config.normalizedLabelName.orEmpty()}",
+      )
+    }
     return PendingIntent.getActivity(
       context,
-      REQUEST_CODE_OPEN_NOTES_BASE + (appWidgetId and 0xFFFF),
+      widgetRequestCode(appWidgetId, SLOT_OPEN_NOTES),
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -578,16 +610,25 @@ object NotesWidgets {
     } else {
       null
     }
+    val slot = if (isChecklist) SLOT_FAB_NEW_CHECKLIST else SLOT_FAB_NEW_NOTE
+    val slotName = if (isChecklist) "fab_new_checklist" else "fab_new_note"
     val intent = createNotesQuickCaptureIntent(
       context = context,
       isChecklist = isChecklist,
       pinned = isPinned,
       label = label,
-    )
-    val baseCode = if (isChecklist) REQUEST_CODE_FAB_NEW_CHECKLIST_BASE else REQUEST_CODE_FAB_NEW_NOTE_BASE
+    ).also {
+      attachWidgetQueryParams(
+        intent = it,
+        appWidgetId = appWidgetId,
+        slotName = slotName,
+        extraKey = "filter",
+        extraVal = "${config.effectiveFilterMode.storageValue}:${label.orEmpty()}",
+      )
+    }
     return PendingIntent.getActivity(
       context,
-      baseCode + (appWidgetId and 0xFFFF),
+      widgetRequestCode(appWidgetId, slot),
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -598,10 +639,16 @@ object NotesWidgets {
     action: String,
     requestCode: Int,
     mutable: Boolean = false,
+    appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
   ): PendingIntent {
     val intent = Intent(context, NotesWidgetProvider::class.java).apply {
       this.action = action
       setPackage(context.packageName)
+      try {
+        data = Uri.parse(
+          "toolbox://notes_widget_broadcast?widget_id=$appWidgetId&req=$requestCode&action=$action"
+        )
+      } catch (_: Throwable) {}
     }
     val mutabilityFlag = if (mutable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       PendingIntent.FLAG_MUTABLE
@@ -622,14 +669,20 @@ object NotesWidgets {
     context: Context,
     appWidgetId: Int,
   ): PendingIntent {
+    val reqCode = widgetRequestCode(appWidgetId, SLOT_CYCLE_VIEW_MODE)
     val intent = Intent(context, NotesWidgetProvider::class.java).apply {
       action = ACTION_WIDGET_CYCLE_VIEW_MODE
       putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
       setPackage(context.packageName)
+      try {
+        data = Uri.parse(
+          "toolbox://notes_widget_broadcast?widget_id=$appWidgetId&slot=cycle_view_mode"
+        )
+      } catch (_: Throwable) {}
     }
     return PendingIntent.getBroadcast(
       context,
-      REQUEST_CODE_CYCLE_VIEW_MODE_BASE + (appWidgetId and 0xFFFF),
+      reqCode,
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -941,8 +994,9 @@ object NotesWidgets {
     val itemTemplatePendingIntent = buildWidgetBroadcastPendingIntent(
       context = context,
       action = ACTION_WIDGET_ITEM_CLICK,
-      requestCode = REQUEST_CODE_ITEM_TEMPLATE_BASE + (appWidgetId and 0xFFFF),
+      requestCode = widgetRequestCode(appWidgetId, SLOT_ITEM_TEMPLATE),
       mutable = true,
+      appWidgetId = appWidgetId,
     )
     views.setPendingIntentTemplate(R.id.widget_notes_list_view, itemTemplatePendingIntent)
 

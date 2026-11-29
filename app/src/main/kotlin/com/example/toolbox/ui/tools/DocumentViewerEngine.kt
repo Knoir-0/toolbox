@@ -358,6 +358,24 @@ object DocumentViewerEngine {
   private const val PORTRAIT_PAGE_HEIGHT_PT = 842
   private const val LANDSCAPE_PAGE_WIDTH_PT = 842
   private const val LANDSCAPE_PAGE_HEIGHT_PT = 595
+  private const val MAX_OOXML_ENTRY_BYTES = 16 * 1024 * 1024
+  private const val MAX_OOXML_TOTAL_BYTES = 48 * 1024 * 1024
+  private const val MAX_OOXML_ENTRIES = 2048
+
+  fun computeAnnotationTextSizePx(fontSizeSp: Float, minPageDimensionPx: Float): Float {
+    val dimensionScale = minPageDimensionPx.coerceAtLeast(1f) / BASE_REFERENCE_DIMENSION
+    return (fontSizeSp * 1.6f * dimensionScale).coerceAtLeast(12f)
+  }
+
+  internal fun computeEffectivePdfRenderScale(
+    pageWidth: Int,
+    pageHeight: Int,
+    renderScale: Float,
+    maxDimensionPx: Int = 2400,
+  ): Float {
+    val maxPageDim = max(pageWidth.coerceAtLeast(1), pageHeight.coerceAtLeast(1)).toFloat()
+    return min(renderScale, maxDimensionPx.toFloat() / maxPageDim).coerceAtLeast(0.05f)
+  }
 
   val SUPPORTED_DOCUMENT_EXTENSIONS: Set<String>
     get() = DocumentFormat.SUPPORTED_EXTENSIONS
@@ -390,9 +408,8 @@ object DocumentViewerEngine {
       }
     }
     return try {
-      renderAllPagesToBitmaps(file, maxDimension = 800).size.also {
-        // Count resolved from paginated render
-      }
+      val parsed = parseDocumentContent(file)
+      layoutPaginatedDocument(parsed, file.name).pages.size.coerceAtLeast(1)
     } catch (_: Exception) {
       0
     }
@@ -492,8 +509,33 @@ object DocumentViewerEngine {
     if (!file.exists() || !file.isFile) return null
     val format = detectFormat(file) ?: DocumentFormat.TXT
     if (format != DocumentFormat.PDF) {
-      val pages = renderStructuredDocumentToBitmaps(file, format, maxDimension)
-      return pages.getOrNull(pageIndex)
+      return try {
+        val parsed = parseDocumentContent(file)
+        val layout = layoutPaginatedDocument(parsed, file.name)
+        if (pageIndex !in 0 until layout.pages.size) return null
+        val count = layout.pages.size.coerceAtLeast(1)
+        val rawW = layout.pageWidthPt
+        val rawH = layout.pageHeightPt
+        val scale = maxDimension.toFloat() / max(rawW, rawH).toFloat()
+        val targetW = (rawW * scale).roundToInt().coerceAtLeast(1)
+        val targetH = (rawH * scale).roundToInt().coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawPaginatedSheetOnCanvas(
+          canvas = canvas,
+          scale = scale,
+          pageWidthPt = rawW,
+          pageHeightPt = rawH,
+          pageIndex = pageIndex,
+          pageCount = count,
+          documentTitle = file.name,
+          formatBadge = format.badgeLabel,
+          ops = layout.pages[pageIndex],
+        )
+        bmp
+      } catch (_: Exception) {
+        null
+      }
     }
     return try {
       ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
@@ -1008,53 +1050,115 @@ object DocumentViewerEngine {
       .trim()
   }
 
-  private fun unescapeHtmlEntities(text: String): String {
-    return text
-      .replace("&nbsp;", " ")
-      .replace("&amp;", "&")
-      .replace("&lt;", "<")
-      .replace("&gt;", ">")
-      .replace("&quot;", "\"")
-      .replace("&apos;", "'")
-      .replace("&#39;", "'")
-      .replace("&mdash;", "—")
-      .replace("&ndash;", "–")
-      .replace("&bull;", "•")
-      .replace(Regex("&#(\\d+);")) { m ->
-        val code = m.groupValues[1].toIntOrNull()
-        if (code != null) code.toChar().toString() else m.value
+  private val HTML_ENTITY_REGEX = Regex("&(?:#[xX]([0-9a-fA-F]{1,8})|#(\\d{1,8})|([a-zA-Z][a-zA-Z0-9]{1,12}));")
+
+  internal fun unescapeHtmlEntities(text: String): String {
+    if (!text.contains('&')) return text
+    return HTML_ENTITY_REGEX.replace(text) { match ->
+      val hexGroup = match.groupValues[1]
+      val decGroup = match.groupValues[2]
+      val namedGroup = match.groupValues[3]
+      when {
+        hexGroup.isNotEmpty() -> {
+          val code = hexGroup.toIntOrNull(16)
+          if (code != null && code > 0 && Character.isValidCodePoint(code) && code !in 0xD800..0xDFFF) {
+            String(Character.toChars(code))
+          } else {
+            match.value
+          }
+        }
+        decGroup.isNotEmpty() -> {
+          val code = decGroup.toIntOrNull(10)
+          if (code != null && code > 0 && Character.isValidCodePoint(code) && code !in 0xD800..0xDFFF) {
+            String(Character.toChars(code))
+          } else {
+            match.value
+          }
+        }
+        namedGroup.isNotEmpty() -> {
+          when (namedGroup.lowercase(Locale.ROOT)) {
+            "nbsp" -> " "
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "mdash" -> "—"
+            "ndash" -> "–"
+            "bull" -> "•"
+            "hellip" -> "…"
+            "copy" -> "©"
+            "reg" -> "®"
+            "trade" -> "™"
+            "lsquo" -> "‘"
+            "rsquo" -> "’"
+            "ldquo" -> "“"
+            "rdquo" -> "”"
+            "amp" -> "&"
+            else -> match.value
+          }
+        }
+        else -> match.value
       }
+    }
   }
 
   // =========================================================================
   // Office Open XML (DOCX, XLSX, PPTX) & OpenDocument (ODT, ODS, ODP) Parsers
   // =========================================================================
 
-  private fun readZipXmlEntries(file: File): Map<String, String> {
+  private fun readZipXmlEntries(
+    file: File,
+    maxEntryBytes: Int = MAX_OOXML_ENTRY_BYTES,
+    maxTotalBytes: Int = MAX_OOXML_TOTAL_BYTES,
+  ): Map<String, String> {
     val entries = linkedMapOf<String, String>()
-    try {
-      ZipInputStream(BufferedInputStream(FileInputStream(file))).use { zis ->
-        var entry = zis.nextEntry
-        while (entry != null) {
-          val name = entry.name.removePrefix("/")
-          if (!entry.isDirectory &&
-            (name.endsWith(".xml", ignoreCase = true) || name.endsWith(".rels", ignoreCase = true))
-          ) {
-            val bytes = zis.readBytes()
-            entries[name] = String(bytes, Charsets.UTF_8)
-          }
-          zis.closeEntry()
-          entry = zis.nextEntry
+    var totalReadBytes = 0
+    var entryCount = 0
+    ZipInputStream(BufferedInputStream(FileInputStream(file))).use { zis ->
+      val buf = ByteArray(8192)
+      var entry = zis.nextEntry
+      while (entry != null) {
+        entryCount++
+        if (entryCount > MAX_OOXML_ENTRIES) {
+          throw IllegalArgumentException("Document archive contains too many entries")
         }
+        val name = entry.name.removePrefix("/")
+        if (!entry.isDirectory &&
+          (name.endsWith(".xml", ignoreCase = true) || name.endsWith(".rels", ignoreCase = true))
+        ) {
+          val out = ByteArrayOutputStream()
+          var entryBytes = 0
+          while (true) {
+            val read = zis.read(buf)
+            if (read <= 0) break
+            entryBytes += read
+            totalReadBytes += read
+            if (entryBytes > maxEntryBytes || totalReadBytes > maxTotalBytes) {
+              throw IllegalArgumentException("Document XML exceeds safe memory limit")
+            }
+            out.write(buf, 0, read)
+          }
+          entries[name] = String(out.toByteArray(), Charsets.UTF_8)
+        }
+        zis.closeEntry()
+        entry = zis.nextEntry
       }
-    } catch (_: Exception) {
-      // Non-zip or legacy file fallback handled by caller
     }
     return entries
   }
 
+  private fun readZipXmlEntriesSafeOrEmpty(file: File): Map<String, String> {
+    return try {
+      readZipXmlEntries(file)
+    } catch (e: IllegalArgumentException) {
+      throw e
+    } catch (_: Exception) {
+      emptyMap()
+    }
+  }
+
   internal fun parseDocxBlocks(file: File): List<DocumentBlock> {
-    val entries = readZipXmlEntries(file)
+    val entries = readZipXmlEntriesSafeOrEmpty(file)
     val documentXml = entries["word/document.xml"]
     if (documentXml.isNullOrBlank()) {
       // Fallback for plain text or legacy .doc file with readable strings
@@ -1127,12 +1231,16 @@ object DocumentViewerEngine {
   }
 
   internal fun parseXlsxBlocks(file: File): List<DocumentBlock> {
-    val entries = readZipXmlEntries(file)
-    val sheetEntries =
+    val entries = readZipXmlEntriesSafeOrEmpty(file)
+    val fallbackSheetEntries =
       entries.keys
         .filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
-        .sorted()
-    if (sheetEntries.isEmpty()) {
+        .sortedWith(
+          compareBy<String> { key ->
+            Regex("sheet(\\d+)\\.xml$").find(key)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE
+          }.thenBy { it }
+        )
+    if (fallbackSheetEntries.isEmpty() && entries.keys.none { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }) {
       return parseLegacyOrPlainFallback(file, "Spreadsheet")
     }
 
@@ -1149,20 +1257,56 @@ object DocumentViewerEngine {
       }
     }
 
-    // Extract sheet names from workbook.xml if available
-    val sheetNames = mutableListOf<String>()
+    // Parse xl/_rels/workbook.xml.rels mapping Relationship Id -> normalized zip entry path
+    val relsTargetById = mutableMapOf<String, String>()
+    val workbookRelsXml = entries["xl/_rels/workbook.xml.rels"]
+    if (!workbookRelsXml.isNullOrBlank()) {
+      val relTagRegex = Regex("<Relationship\\b([^>]*)/>|<Relationship\\b([^>]*)>")
+      val idAttrRegex = Regex("\\bId=\"([^\"]+)\"")
+      val targetAttrRegex = Regex("\\bTarget=\"([^\"]+)\"")
+      for (m in relTagRegex.findAll(workbookRelsXml)) {
+        val attrs = m.groupValues[1].ifEmpty { m.groupValues[2] }
+        val rId = idAttrRegex.find(attrs)?.groupValues?.get(1) ?: continue
+        val rawTarget = targetAttrRegex.find(attrs)?.groupValues?.get(1)?.trim() ?: continue
+        val stripped = rawTarget.removePrefix("/")
+        val normalizedTarget = if (stripped.startsWith("xl/")) stripped else "xl/$stripped"
+        relsTargetById[rId] = normalizedTarget
+      }
+    }
+
+    // Extract ordered sheets from workbook.xml and resolve via workbook.xml.rels (with numeric sheet fallback)
+    val orderedSheets = mutableListOf<Pair<String, String>>()
     val workbookXml = entries["xl/workbook.xml"]
     if (!workbookXml.isNullOrBlank()) {
-      val sheetNameRegex = Regex("<sheet\\s+[^>]*name=\"([^\"]+)\"")
-      for (m in sheetNameRegex.findAll(workbookXml)) {
-        sheetNames.add(unescapeHtmlEntities(m.groupValues[1]))
+      val sheetTagRegex = Regex("<(?:[a-zA-Z0-9_]+:)?sheet\\b([^>]*)>")
+      val nameAttrRegex = Regex("\\bname=\"([^\"]+)\"")
+      val rIdAttrRegex = Regex("(?:\\br:id|\\bid)=\"([^\"]+)\"")
+      val usedEntries = HashSet<String>()
+      var idx = 0
+      for (m in sheetTagRegex.findAll(workbookXml)) {
+        val attrs = m.groupValues[1]
+        val sheetName = nameAttrRegex.find(attrs)?.groupValues?.get(1)?.let { unescapeHtmlEntities(it) }
+          ?: "Sheet ${idx + 1}"
+        val rId = rIdAttrRegex.find(attrs)?.groupValues?.get(1)
+        val resolvedEntry = rId?.let { relsTargetById[it] }?.takeIf { it in entries }
+          ?: fallbackSheetEntries.getOrNull(idx)?.takeIf { it !in usedEntries }
+          ?: fallbackSheetEntries.firstOrNull { it !in usedEntries }
+        if (resolvedEntry != null && usedEntries.add(resolvedEntry)) {
+          orderedSheets.add(resolvedEntry to sheetName)
+        }
+        idx++
+      }
+    }
+
+    if (orderedSheets.isEmpty()) {
+      fallbackSheetEntries.forEachIndexed { idx, entryKey ->
+        orderedSheets.add(entryKey to "Sheet ${idx + 1}")
       }
     }
 
     val blocks = mutableListOf<DocumentBlock>()
-    sheetEntries.forEachIndexed { sheetIdx, entryName ->
-      val sheetXml = entries[entryName] ?: return@forEachIndexed
-      val sheetTitle = sheetNames.getOrNull(sheetIdx) ?: "Sheet ${sheetIdx + 1}"
+    for ((entryName, sheetTitle) in orderedSheets) {
+      val sheetXml = entries[entryName] ?: continue
       val rows = parseXlsxWorksheetRows(sheetXml, sharedStrings)
       if (rows.isNotEmpty()) {
         val maxCols = rows.maxOf { it.size }.coerceAtLeast(1)
@@ -1244,7 +1388,7 @@ object DocumentViewerEngine {
   }
 
   internal fun parsePptxBlocks(file: File): List<DocumentBlock> {
-    val entries = readZipXmlEntries(file)
+    val entries = readZipXmlEntriesSafeOrEmpty(file)
     val slideKeys =
       entries.keys
         .filter { it.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
@@ -1288,7 +1432,7 @@ object DocumentViewerEngine {
   }
 
   internal fun parseOdtBlocks(file: File): List<DocumentBlock> {
-    val entries = readZipXmlEntries(file)
+    val entries = readZipXmlEntriesSafeOrEmpty(file)
     val contentXml = entries["content.xml"] ?: return parseLegacyOrPlainFallback(file, "OpenDocument Text")
     val blocks = mutableListOf<DocumentBlock>()
     val elementRegex =
@@ -1331,7 +1475,7 @@ object DocumentViewerEngine {
   }
 
   internal fun parseOdsBlocks(file: File): List<DocumentBlock> {
-    val entries = readZipXmlEntries(file)
+    val entries = readZipXmlEntriesSafeOrEmpty(file)
     val contentXml = entries["content.xml"] ?: return parseLegacyOrPlainFallback(file, "OpenDocument Spreadsheet")
     val blocks = mutableListOf<DocumentBlock>()
     val tableRegex = Regex("<table:table(\\s[^>]*)?>([\\s\\S]*?)</table:table>")
@@ -1364,7 +1508,7 @@ object DocumentViewerEngine {
   }
 
   internal fun parseOdpBlocks(file: File): List<DocumentBlock> {
-    val entries = readZipXmlEntries(file)
+    val entries = readZipXmlEntriesSafeOrEmpty(file)
     val contentXml = entries["content.xml"] ?: return parseLegacyOrPlainFallback(file, "OpenDocument Presentation")
     val blocks = mutableListOf<DocumentBlock>()
     val pageRegex = Regex("<draw:page(\\s[^>]*)?>([\\s\\S]*?)</draw:page>")
@@ -2203,7 +2347,7 @@ object DocumentViewerEngine {
     if (edits.texts.isNotEmpty()) {
       for (item in edits.texts) {
         if (item.text.isBlank()) continue
-        val scaledTextSize = (item.fontSizeSp * 1.6f * dimensionScale).coerceAtLeast(12f)
+        val scaledTextSize = computeAnnotationTextSizePx(item.fontSizeSp, min(width, height))
         val textPaint =
           Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = item.color.toArgb()
@@ -2313,8 +2457,10 @@ object DocumentViewerEngine {
                   val pageWidth = srcPage.width.coerceAtLeast(1)
                   val pageHeight = srcPage.height.coerceAtLeast(1)
 
-                  val bitmapW = (pageWidth * renderScale).roundToInt().coerceIn(1, 2400)
-                  val bitmapH = (pageHeight * renderScale).roundToInt().coerceIn(1, 2400)
+                  val effectiveScale =
+                    computeEffectivePdfRenderScale(pageWidth, pageHeight, renderScale)
+                  val bitmapW = (pageWidth * effectiveScale).roundToInt().coerceIn(1, 2400)
+                  val bitmapH = (pageHeight * effectiveScale).roundToInt().coerceIn(1, 2400)
 
                   val rawBitmap = Bitmap.createBitmap(bitmapW, bitmapH, Bitmap.Config.ARGB_8888)
                   val rawCanvas = Canvas(rawBitmap)

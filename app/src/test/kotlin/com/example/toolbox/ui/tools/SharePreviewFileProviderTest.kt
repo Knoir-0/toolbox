@@ -3,10 +3,12 @@ package com.example.toolbox.ui.tools
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 class SharePreviewFileProviderTest {
 
@@ -105,5 +107,59 @@ class SharePreviewFileProviderTest {
     assertEquals("image/*", CrossToolActions.resolveAggregateShareMimeType(listOf(img1, img2)))
     assertEquals("video/*", CrossToolActions.resolveAggregateShareMimeType(listOf(vid1, vid2)))
     assertEquals("*/*", CrossToolActions.resolveAggregateShareMimeType(listOf(img1, vid1)))
+  }
+
+  @Test
+  fun resolveContainedFile_blocksPathTraversalSiblingPrefixAndSensitiveDirectories() {
+    val sandboxRoot = Files.createTempDirectory("toolbox_provider_test").toFile()
+    try {
+      val baseDir = File(sandboxRoot, "base").apply { mkdirs() }
+      val siblingEvilDir = File(sandboxRoot, "base_evil").apply { mkdirs() }
+      val sharedPrefsDir = File(sandboxRoot, "shared_prefs").apply { mkdirs() }
+      val nestedAllowedDir = File(baseDir, "images").apply { mkdirs() }
+
+      val validFile = File(nestedAllowedDir, "photo.jpg").apply { writeText("img") }
+      val siblingSecret = File(siblingEvilDir, "secret.txt").apply { writeText("secret") }
+      val prefsSecret = File(sharedPrefsDir, "navigation_preferences.xml").apply { writeText("<map/>") }
+
+      // 1. Valid file inside baseDir resolves to canonical path
+      val resolvedValid = ToolboxFileProvider.resolveContainedFile(baseDir, "images/photo.jpg")
+      assertNotNull(resolvedValid)
+      assertEquals(validFile.canonicalPath, resolvedValid!!.path)
+
+      // 2. "../shared_prefs/..." traversal escaping baseDir returns null
+      assertNull(
+        ToolboxFileProvider.resolveContainedFile(
+          baseDir = baseDir,
+          relativePath = "../shared_prefs/${prefsSecret.name}",
+        )
+      )
+
+      // 3. Sibling prefix attack ("/tmp/.../base_evil/secret.txt" vs "/tmp/.../base") returns null
+      assertNull(
+        ToolboxFileProvider.resolveContainedFile(
+          baseDir = baseDir,
+          relativePath = "../base_evil/${siblingSecret.name}",
+        )
+      )
+
+      // 4. Sensitive blocked directories (e.g. shared_prefs) are rejected even under root/parent baseDir
+      assertNull(
+        ToolboxFileProvider.resolveContainedFile(
+          baseDir = sandboxRoot,
+          relativePath = "shared_prefs/${prefsSecret.name}",
+          blockedDirs = listOf(sharedPrefsDir),
+        )
+      )
+      assertNull(
+        ToolboxFileProvider.resolveContainedFile(
+          baseDir = File("/"),
+          relativePath = prefsSecret.canonicalPath.removePrefix("/"),
+          blockedDirs = listOf(sharedPrefsDir),
+        )
+      )
+    } finally {
+      sandboxRoot.deleteRecursively()
+    }
   }
 }

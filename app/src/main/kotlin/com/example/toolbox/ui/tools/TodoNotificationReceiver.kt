@@ -42,6 +42,7 @@ object TodoNotificationHelper {
   const val EXTRA_TASK_TITLE = "extra_todo_task_title"
   const val EXTRA_TASK_CONTENT = "extra_todo_task_content"
   const val EXTRA_SCHEDULED_AT = "extra_todo_scheduled_at"
+  const val MAX_SCHEDULED_TASK_ALARMS = 100
 
   private val scheduledAlarmTaskIds: MutableSet<String> =
     Collections.synchronizedSet(mutableSetOf())
@@ -218,7 +219,7 @@ object TodoNotificationHelper {
     )
 
     val triggerAt = maxOf(System.currentTimeMillis() + 500L, scheduledAt)
-    try {
+    val scheduledOk = try {
       val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         alarmManager.canScheduleExactAlarms()
       } else {
@@ -231,14 +232,24 @@ object TodoNotificationHelper {
       } else {
         alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
       }
+      true
     } catch (_: SecurityException) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-      } else {
-        alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+        } else {
+          alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+        }
+        true
+      } catch (_: Throwable) {
+        false
       }
+    } catch (_: Throwable) {
+      false
     }
-    scheduledAlarmTaskIds.add(task.id)
+    if (scheduledOk) {
+      scheduledAlarmTaskIds.add(task.id)
+    }
   }
 
   /**
@@ -268,8 +279,9 @@ object TodoNotificationHelper {
   }
 
   /**
-   * Synchronizes alarms for the current active task list, cancelling alarms for any tasks
-   * that were deleted, completed, unscheduled, or already notified.
+   * Synchronizes alarms for the current active task list (capped to the soonest [MAX_SCHEDULED_TASK_ALARMS]
+   * upcoming tasks to stay well below Android's 500-alarm per-UID limit), cancelling alarms for any tasks
+   * that were deleted, completed, unscheduled, deferred, or already notified.
    */
   fun syncTaskAlarms(context: Context, tasks: List<TodoItem>) {
     ensureNotificationChannel(context)
@@ -280,32 +292,48 @@ object TodoNotificationHelper {
     removedTaskIds.forEach { taskId ->
       cancelTaskAlarm(context, taskId, dismissActiveNotification = true)
     }
+    val soonestEligible = tasks
+      .filter { it.scheduledAtMillis != null && it.notifiedAtScheduleMillis != it.scheduledAtMillis }
+      .sortedBy { it.scheduledAtMillis }
+      .take(MAX_SCHEDULED_TASK_ALARMS)
+    val soonestIds = soonestEligible.map { it.id }.toSet()
+    val currentlyTrackedIds = synchronized(scheduledAlarmTaskIds) { scheduledAlarmTaskIds.toSet() }
     tasks.forEach { task ->
-      if (task.scheduledAtMillis != null && task.notifiedAtScheduleMillis != task.scheduledAtMillis) {
-        scheduleTaskAlarm(context, task)
-      } else {
+      if (task.id !in soonestIds && (task.id in currentlyTrackedIds || task.scheduledAtMillis == null || task.notifiedAtScheduleMillis == task.scheduledAtMillis)) {
         cancelTaskAlarm(context, task.id, dismissActiveNotification = false)
       }
+    }
+    soonestEligible.forEach { task ->
+      scheduleTaskAlarm(context, task)
     }
   }
 }
 
 /**
  * BroadcastReceiver that fires when a scheduled [TodoItem] alarm reaches its date/time,
- * or reschedules pending alarms on device boot.
+ * or reschedules pending alarms on device boot, time/timezone change, or app update.
  */
 class TodoAlarmReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent?) {
     val action = intent?.action ?: return
     val repo = SharedPreferencesTodoListRepository(context)
 
-    if (action == Intent.ACTION_BOOT_COMPLETED) {
+    if (
+      action == Intent.ACTION_BOOT_COMPLETED ||
+      action == Intent.ACTION_TIME_CHANGED ||
+      action == Intent.ACTION_TIMEZONE_CHANGED ||
+      action == Intent.ACTION_MY_PACKAGE_REPLACED
+    ) {
       val tasks = repo.loadTasks()
       TodoNotificationHelper.syncTaskAlarms(context, tasks)
-      NavigationPreferencesBridge.activeRepository?.recordPermissionUsage(
-        AppPermission.RECEIVE_BOOT_COMPLETED,
-        Tool.TODO_LIST,
-      )
+      TodoListWidgets.updateAllWidgets(context)
+      CalendarWidgets.updateAllWidgets(context)
+      if (action == Intent.ACTION_BOOT_COMPLETED) {
+        NavigationPreferencesBridge.activeRepository?.recordPermissionUsage(
+          AppPermission.RECEIVE_BOOT_COMPLETED,
+          Tool.TODO_LIST,
+        )
+      }
       return
     }
 
@@ -320,6 +348,9 @@ class TodoAlarmReceiver : BroadcastReceiver() {
       )
       if (taskToNotify != null) {
         TodoNotificationHelper.showTaskNotification(context, taskToNotify)
+        TodoNotificationHelper.syncTaskAlarms(context, repo.loadTasks())
+        TodoListWidgets.updateAllWidgets(context)
+        CalendarWidgets.updateAllWidgets(context)
       }
     }
   }

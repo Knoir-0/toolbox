@@ -525,9 +525,9 @@ private fun MinimizedRulerHudPill(
       )
       Text(
         text = if (primaryUnit == RulerUnitSystem.METRIC) {
-          String.format("%.2f cm (%.1f mm) · %s", measuredCm, measuredMm, fractionInches)
+          String.format(Locale.US, "%.2f cm (%.1f mm) · %s", measuredCm, measuredMm, fractionInches)
         } else {
-          String.format("%.2f in (%s) · %.1f mm", measuredInches, fractionInches, measuredMm)
+          String.format(Locale.US, "%.2f in (%s) · %.1f mm", measuredInches, fractionInches, measuredMm)
         },
         style = MaterialTheme.typography.titleSmall,
         fontFamily = FontFamily.Monospace,
@@ -920,12 +920,24 @@ private fun ScreenEdgeRulerCanvas(
         }
       }
       .pointerInput(Unit) {
+        var dragAxis = currentActiveAxis
         detectDragGestures(
           onDragStart = { startOffset ->
-            val maxAxisPx = if (currentActiveAxis == RulerAxis.VERTICAL) size.height else size.width
-            val rawCoordPx = if (currentActiveAxis == RulerAxis.VERTICAL) startOffset.y else startOffset.x
-            val maxMm = (maxAxisPx / currentActivePxPerMm).coerceAtLeast(10f)
-            val touchedMm = (rawCoordPx / currentActivePxPerMm).coerceIn(0f, maxMm)
+            val edgeStripPx = 42.dp.toPx()
+            val targetAxis = when {
+              startOffset.y <= edgeStripPx || startOffset.y >= size.height - edgeStripPx -> RulerAxis.HORIZONTAL
+              startOffset.x <= edgeStripPx || startOffset.x >= size.width - edgeStripPx -> RulerAxis.VERTICAL
+              else -> currentActiveAxis
+            }
+            dragAxis = targetAxis
+            if (targetAxis != currentActiveAxis) {
+              currentOnSelectAxis(targetAxis)
+            }
+            val axisPxPerMm = if (dragAxis == RulerAxis.VERTICAL) currentPxPerMmY else currentPxPerMmX
+            val maxAxisPx = if (dragAxis == RulerAxis.VERTICAL) size.height else size.width
+            val rawCoordPx = if (dragAxis == RulerAxis.VERTICAL) startOffset.y else startOffset.x
+            val maxMm = (maxAxisPx / axisPxPerMm).coerceAtLeast(10f)
+            val touchedMm = (rawCoordPx / axisPxPerMm).coerceIn(0f, maxMm)
 
             activeDragTarget = if (currentRulerMode == RulerMode.CALIPER) {
               RulerMath.resolveCaliperTarget(
@@ -945,10 +957,11 @@ private fun ScreenEdgeRulerCanvas(
           },
           onDrag = { change, _ ->
             change.consume()
-            val maxAxisPx = if (currentActiveAxis == RulerAxis.VERTICAL) size.height else size.width
-            val rawCoordPx = if (currentActiveAxis == RulerAxis.VERTICAL) change.position.y else change.position.x
-            val maxMm = (maxAxisPx / currentActivePxPerMm).coerceAtLeast(10f)
-            val currentMm = (rawCoordPx / currentActivePxPerMm).coerceIn(0f, maxMm)
+            val axisPxPerMm = if (dragAxis == RulerAxis.VERTICAL) currentPxPerMmY else currentPxPerMmX
+            val maxAxisPx = if (dragAxis == RulerAxis.VERTICAL) size.height else size.width
+            val rawCoordPx = if (dragAxis == RulerAxis.VERTICAL) change.position.y else change.position.x
+            val maxMm = (maxAxisPx / axisPxPerMm).coerceAtLeast(10f)
+            val currentMm = (rawCoordPx / axisPxPerMm).coerceIn(0f, maxMm)
             if (currentRulerMode == RulerMode.CALIPER && activeDragTarget == 0) {
               currentOnUpdateStartMm(currentMm)
             } else {
@@ -1078,18 +1091,20 @@ private fun ScreenEdgeRulerCanvas(
 
     // 5. Draw Active Measurement Cursor Lines & Handle Badges reaching all the way to the screen edges
     val startBadgeLabel = if (isMetric) {
-      String.format("A · %.1f mm", clampedStartMm)
+      String.format(Locale.US, "A · %.1f mm", clampedStartMm)
     } else {
-      String.format("A · %.2f in", clampedStartMm / 25.4f)
+      String.format(Locale.US, "A · %.2f in", clampedStartMm / 25.4f)
     }
     val endBadgeLabel = if (isMetric) {
       String.format(
+        Locale.US,
         "%s%.1f mm",
         if (rulerMode == RulerMode.CALIPER) "B · Δ " else "",
         measuredMm,
       )
     } else {
       String.format(
+        Locale.US,
         "%s%.2f in",
         if (rulerMode == RulerMode.CALIPER) "B · Δ " else "",
         measuredMm / 25.4f,
@@ -1468,11 +1483,16 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCursorHandleBad
     )
   }
 
+  if (size.width <= 0f || size.height <= 0f) return
   val textWidth = textPaint.measureText(label)
   val pillWidth = textWidth + 24.dp.toPx()
   val pillHeight = 24.dp.toPx()
-  val safeX = center.x.coerceIn(pillWidth / 2f + 4f, size.width - pillWidth / 2f - 4f)
-  val safeY = center.y.coerceIn(pillHeight / 2f + 4f, size.height - pillHeight / 2f - 4f)
+  val minX = min(pillWidth / 2f + 4f, size.width / 2f)
+  val maxX = maxOf(minX, size.width - pillWidth / 2f - 4f)
+  val minY = min(pillHeight / 2f + 4f, size.height / 2f)
+  val maxY = maxOf(minY, size.height - pillHeight / 2f - 4f)
+  val safeX = center.x.coerceIn(minX, maxX)
+  val safeY = center.y.coerceIn(minY, maxY)
 
   drawRoundRect(
     color = badgeColor,

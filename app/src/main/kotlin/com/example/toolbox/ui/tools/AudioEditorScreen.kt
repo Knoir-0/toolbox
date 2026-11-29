@@ -160,20 +160,20 @@ fun AudioEditorScreen(
   val coroutineScope = rememberCoroutineScope()
 
   val resolvedInitialBuffer = remember(initialBuffer, initialFile) {
-    initialBuffer ?: initialFile?.let { file ->
-      AudioEditorEngine.readWavFile(file)
-        ?: if (file.exists()) {
-          AudioEditorEngine.createSampleAudioBuffer(durationMs = 2000L)
-        } else {
-          null
-        }
+    initialBuffer ?: if (initialFile != null) {
+      // Zero-I/O placeholder so the top bar renders immediately while LaunchedEffect decodes on Dispatchers.IO
+      AudioSampleBuffer(
+        samples = ShortArray(4_410),
+        sampleRate = 44_100,
+        channels = 1,
+      )
+    } else {
+      null
     }
   }
 
-  val resolvedInitialMetadata = remember(initialFile) {
-    initialFile?.let { file ->
-      if (file.exists()) AudioEditorEngine.readAudioMetadata(file) else AudioMetadataTags()
-    } ?: AudioMetadataTags()
+  val resolvedInitialMetadata = remember {
+    AudioMetadataTags()
   }
 
   // Undo/redo history shared from ImageEditorEngine
@@ -260,16 +260,17 @@ fun AudioEditorScreen(
   val hasDataChanges =
     draftMetadata.sanitized() != originalMetadata.sanitized() ||
       currentMetadata.sanitized() != originalMetadata.sanitized()
-  val hasAnyChanges =
-    canUndo ||
-      currentBuffer != originalBuffer ||
+  val hasUnsavedChanges =
+    currentBuffer != originalBuffer ||
       hasTrimChanges ||
       hasVolumeFadeChanges ||
       hasSpeedChanges ||
       hasDataChanges
+  val hasAnyChanges =
+    canUndo || hasUnsavedChanges
 
   fun performWithDiscardCheck(action: () -> Unit) {
-    if (currentBuffer != null && hasAnyChanges) {
+    if (currentBuffer != null && hasUnsavedChanges) {
       pendingDiscardAction = action
       showDiscardDialog = true
     } else {
@@ -282,7 +283,7 @@ fun AudioEditorScreen(
     name: String,
     file: File? = null,
     banner: String? = null,
-    metadata: AudioMetadataTags = file?.let { AudioEditorEngine.readAudioMetadata(it) } ?: AudioMetadataTags(),
+    metadata: AudioMetadataTags = AudioMetadataTags(),
   ) {
     stopPlayback()
     history.clear()
@@ -341,6 +342,13 @@ fun AudioEditorScreen(
       stopPlayback()
       isBusy = true
       val result = AudioEditorEngine.loadAudioFile(context, file)
+      val loadedMetadata = if (result.isSuccess) {
+        withContext(Dispatchers.IO) {
+          AudioEditorEngine.readAudioMetadata(file)
+        }
+      } else {
+        AudioMetadataTags()
+      }
       isBusy = false
       result.onSuccess { buffer ->
         loadBufferIntoEditor(
@@ -348,6 +356,7 @@ fun AudioEditorScreen(
           name = file.name,
           file = file,
           banner = "Loaded ${file.name} (${AudioRecorderEngine.formatDurationMs(buffer.durationMs)})",
+          metadata = loadedMetadata,
         )
       }.onFailure { err ->
         Toast.makeText(
@@ -360,15 +369,28 @@ fun AudioEditorScreen(
   }
 
   LaunchedEffect(initialFile) {
-    if (initialBuffer == null && initialFile != null && initialFile.exists()) {
-      val loaded = AudioEditorEngine.loadAudioFile(context, initialFile).getOrNull()
+    if (initialBuffer == null && initialFile != null) {
+      val (loaded, loadedMetadata) = withContext(Dispatchers.IO) {
+        if (!initialFile.exists()) {
+          null to AudioMetadataTags()
+        } else {
+          val buf = AudioEditorEngine.loadAudioFile(context, initialFile).getOrNull()
+            ?: AudioEditorEngine.createSampleAudioBuffer(durationMs = 2000L)
+          val meta = AudioEditorEngine.readAudioMetadata(initialFile)
+          buf to meta
+        }
+      }
       if (loaded != null) {
         loadBufferIntoEditor(
           buffer = loaded,
           name = initialFile.name,
           file = initialFile,
           banner = "Loaded ${initialFile.name} (${AudioRecorderEngine.formatDurationMs(loaded.durationMs)})",
+          metadata = loadedMetadata,
         )
+      } else {
+        currentBuffer = null
+        originalBuffer = null
       }
     }
   }
@@ -399,6 +421,14 @@ fun AudioEditorScreen(
     }
   }
 
+  val latestLoopPlayback by rememberUpdatedState(loopPlayback)
+  val latestVolumeGainPercent by rememberUpdatedState(volumeGainPercent)
+  val latestFadeInSeconds by rememberUpdatedState(fadeInSeconds)
+  val latestFadeOutSeconds by rememberUpdatedState(fadeOutSeconds)
+  val latestSpeedMultiplier by rememberUpdatedState(speedMultiplier)
+  val latestTrimStartFraction by rememberUpdatedState(trimStartFraction)
+  val latestTrimEndFraction by rememberUpdatedState(trimEndFraction)
+
   fun startPlayback() {
     val buffer = currentBuffer ?: return
     if (buffer.samples.isEmpty() || buffer.frameCount <= 0) return
@@ -420,8 +450,52 @@ fun AudioEditorScreen(
       var currentStartFrac = startFrac
 
       do {
-        val startFrame = (currentStartFrac * totalFrames).roundToInt().coerceIn(0, totalFrames - 1)
-        val endFrame = (endFrac * totalFrames).roundToInt().coerceIn(startFrame + 1, totalFrames)
+        val activeTrimStart = latestTrimStartFraction
+        val activeTrimEnd = latestTrimEndFraction.coerceIn(activeTrimStart + 0.01f, 1f)
+        val iterStartFrac = currentStartFrac.coerceIn(activeTrimStart, (activeTrimEnd - 0.01f).coerceAtLeast(activeTrimStart))
+        val iterEndFrac = activeTrimEnd.coerceIn(iterStartFrac + 0.01f, 1f)
+
+        // Apply uncommitted gain, fade-in, fade-out, and speed adjustments for live preview
+        val previewSlice = withContext(Dispatchers.Default) {
+          var processed = buffer
+          val gainMultiplier = latestVolumeGainPercent / 100f
+          if (gainMultiplier.isFinite() && abs(gainMultiplier - 1f) > 0.01f) {
+            processed = AudioEditorEngine.adjustVolume(
+              buffer = processed,
+              gainMultiplier = gainMultiplier,
+              startFraction = activeTrimStart,
+              endFraction = activeTrimEnd,
+            )
+          }
+          val fadeInMs = if (latestFadeInSeconds.isFinite()) (latestFadeInSeconds * 1000f).roundToInt().toLong() else 0L
+          val fadeOutMs = if (latestFadeOutSeconds.isFinite()) (latestFadeOutSeconds * 1000f).roundToInt().toLong() else 0L
+          if (fadeInMs > 0L || fadeOutMs > 0L) {
+            processed = AudioEditorEngine.applyFade(
+              buffer = processed,
+              fadeInMs = fadeInMs,
+              fadeOutMs = fadeOutMs,
+              startFraction = activeTrimStart,
+              endFraction = activeTrimEnd,
+            )
+          }
+          val startFrame = (iterStartFrac * totalFrames).roundToInt().coerceIn(0, totalFrames - 1)
+          val endFrame = (iterEndFrac * totalFrames).roundToInt().coerceIn(startFrame + 1, totalFrames)
+          val sliceSamples = processed.samples.copyOfRange(startFrame * channels, endFrame * channels)
+          val sliceBuf = AudioSampleBuffer(
+            samples = sliceSamples,
+            sampleRate = processed.sampleRate,
+            channels = channels,
+          )
+          val spd = latestSpeedMultiplier
+          if (spd.isFinite() && abs(spd - 1f) >= 0.02f) {
+            AudioEditorEngine.changeSpeed(sliceBuf, spd)
+          } else {
+            sliceBuf
+          }
+        }
+
+        val sliceFrames = previewSlice.frameCount
+        if (sliceFrames <= 0) break
 
         withContext(Dispatchers.IO) {
           var track: AudioTrack? = null
@@ -433,7 +507,7 @@ fun AudioEditorScreen(
                 AudioFormat.CHANNEL_OUT_MONO
               }
               val minBufBytes = AudioTrack.getMinBufferSize(
-                buffer.sampleRate,
+                previewSlice.sampleRate,
                 channelMask,
                 AudioFormat.ENCODING_PCM_16BIT,
               ).coerceAtLeast(4096)
@@ -448,7 +522,7 @@ fun AudioEditorScreen(
                 .setAudioFormat(
                   AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(buffer.sampleRate)
+                    .setSampleRate(previewSlice.sampleRate)
                     .setChannelMask(channelMask)
                     .build()
                 )
@@ -459,23 +533,24 @@ fun AudioEditorScreen(
               track.play()
             }
 
-            val chunkFrames = (buffer.sampleRate / 25).coerceAtLeast(256) // ~40ms chunks
-            var frameCursor = startFrame
-            while (isActive && frameCursor < endFrame) {
-              val framesToWrite = min(chunkFrames, endFrame - frameCursor)
+            val chunkFrames = (previewSlice.sampleRate / 25).coerceAtLeast(256) // ~40ms chunks
+            var frameCursor = 0
+            while (isActive && frameCursor < sliceFrames) {
+              val framesToWrite = min(chunkFrames, sliceFrames - frameCursor)
               val sampleOffset = frameCursor * channels
               val sampleCount = framesToWrite * channels
-              val written = track?.write(buffer.samples, sampleOffset, sampleCount) ?: sampleCount
+              val written = track?.write(previewSlice.samples, sampleOffset, sampleCount) ?: sampleCount
               if (written <= 0) {
                 delay(20L)
               }
               frameCursor += framesToWrite
-              val progress = (frameCursor.toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f)
+              val sliceProgress = (frameCursor.toFloat() / sliceFrames.toFloat()).coerceIn(0f, 1f)
+              val progress = (iterStartFrac + sliceProgress * (iterEndFrac - iterStartFrac)).coerceIn(0f, 1f)
               withContext(Dispatchers.Main) {
                 playheadFraction = progress
               }
               if (track == null) {
-                val chunkDurationMs = ((framesToWrite * 1000L) / buffer.sampleRate).coerceAtLeast(16L)
+                val chunkDurationMs = ((framesToWrite * 1000L) / previewSlice.sampleRate).coerceAtLeast(16L)
                 delay(chunkDurationMs)
               }
             }
@@ -491,12 +566,12 @@ fun AudioEditorScreen(
             }
           }
         }
-        currentStartFrac = trimStartFraction
-      } while (isActive && loopPlayback)
+        currentStartFrac = latestTrimStartFraction
+      } while (isActive && latestLoopPlayback)
 
       if (isActive) {
         isPlaying = false
-        playheadFraction = trimStartFraction
+        playheadFraction = latestTrimStartFraction
       }
     }
   }
@@ -1127,18 +1202,20 @@ fun AudioEditorScreen(
                   actionLabel = "Saved edits",
                 )
               )
-              currentBuffer = previewEffectiveBuffer
-              currentMetadata = effectiveMetadata
-              draftMetadata = effectiveMetadata
-              trimStartFraction = 0f
-              trimEndFraction = 1f
-              playheadFraction = 0f
-              volumeGainPercent = 100f
-              fadeInSeconds = 0f
-              fadeOutSeconds = 0f
-              speedMultiplier = 1.0f
               historyVersion++
             }
+            originalBuffer = previewEffectiveBuffer
+            currentBuffer = previewEffectiveBuffer
+            originalMetadata = effectiveMetadata
+            currentMetadata = effectiveMetadata
+            draftMetadata = effectiveMetadata
+            trimStartFraction = 0f
+            trimEndFraction = 1f
+            playheadFraction = 0f
+            volumeGainPercent = 100f
+            fadeInSeconds = 0f
+            fadeOutSeconds = 0f
+            speedMultiplier = 1.0f
             sourceFile = savedFile
             sourceFileName = savedFile.name
             val folderLabel = savedFile.parentFile?.let { AudioRecorderEngine.formatDirectoryDisplayPath(it) } ?: "/Audio"

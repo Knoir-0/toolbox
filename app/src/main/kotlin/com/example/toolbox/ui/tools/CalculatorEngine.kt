@@ -281,6 +281,9 @@ object CalculatorEngine {
     if (result.isNaN()) {
       throw CalculatorException("Invalid calculation")
     }
+    if (result.isInfinite()) {
+      throw CalculatorException("Overflow")
+    }
     return cleanDouble(result)
   }
 
@@ -314,21 +317,8 @@ object CalculatorEngine {
       if (sanitized.isBlank()) return null
       val tokens = insertImplicitMultiplication(tokenize(sanitized))
       if (tokens.isEmpty()) return null
-      // Verify syntactic validity by running a dry parse at a probe x value (ignoring domain errors)
-      val probeParser = Parser(tokens, isDegreeMode, 1.2345)
-      try {
-        probeParser.parse()
-      } catch (e: CalculatorException) {
-        val msg = e.message.orEmpty()
-        if (
-          msg.startsWith("Unexpected") ||
-          msg.startsWith("Unknown function") ||
-          msg.startsWith("Invalid number") ||
-          msg.startsWith("Empty expression")
-        ) {
-          return null
-        }
-      }
+      // Verify full syntactic validity across the entire token stream (ignoring domain errors)
+      Parser(tokens, isDegreeMode, xValue = 1.2345, validateSyntaxOnly = true).parse()
       CompiledFunction(normalized, tokens, isDegreeMode)
     } catch (_: Exception) {
       null
@@ -442,7 +432,11 @@ object CalculatorEngine {
     val h = (b - a) / n.toDouble()
     var sum = 0.0
     for (i in 0..n) {
-      val x = a + i * h
+      val x = when (i) {
+        0 -> a
+        n -> b
+        else -> a + i * h
+      }
       val y = compiled.evaluateAtOrNull(x) ?: return null
       val weight = when {
         i == 0 || i == n -> 1.0
@@ -831,7 +825,7 @@ object CalculatorEngine {
 
     var candidate = trimmed
     val trailingCleanupRegex = Regex(
-      """([+\-−×*÷/^(]+|(?:asin|acos|atan|sqrt|cbrt|sin|cos|tan|log|ln|abs)\(?)$""",
+      """([+\-−×*÷/^(]+|(?:asin|acos|atan|sqrt|cbrt|sin|cos|tan|log|exp|ln|abs)\(?)$""",
       RegexOption.IGNORE_CASE,
     )
     while (candidate.isNotEmpty()) {
@@ -858,6 +852,39 @@ object CalculatorEngine {
     return if (fallbackNumber != null) formatResult(fallbackNumber) else "0"
   }
 
+  private val KNOWN_FUNCTIONS = setOf(
+    "asin",
+    "acos",
+    "atan",
+    "sqrt",
+    "cbrt",
+    "sin",
+    "cos",
+    "tan",
+    "log",
+    "exp",
+    "abs",
+    "ln",
+  )
+
+  private val KNOWN_IDENTIFIERS_LONGEST_FIRST = listOf(
+    "asin",
+    "acos",
+    "atan",
+    "sqrt",
+    "cbrt",
+    "sin",
+    "cos",
+    "tan",
+    "log",
+    "exp",
+    "abs",
+    "ln",
+    "pi",
+    "e",
+    "x",
+  )
+
   private fun sanitize(input: String): String {
     return input
       .replace("×", "*")
@@ -865,7 +892,7 @@ object CalculatorEngine {
       .replace("−", "-")
       .replace("π", "PI")
       .replace("√", "sqrt")
-      .replace(" ", "")
+      .trim()
   }
 
   private fun cleanDouble(value: Double): Double {
@@ -887,6 +914,25 @@ object CalculatorEngine {
     data object Percent : Token
   }
 
+  private fun segmentIdentifierRun(run: String): List<String>? {
+    val result = mutableListOf<String>()
+    val failed = BooleanArray(run.length)
+    fun dfs(pos: Int): Boolean {
+      if (pos == run.length) return true
+      if (failed[pos]) return false
+      for (candidate in KNOWN_IDENTIFIERS_LONGEST_FIRST) {
+        if (run.startsWith(candidate, pos)) {
+          result.add(candidate)
+          if (dfs(pos + candidate.length)) return true
+          result.removeAt(result.lastIndex)
+        }
+      }
+      failed[pos] = true
+      return false
+    }
+    return if (dfs(0)) result else null
+  }
+
   private fun tokenize(expr: String): List<Token> {
     val tokens = mutableListOf<Token>()
     var i = 0
@@ -899,16 +945,31 @@ object CalculatorEngine {
         c.isDigit() || c == '.' -> {
           val start = i
           var hasDot = c == '.'
+          var hasDigit = c.isDigit()
           i++
           while (i < len) {
             val nextC = expr[i]
             if (nextC.isDigit()) {
+              hasDigit = true
               i++
             } else if (nextC == '.' && !hasDot) {
               hasDot = true
               i++
             } else {
               break
+            }
+          }
+          if (hasDigit && i < len && (expr[i] == 'e' || expr[i] == 'E')) {
+            var expIdx = i + 1
+            if (expIdx < len && (expr[expIdx] == '+' || expr[expIdx] == '-')) {
+              expIdx++
+            }
+            val expDigitStart = expIdx
+            while (expIdx < len && expr[expIdx].isDigit()) {
+              expIdx++
+            }
+            if (expIdx > expDigitStart) {
+              i = expIdx
             }
           }
           val numStr = expr.substring(start, i)
@@ -921,7 +982,14 @@ object CalculatorEngine {
             i++
           }
           val ident = expr.substring(start, i).lowercase(Locale.US)
-          tokens.add(Token.Identifier(ident))
+          val segmented = segmentIdentifierRun(ident)
+          if (segmented != null) {
+            for (part in segmented) {
+              tokens.add(Token.Identifier(part))
+            }
+          } else {
+            tokens.add(Token.Identifier(ident))
+          }
         }
         c == '(' -> {
           tokens.add(Token.OpenParen)
@@ -980,6 +1048,7 @@ object CalculatorEngine {
     private val tokens: List<Token>,
     private val isDegreeMode: Boolean,
     private val xValue: Double? = null,
+    private val validateSyntaxOnly: Boolean = false,
   ) {
     private var index = 0
 
@@ -1026,10 +1095,14 @@ object CalculatorEngine {
           if (next.op == '*') {
             left *= right
           } else {
-            if (abs(right) < 1e-15) {
-              throw CalculatorException("Cannot divide by zero")
+            if (validateSyntaxOnly) {
+              left = if (abs(right) < 1e-15) 0.0 else left / right
+            } else {
+              if (abs(right) < 1e-15) {
+                throw CalculatorException("Cannot divide by zero")
+              }
+              left /= right
             }
-            left /= right
           }
         } else {
           break
@@ -1062,6 +1135,7 @@ object CalculatorEngine {
         consume()
         val exp = parseUnary()
         if (base < 0 && exp != round(exp)) {
+          if (validateSyntaxOnly) return 0.0
           throw CalculatorException("Invalid power of negative number")
         }
         base.pow(exp)
@@ -1077,7 +1151,7 @@ object CalculatorEngine {
         when (peek()) {
           is Token.Factorial -> {
             consume()
-            value = calculateFactorial(value)
+            value = if (validateSyntaxOnly) 1.0 else calculateFactorial(value)
           }
           is Token.Percent -> {
             consume()
@@ -1116,17 +1190,28 @@ object CalculatorEngine {
       when (name) {
         "pi" -> return Math.PI
         "e" -> return Math.E
-        "x" -> return xValue ?: throw CalculatorException("Variable x requires Graph mode")
+        "x" -> return xValue ?: if (validateSyntaxOnly) 1.0 else throw CalculatorException("Variable x requires Graph mode")
       }
 
-      // Check if followed by parentheses, e.g. sin(30)
-      val hasParen = peek() is Token.OpenParen
-      if (hasParen) {
-        consume()
+      if (name !in KNOWN_FUNCTIONS) {
+        throw CalculatorException("Unknown function: $name")
       }
-      val arg = parseExpression()
-      if (hasParen && peek() is Token.CloseParen) {
+
+      // Check if followed by parentheses, e.g. sin(30), otherwise bind tightly to prefix unary/power operand
+      val hasParen = peek() is Token.OpenParen
+      val arg = if (hasParen) {
         consume()
+        val inner = parseExpression()
+        if (peek() is Token.CloseParen) {
+          consume()
+        }
+        inner
+      } else {
+        parseUnary()
+      }
+
+      if (validateSyntaxOnly) {
+        return 0.0
       }
 
       return when (name) {

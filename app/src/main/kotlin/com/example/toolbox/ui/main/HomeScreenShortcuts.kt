@@ -278,6 +278,55 @@ fun parseIncomingExternalUri(intent: Intent?): android.net.Uri? {
   return null
 }
 
+internal fun isProtectedAppPrivateFile(
+  file: File,
+  appDataDirs: List<File>,
+): Boolean {
+  if (appDataDirs.isEmpty()) return false
+  val protectedSubdirs = listOf("shared_prefs", "databases")
+  val candidatePaths = buildSet {
+    add(file.absoluteFile.normalize().path)
+    try {
+      add(file.canonicalFile.path)
+    } catch (_: Throwable) {}
+  }
+  for (dataDir in appDataDirs) {
+    for (sub in protectedSubdirs) {
+      val blockedDir = File(dataDir, sub)
+      val blockedPaths = buildSet {
+        add(blockedDir.absoluteFile.normalize().path)
+        try {
+          add(blockedDir.canonicalFile.path)
+        } catch (_: Throwable) {}
+      }
+      for (cPath in candidatePaths) {
+        for (bPath in blockedPaths) {
+          if (cPath == bPath || cPath.startsWith(if (bPath == "/") "/" else bPath + File.separator)) {
+            return true
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
+private fun resolveAppPrivateDataDirs(context: Context): List<File> {
+  val dirs = LinkedHashSet<File>()
+  try {
+    context.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { dirs.add(File(it)) }
+  } catch (_: Throwable) {}
+  try {
+    context.filesDir?.parentFile?.let { dirs.add(it) }
+  } catch (_: Throwable) {}
+  try {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      context.dataDir?.let { dirs.add(it) }
+    }
+  } catch (_: Throwable) {}
+  return dirs.toList()
+}
+
 /**
  * Resolves an incoming [File] (or directory) from an Android system "Open with..." / edit / share
  * [Intent] (or [EXTRA_INITIAL_FILE_PATH]), copying `content://` streams to a temporary cache file
@@ -288,12 +337,15 @@ fun resolveIncomingIntentFile(
   intent: Intent?,
 ): File? {
   if (intent == null) return null
-  val fromExtra = intent.getStringExtra(EXTRA_INITIAL_FILE_PATH)
+  val appDataDirs = resolveAppPrivateDataDirs(context)
+  val rawExtra = intent.getStringExtra(EXTRA_INITIAL_FILE_PATH)
     ?.trim()
     ?.takeIf { it.isNotEmpty() }
-    ?.let { File(it) }
-    ?.takeIf { it.exists() }
-  if (fromExtra != null) return fromExtra
+  if (rawExtra != null) {
+    val extraFile = File(rawExtra)
+    if (isProtectedAppPrivateFile(extraFile, appDataDirs)) return null
+    if (extraFile.exists()) return extraFile
+  }
 
   val uri = parseIncomingExternalUri(intent) ?: return null
   try {
@@ -301,11 +353,25 @@ fun resolveIncomingIntentFile(
       val path = uri.path
       if (!path.isNullOrBlank()) {
         val f = File(path)
+        if (isProtectedAppPrivateFile(f, appDataDirs)) return null
         if (f.exists()) return f
       }
     }
-    com.example.toolbox.ui.tools.ToolboxFileProvider.resolveFileFromUri(context, uri)?.let { providerFile ->
+    val expectedProviderAuthority = try {
+      "${context.packageName}.fileprovider"
+    } catch (_: Throwable) {
+      null
+    }
+    if (!expectedProviderAuthority.isNullOrBlank() && uri.authority == expectedProviderAuthority) {
+      val providerFile = com.example.toolbox.ui.tools.ToolboxFileProvider.resolveFileFromUri(context, uri)
+        ?: return null
+      if (isProtectedAppPrivateFile(providerFile, appDataDirs)) return null
       if (providerFile.exists()) return providerFile
+    } else {
+      com.example.toolbox.ui.tools.ToolboxFileProvider.resolveFileFromUri(context, uri)?.let { providerFile ->
+        if (isProtectedAppPrivateFile(providerFile, appDataDirs)) return null
+        if (providerFile.exists()) return providerFile
+      }
     }
     if (android.provider.DocumentsContract.isDocumentUri(context, uri) &&
       uri.authority == "com.android.externalstorage.documents"
@@ -322,7 +388,10 @@ fun resolveIncomingIntentFile(
       } else {
         null
       }
-      if (candidate != null && candidate.exists()) return candidate
+      if (candidate != null) {
+        if (isProtectedAppPrivateFile(candidate, appDataDirs)) return null
+        if (candidate.exists()) return candidate
+      }
     }
   } catch (_: Throwable) {}
 
@@ -330,7 +399,7 @@ fun resolveIncomingIntentFile(
     context = context,
     uri = uri,
     fallbackMimeType = intent.type,
-  )
+  )?.takeUnless { isProtectedAppPrivateFile(it, appDataDirs) }
 }
 
 /**

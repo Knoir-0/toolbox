@@ -13,8 +13,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.view.Surface as AndroidSurface
 import android.view.TextureView
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -219,7 +221,7 @@ fun ImageScreen(
   }
   var localPhotoIndexMap by remember {
     mutableStateOf(
-      photoIndexMap ?: GalleryEngine.loadIndexCacheFromDisk(indexCacheFile)
+      photoIndexMap ?: GalleryEngine.ensureIndexCacheLoaded(indexCacheFile)
     )
   }
   val effectivePhotoIndexMap = photoIndexMap ?: localPhotoIndexMap
@@ -395,6 +397,7 @@ fun ImageScreen(
         applySystemInsets = false,
         additionalCloseButtonTestTag = "action_navigate_back",
         onPhotoIndexed = { entry ->
+          GalleryEngine.putCachedPhotoIndex(entry)
           if (onPhotoIndexed != null) {
             onPhotoIndexed(entry)
           } else {
@@ -464,15 +467,115 @@ private fun fileToGalleryPhoto(file: File): GalleryPhoto {
   )
 }
 
+internal fun resolveCachedImageExtension(
+  displayNameOrPath: String?,
+  mimeType: String?,
+  headerBytes: ByteArray? = null,
+): String {
+  val candidateFromName = displayNameOrPath
+    ?.substringAfterLast('/', displayNameOrPath)
+    ?.substringAfterLast('.', "")
+    ?.lowercase(Locale.ROOT)
+    ?.trim()
+    ?.takeIf { it in GalleryEngine.SUPPORTED_IMAGE_EXTENSIONS }
+  if (candidateFromName != null) {
+    return if (candidateFromName == "jpeg" || candidateFromName == "jpe" || candidateFromName == "jfif") {
+      "jpg"
+    } else {
+      candidateFromName
+    }
+  }
+
+  val cleanMime = mimeType?.lowercase(Locale.ROOT)?.substringBefore(';')?.trim()
+  val candidateFromMime = when (cleanMime) {
+    "image/gif" -> "gif"
+    "image/webp" -> "webp"
+    "image/jpeg", "image/jpg" -> "jpg"
+    "image/png" -> "png"
+    "image/bmp", "image/x-ms-bmp" -> "bmp"
+    "image/heic" -> "heic"
+    "image/heif" -> "heif"
+    "image/avif" -> "avif"
+    else -> try {
+      cleanMime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it)?.lowercase(Locale.ROOT) }
+    } catch (_: Throwable) {
+      null
+    }
+  }?.takeIf { it in GalleryEngine.SUPPORTED_IMAGE_EXTENSIONS }
+  if (candidateFromMime != null) {
+    return candidateFromMime
+  }
+
+  if (headerBytes != null && headerBytes.size >= 12) {
+    if (headerBytes[0] == 0x47.toByte() && headerBytes[1] == 0x49.toByte() && headerBytes[2] == 0x46.toByte()) {
+      return "gif"
+    }
+    if (headerBytes[0] == 0x52.toByte() && headerBytes[1] == 0x49.toByte() &&
+      headerBytes[2] == 0x46.toByte() && headerBytes[3] == 0x46.toByte() &&
+      headerBytes[8] == 0x57.toByte() && headerBytes[9] == 0x45.toByte() &&
+      headerBytes[10] == 0x42.toByte() && headerBytes[11] == 0x50.toByte()
+    ) {
+      return "webp"
+    }
+    if (headerBytes[0] == 0xFF.toByte() && headerBytes[1] == 0xD8.toByte() && headerBytes[2] == 0xFF.toByte()) {
+      return "jpg"
+    }
+  }
+
+  return "png"
+}
+
 private fun copyUriToCacheImageFile(context: Context, uri: Uri): File? {
   return try {
-    val fileName = "opened_image_${System.currentTimeMillis()}.png"
-    val outDir = File(context.cacheDir, "image_viewer_opened").apply { mkdirs() }
-    val outFile = File(outDir, fileName)
-    context.contentResolver.openInputStream(uri)?.use { input ->
-      FileOutputStream(outFile).use { output ->
-        input.copyTo(output)
+    val resolver = context.contentResolver
+    var displayName: String? = null
+    try {
+      resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          if (idx >= 0) {
+            displayName = cursor.getString(idx)
+          }
+        }
       }
+    } catch (_: Throwable) {}
+    val mimeType = try {
+      resolver.getType(uri)
+    } catch (_: Throwable) {
+      null
+    }
+    val outDir = File(context.cacheDir, "image_viewer_opened").apply { mkdirs() }
+    val tempCopy = File(outDir, "opened_tmp_${System.nanoTime()}.bin")
+    var header = ByteArray(0)
+    resolver.openInputStream(uri)?.use { input ->
+      FileOutputStream(tempCopy).use { output ->
+        val buf = ByteArray(8192)
+        var firstChunk = true
+        while (true) {
+          val read = input.read(buf)
+          if (read <= 0) break
+          if (firstChunk) {
+            header = buf.copyOf(minOf(read, 16))
+            firstChunk = false
+          }
+          output.write(buf, 0, read)
+        }
+        output.flush()
+      }
+    }
+    if (!tempCopy.exists() || tempCopy.length() <= 0L) {
+      tempCopy.delete()
+      return null
+    }
+    val ext = resolveCachedImageExtension(
+      displayNameOrPath = displayName ?: uri.lastPathSegment,
+      mimeType = mimeType,
+      headerBytes = header,
+    )
+    val outFile = File(outDir, "opened_image_${System.currentTimeMillis()}.$ext")
+    if (!tempCopy.renameTo(outFile)) {
+      tempCopy.copyTo(outFile, overwrite = true)
+      tempCopy.delete()
     }
     outFile.takeIf { it.exists() && it.length() > 0L }
   } catch (_: Throwable) {
@@ -1844,7 +1947,7 @@ internal fun PhotoViewerPageContent(
       }
     } else {
       val fullBitmap = withContext(Dispatchers.IO) {
-        GalleryEngine.decodeOrientedBitmapFromFile(photo.file)
+        GalleryEngine.decodeOrientedBitmapFromFile(photo.file, maxDimensionPx = 4096)
       }
       if (fullBitmap != null) {
         bitmap = fullBitmap

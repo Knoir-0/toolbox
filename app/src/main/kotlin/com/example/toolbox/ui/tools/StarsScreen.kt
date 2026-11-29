@@ -3244,10 +3244,21 @@ private fun BirthProfileEditDialog(
   val parsedMinute = if (hasExactTime) minuteText.trim().toIntOrNull() else 0
 
   val nameError = if (nameField.text.trim().isEmpty()) "Enter a profile name" else null
+  val maxDayForMonth = if (parsedYear != null && parsedMonth != null && parsedMonth in 1..12) {
+    StarsEngine.maxDaysInMonth(parsedYear, parsedMonth)
+  } else {
+    31
+  }
   val dateError = when {
     parsedYear == null || parsedYear !in 1900..2100 -> "Year must be between 1900 and 2100"
     parsedMonth == null || parsedMonth !in 1..12 -> "Month must be 1–12"
-    parsedDay == null || parsedDay !in 1..31 -> "Day must be 1–31"
+    parsedDay == null || parsedDay !in 1..maxDayForMonth -> {
+      if (parsedMonth == 2 && maxDayForMonth == 28 && parsedDay == 29) {
+        "$parsedYear is not a leap year (February has 28 days)"
+      } else {
+        "Day must be 1–$maxDayForMonth for month $parsedMonth"
+      }
+    }
     else -> null
   }
   val timeError = when {
@@ -3269,13 +3280,16 @@ private fun BirthProfileEditDialog(
     parsedHour,
     parsedMinute,
   ) {
+    val resolvedYear = (parsedYear ?: nowCalendar.get(Calendar.YEAR)).coerceIn(1900, 2100)
+    val resolvedMonth = (parsedMonth ?: (nowCalendar.get(Calendar.MONTH) + 1)).coerceIn(1, 12)
+    val resolvedMaxDay = StarsEngine.maxDaysInMonth(resolvedYear, resolvedMonth)
     BirthProfile(
       id = initialProfile.id,
       name = nameField.text.trim().ifEmpty { "Preview" },
       relationshipTag = relationshipTag,
-      birthYear = (parsedYear ?: nowCalendar.get(Calendar.YEAR)).coerceIn(1900, 2100),
-      birthMonth = (parsedMonth ?: (nowCalendar.get(Calendar.MONTH) + 1)).coerceIn(1, 12),
-      birthDay = (parsedDay ?: nowCalendar.get(Calendar.DAY_OF_MONTH)).coerceIn(1, 31),
+      birthYear = resolvedYear,
+      birthMonth = resolvedMonth,
+      birthDay = (parsedDay ?: nowCalendar.get(Calendar.DAY_OF_MONTH)).coerceIn(1, resolvedMaxDay),
       birthHour = (parsedHour ?: 12).coerceIn(0, 23),
       birthMinute = (parsedMinute ?: 0).coerceIn(0, 59),
       hasExactBirthTime = hasExactTime,

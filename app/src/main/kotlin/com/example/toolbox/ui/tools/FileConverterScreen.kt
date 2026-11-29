@@ -1333,6 +1333,8 @@ internal fun copyUriToTempSourceFile(
       return realFile
     }
   }
+  var createdImportDir: File? = null
+  var createdDstFile: File? = null
   return try {
     val contentResolver = context.contentResolver
     var displayName: String? = null
@@ -1359,15 +1361,25 @@ internal fun copyUriToTempSourceFile(
       val ext = inferExtensionFromMimeType(mime)
       if (!ext.isNullOrBlank()) "$baseName.$ext" else baseName
     }
-    val importDir = File(context.cacheDir, "converter_imports").apply { mkdirs() }
+    val baseImportDir = File(context.cacheDir, "converter_imports")
+    val uniqueBucket = "${Integer.toUnsignedString(uri.toString().hashCode(), 16)}_${System.nanoTime()}"
+    val importDir = File(baseImportDir, uniqueBucket).apply { mkdirs() }
+    createdImportDir = importDir
     val dstFile = File(importDir, safeName)
+    createdDstFile = dstFile
     contentResolver.openInputStream(uri)?.use { input ->
       FileOutputStream(dstFile).use { output ->
         input.copyTo(output)
       }
-    } ?: return null
-    dstFile.takeIf { it.exists() && it.length() > 0L }
+    } ?: run {
+      dstFile.delete()
+      importDir.delete()
+      return null
+    }
+    dstFile.takeIf { it.exists() }
   } catch (_: Exception) {
+    createdDstFile?.delete()
+    createdImportDir?.delete()
     null
   }
 }

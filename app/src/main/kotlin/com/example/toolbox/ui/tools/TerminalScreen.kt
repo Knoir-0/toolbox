@@ -160,6 +160,7 @@ fun TerminalScreen(
   DisposableEffect(controller) {
     onDispose {
       controller.stopAdbMdnsDiscovery()
+      controller.dispose()
     }
   }
 

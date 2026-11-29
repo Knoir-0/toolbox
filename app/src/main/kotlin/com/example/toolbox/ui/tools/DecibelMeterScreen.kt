@@ -57,11 +57,13 @@ import com.example.toolbox.ui.theme.currentHexagonIconButtons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -191,9 +193,12 @@ object DecibelMeterMath {
     calibrationOffsetDb: Float = 0f,
     fullScaleDbSpl: Double = 95.0,
   ): Float {
-    if (normalizedRms <= 1e-5) return MIN_DECIBEL_VALUE
+    if (!normalizedRms.isFinite() || normalizedRms <= 1e-5) return MIN_DECIBEL_VALUE
+    val safeOffset = if (calibrationOffsetDb.isFinite()) calibrationOffsetDb.toDouble() else 0.0
+    val safeFullScale = if (fullScaleDbSpl.isFinite()) fullScaleDbSpl else 95.0
     val dbfs = 20.0 * log10(normalizedRms.coerceIn(1e-5, 1.0))
-    val estimatedSpl = (fullScaleDbSpl + dbfs + calibrationOffsetDb).toFloat()
+    val estimatedSpl = (safeFullScale + dbfs + safeOffset).toFloat()
+    if (!estimatedSpl.isFinite()) return MIN_DECIBEL_VALUE
     return estimatedSpl.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
   }
 
@@ -204,10 +209,15 @@ object DecibelMeterMath {
     previousDb: Float,
     targetDb: Float,
     alpha: Float = 0.32f,
+    hasPreviousReading: Boolean = previousDb > 0.01f,
   ): Float {
-    val clampedAlpha = alpha.coerceIn(0.01f, 1f)
-    if (previousDb <= 0.01f) return targetDb.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
-    val blended = previousDb * (1f - clampedAlpha) + targetDb * clampedAlpha
+    val safeTarget = if (targetDb.isFinite()) targetDb.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE) else MIN_DECIBEL_VALUE
+    if (!hasPreviousReading || !previousDb.isFinite()) {
+      return safeTarget
+    }
+    val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0.01f, 1f) else 0.32f
+    val safePrev = previousDb.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
+    val blended = safePrev * (1f - safeAlpha) + safeTarget * safeAlpha
     return blended.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
   }
 
@@ -215,7 +225,7 @@ object DecibelMeterMath {
    * Classifies a decibel reading into a [NoiseLevelCategory].
    */
   fun classifyNoiseLevel(db: Float): NoiseLevelCategory {
-    val clamped = db.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
+    val clamped = if (db.isFinite()) db.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE) else MIN_DECIBEL_VALUE
     return when {
       clamped < 40f -> NoiseLevelCategory.QUIET
       clamped < 65f -> NoiseLevelCategory.MODERATE
@@ -229,7 +239,7 @@ object DecibelMeterMath {
    * Formats a decibel value to one decimal place (e.g., `"42.5 dB"`).
    */
   fun formatDb(db: Float, includeUnit: Boolean = true): String {
-    val clamped = db.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
+    val clamped = if (db.isFinite()) db.coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE) else MIN_DECIBEL_VALUE
     val number = String.format(Locale.US, "%.1f", clamped)
     return if (includeUnit) "$number dB" else number
   }
@@ -238,7 +248,8 @@ object DecibelMeterMath {
    * Formats a signed calibration offset (e.g., `"+2.5 dB"` or `"-1.0 dB"`).
    */
   fun formatCalibrationOffset(offsetDb: Float): String {
-    val rounded = (offsetDb * 2f).roundToInt() / 2f
+    val safeOffset = if (offsetDb.isFinite()) offsetDb else 0f
+    val rounded = (safeOffset * 2f).roundToInt() / 2f
     val sign = if (rounded >= 0f) "+" else ""
     return String.format(Locale.US, "%s%.1f dB", sign, rounded)
   }
@@ -282,11 +293,12 @@ fun DecibelMeterScreen(
     mutableFloatStateOf(if (isInspectionMode && initialDecibels == 0f) 68.4f else initialDecibels)
   }
   var sumDb by rememberSaveable {
-    mutableFloatStateOf(if (isInspectionMode && initialDecibels == 0f) 46.5f else initialDecibels)
+    mutableDoubleStateOf(if (isInspectionMode && initialDecibels == 0f) 46.5 else initialDecibels.toDouble())
   }
   var sampleCount by rememberSaveable {
     mutableIntStateOf(if (isInspectionMode || initialDecibels > 0f) 1 else 0)
   }
+  val currentCalibrationOffsetDb by rememberUpdatedState(calibrationOffsetDb)
 
   val history = remember {
     mutableStateListOf<Float>().apply {
@@ -298,18 +310,30 @@ fun DecibelMeterScreen(
     }
   }
 
+  fun applyCalibrationDelta(delta: Float) {
+    if (delta == 0f || sampleCount <= 0) return
+    currentDb = (currentDb + delta).coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
+    minDb = (minDb + delta).coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
+    maxDb = (maxDb + delta).coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
+    sumDb = (sumDb + delta.toDouble() * sampleCount)
+      .coerceIn(0.0, MAX_DECIBEL_VALUE.toDouble() * sampleCount)
+    for (idx in history.indices) {
+      history[idx] = (history[idx] + delta).coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE)
+    }
+  }
+
   fun resetStats() {
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     currentDb = 0f
     minDb = 0f
     maxDb = 0f
-    sumDb = 0f
+    sumDb = 0.0
     sampleCount = 0
     history.clear()
   }
 
   // Live microphone audio capture and dB SPL calculation loop
-  LaunchedEffect(hasMicPermission, isPaused, calibrationOffsetDb, isInspectionMode) {
+  LaunchedEffect(hasMicPermission, isPaused, isInspectionMode) {
     if (!hasMicPermission || isPaused || isInspectionMode) {
       return@LaunchedEffect
     }
@@ -339,6 +363,7 @@ fun DecibelMeterScreen(
         audioRecord.startRecording()
         val buffer = ShortArray(windowSize)
         var smoothed = currentDb
+        var hasReading = sampleCount > 0
 
         while (isActive) {
           val read = audioRecord.read(buffer, 0, buffer.size)
@@ -346,20 +371,25 @@ fun DecibelMeterScreen(
             val rms = DecibelMeterMath.calculateNormalizedRms(buffer, read)
             val rawDb = DecibelMeterMath.rmsToDecibels(
               normalizedRms = rms,
-              calibrationOffsetDb = calibrationOffsetDb,
+              calibrationOffsetDb = currentCalibrationOffsetDb,
             )
-            smoothed = DecibelMeterMath.smoothDecibels(smoothed, rawDb)
+            smoothed = DecibelMeterMath.smoothDecibels(
+              previousDb = smoothed,
+              targetDb = rawDb,
+              hasPreviousReading = hasReading,
+            )
+            hasReading = true
             withContext(Dispatchers.Main) {
               currentDb = smoothed
               if (sampleCount == 0) {
                 minDb = smoothed
                 maxDb = smoothed
-                sumDb = smoothed
+                sumDb = smoothed.toDouble()
                 sampleCount = 1
               } else {
                 if (smoothed < minDb) minDb = smoothed
                 if (smoothed > maxDb) maxDb = smoothed
-                sumDb += smoothed
+                sumDb += smoothed.toDouble()
                 sampleCount++
               }
               if (history.size >= HISTORY_MAX_POINTS) {
@@ -385,7 +415,7 @@ fun DecibelMeterScreen(
     }
   }
 
-  val avgDb = if (sampleCount > 0) (sumDb / sampleCount).coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE) else 0f
+  val avgDb = if (sampleCount > 0) (sumDb / sampleCount).toFloat().coerceIn(MIN_DECIBEL_VALUE, MAX_DECIBEL_VALUE) else 0f
   val category = DecibelMeterMath.classifyNoiseLevel(currentDb)
 
   Column(
@@ -756,7 +786,9 @@ fun DecibelMeterScreen(
                     modifier = Modifier
                       .clip(resetPillShape)
                       .clickable {
+                        val delta = 0f - calibrationOffsetDb
                         calibrationOffsetDb = 0f
+                        applyCalibrationDelta(delta)
                       }
                       .testTag("decibel_calibration_reset"),
                   ) {
@@ -775,8 +807,11 @@ fun DecibelMeterScreen(
             DecibelSlimDotSlider(
               value = calibrationOffsetDb,
               onValueChange = { raw ->
-                calibrationOffsetDb = ((raw * 2f).roundToInt() / 2f)
+                val nextOffset = ((raw * 2f).roundToInt() / 2f)
                   .coerceIn(MIN_CALIBRATION_OFFSET_DB, MAX_CALIBRATION_OFFSET_DB)
+                val delta = nextOffset - calibrationOffsetDb
+                calibrationOffsetDb = nextOffset
+                applyCalibrationDelta(delta)
               },
               valueRange = MIN_CALIBRATION_OFFSET_DB..MAX_CALIBRATION_OFFSET_DB,
               modifier = Modifier

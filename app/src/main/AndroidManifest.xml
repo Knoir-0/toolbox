@@ -765,6 +765,9 @@
             <intent-filter>
                 <action android:name="com.example.toolbox.ACTION_TODO_SCHEDULE_ALARM" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
@@ -774,6 +777,9 @@
             <intent-filter>
                 <action android:name="com.example.toolbox.ACTION_CALENDAR_EVENT_ALARM" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
@@ -869,6 +875,7 @@
                 <action android:name="com.example.toolbox.notes.ACTION_WIDGET_ITEM_CLICK" />
                 <action android:name="com.example.toolbox.notes.ACTION_WIDGET_OPEN_NEW_NOTE" />
                 <action android:name="com.example.toolbox.notes.ACTION_WIDGET_OPEN_NEW_CHECKLIST" />
+                <action android:name="com.example.toolbox.notes.ACTION_WIDGET_CYCLE_VIEW_MODE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -1070,6 +1077,8 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.example.toolbox.elements.ACTION_WIDGET_REFRESH" />
+                <action android:name="com.example.toolbox.elements.ACTION_WIDGET_SELECT_ELEMENT" />
+                <action android:name="com.example.toolbox.elements.ACTION_WIDGET_SHOW_TABLE" />
                 <action android:name="com.example.toolbox.elements.ACTION_WIDGET_PREV_ELEMENT" />
                 <action android:name="com.example.toolbox.elements.ACTION_WIDGET_NEXT_ELEMENT" />
                 <action android:name="com.example.toolbox.elements.ACTION_WIDGET_RANDOM_ELEMENT" />

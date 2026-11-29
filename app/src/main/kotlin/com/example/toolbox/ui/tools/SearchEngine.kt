@@ -471,6 +471,44 @@ object SearchEngine {
     ),
   )
 
+  private fun queryDeviceCalendarEventsForSearch(
+    context: Context,
+    repository: CalendarRepository,
+    years: Set<Int>,
+    recordUsage: Boolean = false,
+  ): List<CalendarEvent> {
+    if (years.isEmpty()) return emptyList()
+    if (!repository.getSyncDeviceCalendars()) return emptyList()
+    if (!DeviceCalendarHelper.hasReadPermission(context)) return emptyList()
+
+    val calendars = DeviceCalendarHelper.queryDeviceCalendars(
+      context = context,
+      recordUsage = false,
+      tool = Tool.SEARCH,
+    )
+    if (calendars.isEmpty()) return emptyList()
+    val enabledIds = CalendarEngine.resolveActiveDeviceCalendarIds(
+      availableCalendars = calendars,
+      storedEnabledIds = repository.getEnabledDeviceCalendarIds(),
+    )
+    if (enabledIds.isEmpty()) return emptyList()
+
+    val minYear = years.minOrNull() ?: return emptyList()
+    val maxYear = years.maxOrNull() ?: minYear
+    val rangeStart = CalendarDay(minYear, 1, 1).plusDays(-7).toStartOfDayMillis()
+    val rangeEnd = CalendarDay(maxYear, 12, 31).plusDays(7).toEndOfDayMillis()
+    return DeviceCalendarHelper.queryEventsInRange(
+      context = context,
+      rangeStartMillis = rangeStart,
+      rangeEndMillis = rangeEnd,
+      calendarsById = calendars.associateBy { it.id },
+      enabledCalendarIds = enabledIds,
+      favoriteKeys = repository.getFavoriteEventKeys(),
+      recordUsage = recordUsage,
+      tool = Tool.SEARCH,
+    )
+  }
+
   /**
    * Builds [SearchDataSources] wired to Android [SharedPreferences] for the given [context].
    */
@@ -478,14 +516,15 @@ object SearchEngine {
     context: Context,
     hiddenTools: Set<Tool> = emptySet(),
     usageCounts: Map<Tool, Int> = emptyMap(),
+    recordUsage: Boolean = false,
   ): SearchDataSources {
     val calRepo = SharedPreferencesCalendarRepository(context)
     val currentYear = CalendarDay.today().year
-    val deviceEvents = DeviceCalendarHelper.queryEventsForYears(
+    val deviceEvents = queryDeviceCalendarEventsForSearch(
       context = context,
-      years = setOf(currentYear, currentYear + 1),
       repository = calRepo,
-      tool = Tool.SEARCH,
+      years = setOf(currentYear, currentYear + 1),
+      recordUsage = recordUsage,
     )
     return SearchDataSources(
       notesRepository = SharedPreferencesNotesRepository(context),
@@ -759,17 +798,26 @@ object SearchEngine {
   }
 
   private val UNIT_CONVERSION_REGEX = Regex(
-    pattern = "^\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*([a-zA-Z°/]+)(?:\\s+(?:to|in|as|->|→)\\s+([a-zA-Z°/]+))?\\s*$",
+    pattern = "^\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*(fl\\s+oz|[a-zA-Z°/]+)(?:\\s+(?:to|in|as|->|→)\\s+(fl\\s+oz|[a-zA-Z°/]+))?\\s*$",
     option = RegexOption.IGNORE_CASE,
   )
 
   private fun findMeasurementUnit(token: String): MeasurementUnit? {
-    val cleaned = token.trim().lowercase(Locale.ROOT).removePrefix("°")
-    if (cleaned.isEmpty()) return null
+    val normalizedWhitespace = token.trim().replace(Regex("\\s+"), " ")
+    val exactSymbolCandidate = normalizedWhitespace.removePrefix("°")
+    if (exactSymbolCandidate.isEmpty()) return null
     val allUnits = UnitCategory.entries.flatMap { cat -> UnitCatalog.unitsFor(cat) }
+
+    // Check exact case-sensitive symbol first so B vs b, KB vs kb, MB vs Mb, GB vs Gb, TB vs Tb never collide
+    allUnits.firstOrNull { u ->
+      u.symbol.removePrefix("°") == exactSymbolCandidate
+    }?.let { return it }
+
+    val cleaned = exactSymbolCandidate.lowercase(Locale.ROOT)
 
     allUnits.firstOrNull { u ->
       u.symbol.lowercase(Locale.ROOT).removePrefix("°") == cleaned ||
+        u.id.lowercase(Locale.ROOT) == cleaned ||
         u.name.lowercase(Locale.ROOT) == cleaned ||
         "${u.name.lowercase(Locale.ROOT)}s" == cleaned
     }?.let { return it }
@@ -812,14 +860,18 @@ object SearchEngine {
       "liters" to "L",
       "milliliter" to "mL",
       "milliliters" to "mL",
+      "floz" to "fl oz",
+      "fluid ounce" to "fl oz",
+      "fluid ounces" to "fl oz",
       "gallon" to "gal",
       "gallons" to "gal",
     )
     val mappedSymbol = aliasMap[cleaned] ?: return null
-    return allUnits.firstOrNull { it.symbol.equals(mappedSymbol, ignoreCase = true) }
+    return allUnits.firstOrNull { it.symbol == mappedSymbol }
+      ?: allUnits.firstOrNull { it.symbol.equals(mappedSymbol, ignoreCase = true) }
   }
 
-  private fun evaluateLiveUnitConversion(rawQuery: String): List<SearchResultItem> {
+  internal fun evaluateLiveUnitConversion(rawQuery: String): List<SearchResultItem> {
     val match = UNIT_CONVERSION_REGEX.matchEntire(rawQuery) ?: return emptyList()
     val amount = match.groupValues[1].toDoubleOrNull() ?: return emptyList()
     val fromToken = match.groupValues[2]
@@ -831,37 +883,38 @@ object SearchEngine {
 
     if (toToken.isNotBlank()) {
       val toUnit = findMeasurementUnit(toToken)
-      if (toUnit != null && toUnit.category == fromUnit.category) {
-        val converted = UnitCatalog.convert(amount, fromUnit, toUnit)
-        val convertedFormatted = UnitCatalog.formatNumber(converted)
-        val allPeers = categoryUnits
-          .filter { it != fromUnit }
-          .map { peer ->
-            SearchResultDetailRow(
-              label = "${peer.name} (${peer.symbol})",
-              value = "${UnitCatalog.formatNumber(UnitCatalog.convert(amount, fromUnit, peer))} ${peer.symbol}",
-            )
-          }
-        return listOf(
-          SearchResultItem(
-            id = "live_unit_${fromUnit.symbol}_${toUnit.symbol}_$amountFormatted",
-            title = "$amountFormatted ${fromUnit.symbol} = $convertedFormatted ${toUnit.symbol}",
-            subtitle = "${fromUnit.category.label} Conversion • ${fromUnit.name} to ${toUnit.name}",
-            snippet = "Converted using ${Tool.UNIT_CONVERTER.title} (${fromUnit.category.label}).",
-            badgeLabel = "Instant Conversion",
-            tool = Tool.UNIT_CONVERTER,
-            resultType = SearchResultType.LIVE_CONVERSION,
-            categoryFilter = SearchCategoryFilter.MATH,
-            score = 515,
-            copyableValue = "$convertedFormatted ${toUnit.symbol}",
-            detailRows = listOf(
-              SearchResultDetailRow("Input", "$amountFormatted ${fromUnit.name} (${fromUnit.symbol})"),
-              SearchResultDetailRow("Converted", "$convertedFormatted ${toUnit.name} (${toUnit.symbol})"),
-              SearchResultDetailRow("Category", fromUnit.category.label),
-            ) + allPeers,
-          )
-        )
+      if (toUnit == null || toUnit.category != fromUnit.category) {
+        return emptyList()
       }
+      val converted = UnitCatalog.convert(amount, fromUnit, toUnit)
+      val convertedFormatted = UnitCatalog.formatNumber(converted)
+      val allPeers = categoryUnits
+        .filter { it != fromUnit }
+        .map { peer ->
+          SearchResultDetailRow(
+            label = "${peer.name} (${peer.symbol})",
+            value = "${UnitCatalog.formatNumber(UnitCatalog.convert(amount, fromUnit, peer))} ${peer.symbol}",
+          )
+        }
+      return listOf(
+        SearchResultItem(
+          id = "live_unit_${fromUnit.symbol}_${toUnit.symbol}_$amountFormatted",
+          title = "$amountFormatted ${fromUnit.symbol} = $convertedFormatted ${toUnit.symbol}",
+          subtitle = "${fromUnit.category.label} Conversion • ${fromUnit.name} to ${toUnit.name}",
+          snippet = "Converted using ${Tool.UNIT_CONVERTER.title} (${fromUnit.category.label}).",
+          badgeLabel = "Instant Conversion",
+          tool = Tool.UNIT_CONVERTER,
+          resultType = SearchResultType.LIVE_CONVERSION,
+          categoryFilter = SearchCategoryFilter.MATH,
+          score = 515,
+          copyableValue = "$convertedFormatted ${toUnit.symbol}",
+          detailRows = listOf(
+            SearchResultDetailRow("Input", "$amountFormatted ${fromUnit.name} (${fromUnit.symbol})"),
+            SearchResultDetailRow("Converted", "$convertedFormatted ${toUnit.name} (${toUnit.symbol})"),
+            SearchResultDetailRow("Category", fromUnit.category.label),
+          ) + allPeers,
+        )
+      )
     }
 
     val peers = categoryUnits.filter { it != fromUnit }

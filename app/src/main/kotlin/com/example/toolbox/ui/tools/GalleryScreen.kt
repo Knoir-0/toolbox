@@ -817,7 +817,7 @@ fun GalleryScreen(
     if (isInspection) null else GalleryEngine.getDefaultIndexCacheFile(context)
   }
   var photoIndexMap by remember {
-    mutableStateOf(GalleryEngine.loadIndexCacheFromDisk(indexCacheFile))
+    mutableStateOf(GalleryEngine.ensureIndexCacheLoaded(indexCacheFile))
   }
   var isIndexingPhotos by remember { mutableStateOf(false) }
   var indexedProgressCount by remember { mutableIntStateOf(0) }
@@ -2614,6 +2614,7 @@ fun GalleryScreen(
       initialPhoto = photo,
       photoIndexMap = photoIndexMap,
       onPhotoIndexed = { entry ->
+        GalleryEngine.putCachedPhotoIndex(entry)
         val updatedMap = photoIndexMap + (entry.path to entry)
         photoIndexMap = updatedMap
         galleryScope.launch(Dispatchers.IO) {

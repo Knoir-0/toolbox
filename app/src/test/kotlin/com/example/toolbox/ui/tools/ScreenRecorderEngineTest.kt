@@ -167,6 +167,132 @@ class ScreenRecorderEngineTest {
   }
 
   @Test
+  fun filenameAudioSourceRoundTrip_coversAllSourcesAndReservedAppNames() {
+    val fixedEpochMs = 1_700_000_000_000L
+    val apps: List<RecordableAppTarget?> = listOf(
+      null,
+      RecordableAppTarget("com.example.chrome", "Chrome"),
+      RecordableAppTarget("com.samsung.devicecare", "Device Care"),
+      RecordableAppTarget("com.example.both", "Both Worlds"),
+      RecordableAppTarget("com.example.mytv", "My Device Both"),
+      RecordableAppTarget("com.example.muted", "Muted Player"),
+      RecordableAppTarget("com.example.mic", "Mic Test"),
+    )
+    for (source in ScreenAudioSource.entries) {
+      for (app in apps) {
+        val name = ScreenRecorderEngine.generateTimestampedFileName(
+          targetApp = app,
+          audioSource = source,
+          epochMs = fixedEpochMs,
+        )
+        assertEquals(
+          "source round-trip for $name",
+          source,
+          ScreenRecorderEngine.inferAudioSourceFromFileName(name),
+        )
+        assertEquals(
+          "app label round-trip for $name",
+          app?.label,
+          ScreenRecorderEngine.inferTargetAppLabelFromFileName(name),
+        )
+        // Collision-suffixed variants must classify identically
+        val suffixed = name.removeSuffix(".mp4") + "_2.mp4"
+        assertEquals(source, ScreenRecorderEngine.inferAudioSourceFromFileName(suffixed))
+      }
+    }
+
+    val mutedName = ScreenRecorderEngine.generateTimestampedFileName(
+      audioSource = ScreenAudioSource.MUTE,
+      epochMs = fixedEpochMs,
+    )
+    assertTrue(mutedName.startsWith("Screen_Muted_"))
+  }
+
+  @Test
+  fun candidateAudioSources_excludeRemoteSubmixAndNeverUseMicForDeviceAudio() {
+    val remoteSubmix = android.media.MediaRecorder.AudioSource.REMOTE_SUBMIX
+    for (sdk in listOf(24, 28, 29, 34, 35)) {
+      for (source in ScreenAudioSource.entries) {
+        val candidates = ScreenRecorderEngine.candidateAudioSources(source, sdkInt = sdk)
+        assertFalse("$source@$sdk contains REMOTE_SUBMIX", candidates.contains(remoteSubmix))
+      }
+      assertTrue(
+        ScreenRecorderEngine.candidateAudioSources(ScreenAudioSource.DEVICE_AUDIO, sdkInt = sdk).isEmpty(),
+      )
+      assertTrue(
+        ScreenRecorderEngine.candidateAudioSources(ScreenAudioSource.MUTE, sdkInt = sdk).isEmpty(),
+      )
+      assertTrue(
+        ScreenRecorderEngine.candidateAudioSources(ScreenAudioSource.MICROPHONE, sdkInt = sdk)
+          .contains(android.media.MediaRecorder.AudioSource.MIC),
+      )
+      assertTrue(
+        ScreenRecorderEngine.candidateAudioSources(ScreenAudioSource.DEVICE_AND_MIC, sdkInt = sdk).isNotEmpty(),
+      )
+    }
+  }
+
+  @Test
+  fun resolutionDimensions_swapForLandscapeAndKeepPortraitPresets() {
+    for (preset in ScreenResolutionPreset.entries) {
+      val (pw, ph) = ScreenRecorderEngine.resolveCaptureDimensions(preset, landscape = false)
+      val (lw, lh) = ScreenRecorderEngine.resolveCaptureDimensions(preset, landscape = true)
+      assertTrue(pw < ph)
+      assertTrue(lw > lh)
+      assertEquals(pw, lh)
+      assertEquals(ph, lw)
+      assertEquals(0, pw % 2)
+      assertEquals(0, ph % 2)
+    }
+    assertEquals(1080 to 1920, ScreenResolutionPreset.P1080.dimensionsFor(landscape = false))
+    assertEquals(1920 to 1080, ScreenResolutionPreset.P1080.dimensionsFor(landscape = true))
+    assertEquals(1280 to 720, ScreenResolutionPreset.P720.dimensionsFor(landscape = true))
+    assertEquals(854 to 480, ScreenResolutionPreset.P480.dimensionsFor(landscape = true))
+    // Existing preset values unchanged
+    assertEquals(1080, ScreenResolutionPreset.P1080.widthPx)
+    assertEquals(1920, ScreenResolutionPreset.P1080.heightPx)
+    // Null context is treated as portrait
+    assertFalse(ScreenRecorderEngine.isLandscape(null))
+  }
+
+  @Test
+  fun writeFallbackMp4File_writesFtypMoovMvhdAndMdatBoxes() {
+    val tempDir = Files.createTempDirectory("screen_rec_moov_test").toFile()
+    try {
+      val outFile = java.io.File(tempDir, "Screen_20231114_221320.mp4")
+      ScreenRecorderEngine.writeFallbackMp4File(outputFile = outFile, durationMs = 3_000L)
+      val bytes = outFile.readBytes()
+
+      // Walk top-level boxes
+      val topLevel = mutableListOf<Pair<String, Int>>()
+      var offset = 0
+      while (offset + 8 <= bytes.size) {
+        val size = java.nio.ByteBuffer.wrap(bytes, offset, 4).int
+        val type = String(bytes, offset + 4, 4, Charsets.US_ASCII)
+        assertTrue("box $type has invalid size $size", size >= 8 && offset + size <= bytes.size)
+        topLevel += type to offset
+        offset += size
+      }
+      assertEquals(bytes.size, offset)
+      val types = topLevel.map { it.first }
+      assertEquals("ftyp", types.first())
+      assertTrue(types.contains("moov"))
+      assertTrue(types.contains("mdat"))
+
+      val moovOffset = topLevel.first { it.first == "moov" }.second
+      val mvhdType = String(bytes, moovOffset + 12, 4, Charsets.US_ASCII)
+      assertEquals("mvhd", mvhdType)
+      val buf = java.nio.ByteBuffer.wrap(bytes)
+      val timescale = buf.getInt(moovOffset + 8 + 8 + 4 + 4 + 4)
+      val duration = buf.getInt(moovOffset + 8 + 8 + 4 + 4 + 4 + 4)
+      assertEquals(1000, timescale)
+      assertEquals(3_000, duration)
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
   fun screenRecorderWidgets_resolvesStateMapsQuickActionsAndSupportsHexagonify() {
     val state = ScreenRecorderWidgets.resolveWidgetState(context = null)
     assertEquals("Screen Recorder", state.title)

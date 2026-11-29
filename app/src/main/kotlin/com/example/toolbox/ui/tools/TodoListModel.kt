@@ -116,6 +116,26 @@ data class TodoSubTask(
   }
 }
 
+data class FlattenedTodoSubTask(
+  val subtask: TodoSubTask,
+  val depth: Int,
+)
+
+fun flattenTodoSubTasks(
+  subtasks: List<TodoSubTask>,
+  depth: Int = 0,
+): List<FlattenedTodoSubTask> {
+  if (subtasks.isEmpty()) return emptyList()
+  val result = mutableListOf<FlattenedTodoSubTask>()
+  for (sub in subtasks) {
+    result.add(FlattenedTodoSubTask(sub, depth))
+    if (sub.subtasks.isNotEmpty()) {
+      result.addAll(flattenTodoSubTasks(sub.subtasks, depth + 1))
+    }
+  }
+  return result
+}
+
 /**
  * Maximum future schedule horizon (24 hours in milliseconds) for a scheduled task to remain visible
  * in the main tasks view. Tasks scheduled further than 24 hours in the future are hidden from the
@@ -244,26 +264,126 @@ data class TodoRecurrenceRule(
 
   /**
    * Computes the next scheduled timestamp after completing [task] at [nowMillis], preserving the
-   * task's scheduled time-of-day when weekday or monthly-weekday rules are configured.
+   * task's scheduled `(hourOfDay, minute)` for daily, weekly, weekday, monthly, and yearly rules
+   * while stepping forward from [TodoItem.scheduledAtMillis] until strictly `> nowMillis`.
    */
   fun nextOccurrenceForTaskCompletion(
     task: TodoItem,
     nowMillis: Long = System.currentTimeMillis(),
   ): Long {
-    val scheduledAt = task.scheduledAtMillis
-    if (
-      scheduledAt != null &&
-      (normalizedDaysOfWeek.isNotEmpty() || monthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY)
-    ) {
-      val schedCal = Calendar.getInstance().apply { timeInMillis = scheduledAt }
-      val schedHour = schedCal.get(Calendar.HOUR_OF_DAY)
-      val schedMin = schedCal.get(Calendar.MINUTE)
-      val baseDateMillis = maxOf(nowMillis, scheduledAt)
-      val baseDay = CalendarDay.fromMillis(baseDateMillis)
-      val anchoredMillis = baseDay.withTime(schedHour, schedMin)
-      return nextScheduledAtMillis(anchoredMillis)
+    val scheduledAt = task.scheduledAtMillis ?: return nextScheduledAtMillis(nowMillis)
+    if (unit == TodoRecurrenceUnit.MINUTE || unit == TodoRecurrenceUnit.HOUR) {
+      val baseMillis = maxOf(nowMillis, scheduledAt)
+      return nextScheduledAtMillis(baseMillis)
     }
-    return nextScheduledAtMillis(nowMillis)
+    val isRelativeDurationPreset = !isCustomConfigured &&
+      !presetLabel.isNullOrBlank() &&
+      presetLabel !in setOf("1 day", "1 wk", "1 mo")
+    if (isRelativeDurationPreset) {
+      val baseMillis = maxOf(nowMillis, scheduledAt)
+      return nextScheduledAtMillis(baseMillis)
+    }
+
+    val schedCal = Calendar.getInstance().apply { timeInMillis = scheduledAt }
+    val schedHour = schedCal.get(Calendar.HOUR_OF_DAY)
+    val schedMin = schedCal.get(Calendar.MINUTE)
+    val startAnchorDay = CalendarDay.fromCalendar(schedCal)
+    val anchoredStartMillis = startAnchorDay.withTime(schedHour, schedMin)
+    val safeInterval = interval.coerceAtLeast(1)
+
+    return when {
+      unit == TodoRecurrenceUnit.DAY -> {
+        var stepCount = 1
+        if (nowMillis > anchoredStartMillis) {
+          val approxDays = ((nowMillis - anchoredStartMillis) / 86_400_000L).toInt()
+          val skippedCycles = (approxDays / safeInterval) - 1
+          if (skippedCycles > 0) {
+            stepCount += skippedCycles
+          }
+        }
+        var candidate = startAnchorDay.plusDays(safeInterval * stepCount).withTime(schedHour, schedMin)
+        while (candidate <= nowMillis) {
+          stepCount++
+          candidate = startAnchorDay.plusDays(safeInterval * stepCount).withTime(schedHour, schedMin)
+        }
+        candidate
+      }
+      unit == TodoRecurrenceUnit.WEEK && normalizedDaysOfWeek.isEmpty() -> {
+        val stepDays = safeInterval * 7
+        var stepCount = 1
+        if (nowMillis > anchoredStartMillis) {
+          val approxDays = ((nowMillis - anchoredStartMillis) / 86_400_000L).toInt()
+          val skippedCycles = (approxDays / stepDays) - 1
+          if (skippedCycles > 0) {
+            stepCount += skippedCycles
+          }
+        }
+        var candidate = startAnchorDay.plusDays(stepDays * stepCount).withTime(schedHour, schedMin)
+        while (candidate <= nowMillis) {
+          stepCount++
+          candidate = startAnchorDay.plusDays(stepDays * stepCount).withTime(schedHour, schedMin)
+        }
+        candidate
+      }
+      unit == TodoRecurrenceUnit.MONTH && monthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH -> {
+        var stepCount = 1
+        if (nowMillis > anchoredStartMillis) {
+          val nowDay = CalendarDay.fromMillis(nowMillis)
+          val monthsDiff = (nowDay.year - startAnchorDay.year) * 12 + (nowDay.month - startAnchorDay.month)
+          val skippedCycles = (monthsDiff / safeInterval) - 1
+          if (skippedCycles > 0) {
+            stepCount += skippedCycles
+          }
+        }
+        var candidate = startAnchorDay.plusMonths(safeInterval * stepCount).withTime(schedHour, schedMin)
+        while (candidate <= nowMillis) {
+          stepCount++
+          candidate = startAnchorDay.plusMonths(safeInterval * stepCount).withTime(schedHour, schedMin)
+        }
+        candidate
+      }
+      unit == TodoRecurrenceUnit.YEAR -> {
+        var stepCount = 1
+        if (nowMillis > anchoredStartMillis) {
+          val nowDay = CalendarDay.fromMillis(nowMillis)
+          val yearsDiff = nowDay.year - startAnchorDay.year
+          val skippedCycles = (yearsDiff / safeInterval) - 1
+          if (skippedCycles > 0) {
+            stepCount += skippedCycles
+          }
+        }
+        fun yearCandidate(cycles: Int): Long {
+          val cal = Calendar.getInstance().apply {
+            timeInMillis = anchoredStartMillis
+            add(Calendar.YEAR, safeInterval * cycles)
+          }
+          return CalendarDay.fromCalendar(cal).withTime(schedHour, schedMin)
+        }
+        var candidate = yearCandidate(stepCount)
+        while (candidate <= nowMillis) {
+          stepCount++
+          candidate = yearCandidate(stepCount)
+        }
+        candidate
+      }
+      else -> {
+        var cursor = anchoredStartMillis
+        if (
+          unit == TodoRecurrenceUnit.WEEKDAYS &&
+          safeInterval == 1 &&
+          nowMillis - cursor > 30L * 86_400_000L
+        ) {
+          cursor = CalendarDay.fromMillis(nowMillis).plusDays(-1).withTime(schedHour, schedMin)
+        }
+        var candidate = CalendarDay.fromMillis(nextScheduledAtMillis(cursor)).withTime(schedHour, schedMin)
+        var guard = 0
+        while (candidate <= nowMillis && guard < 10_000) {
+          candidate = CalendarDay.fromMillis(nextScheduledAtMillis(candidate)).withTime(schedHour, schedMin)
+          guard++
+        }
+        candidate
+      }
+    }
   }
 
   /**
@@ -630,10 +750,12 @@ data class TodoItem(
     if (trimmedNotes.isNotEmpty()) {
       parts.add(trimmedNotes)
     }
-    if (subtasks.isNotEmpty()) {
-      val subtasksText = subtasks.joinToString("\n") { sub ->
+    val flattened = flattenTodoSubTasks(subtasks)
+    if (flattened.isNotEmpty()) {
+      val subtasksText = flattened.joinToString("\n") { (sub, depth) ->
+        val indent = "  ".repeat(depth.coerceAtLeast(0))
         val prefix = if (sub.isCompleted) "✓" else "•"
-        "$prefix ${sub.title}"
+        "$indent$prefix ${sub.title}"
       }
       parts.add(subtasksText)
     }
@@ -822,6 +944,7 @@ class InMemoryTodoListRepository(
   todoFile: File? = null,
   private val todoDirectory: File? = null,
   initialTodoFolderGranted: Boolean = true,
+  private val currentDateProvider: () -> String = { getTodayDateKey() },
 ) : TodoListRepository {
   private val tasks = initialTasks.toMutableList()
   private val completedTasksList = initialCompletedTasks.toMutableList()
@@ -868,7 +991,12 @@ class InMemoryTodoListRepository(
     this.tasks.addAll(tasks)
     val file = resolvedTodoFile
     if (file != null) {
-      TodoListEngine.saveTodoListToTextFile(file, this.tasks, this.completedTasksList)
+      val activeCompleted = if (completedDate == currentDateProvider()) {
+        this.completedTasksList.toList()
+      } else {
+        emptyList()
+      }
+      TodoListEngine.saveTodoListToTextFile(file, this.tasks, activeCompleted)
     }
   }
 
@@ -949,6 +1077,8 @@ class SharedPreferencesTodoListRepository(
   todoFile: File? = null,
   private val todoDirectory: File? = null,
   private val hasExplicitTodoFile: Boolean = todoFile != null || todoDirectory != null,
+  private val appPrivateRoots: List<File> = emptyList(),
+  private val currentDateProvider: () -> String = { getTodayDateKey() },
 ) : TodoListRepository {
 
   private val resolvedTodoFile: File? = when {
@@ -976,6 +1106,7 @@ class SharedPreferencesTodoListRepository(
     todoFile = TodoListEngine.getDefaultTodoTextFile(context),
     todoDirectory = TodoListEngine.getDefaultTodoDirectory(context),
     hasExplicitTodoFile = false,
+    appPrivateRoots = NotesEngine.resolveAppPrivateRoots(context),
   )
 
   constructor(context: Context, todoFile: File) : this(
@@ -983,6 +1114,7 @@ class SharedPreferencesTodoListRepository(
     todoFile = if (todoFile.isDirectory) File(todoFile, TODO_LIST_TEXT_FILE_NAME) else todoFile,
     todoDirectory = if (todoFile.isDirectory) todoFile else todoFile.parentFile,
     hasExplicitTodoFile = true,
+    appPrivateRoots = NotesEngine.resolveAppPrivateRoots(context),
   )
 
   private fun parseTasksJson(jsonString: String?): List<TodoItem> {
@@ -1013,7 +1145,8 @@ class SharedPreferencesTodoListRepository(
           if (file.exists()) {
             return TodoListEngine.loadTodoListFromTextFile(file).tasks
           }
-        } else if (!hasExplicitTodoFile && file.exists()) {
+        } else if (!hasExplicitTodoFile && file.exists() && NotesEngine.isInsideAppPrivateStorage(file, appPrivateRoots)) {
+          // Only remove stale managed to-do.text inside app-private fallback storage; never delete external user files!
           try {
             file.delete()
           } catch (_: Throwable) {}
@@ -1022,8 +1155,14 @@ class SharedPreferencesTodoListRepository(
       return emptyList()
     }
 
+    val todayKey = currentDateProvider()
+    val savedCompletedDate = sharedPreferences.getString(KEY_COMPLETED_TODAY_DATE, null)
     val metadataTasks = parseTasksJson(jsonString)
-    val metadataCompleted = parseTasksJson(sharedPreferences.getString(KEY_COMPLETED_TASKS_JSON, null))
+    val metadataCompleted = if (savedCompletedDate == null || savedCompletedDate == todayKey) {
+      parseTasksJson(sharedPreferences.getString(KEY_COMPLETED_TASKS_JSON, null))
+    } else {
+      emptyList()
+    }
     if (file != null && (hasExplicitTodoFile || isTodoFolderAccessGranted())) {
       try {
         if (file.exists()) {
@@ -1073,7 +1212,7 @@ class SharedPreferencesTodoListRepository(
     val file = resolvedTodoFile
     if (file != null) {
       try {
-        val currentCompleted = parseTasksJson(sharedPreferences.getString(KEY_COMPLETED_TASKS_JSON, null))
+        val currentCompleted = loadCompletedTasks(currentDateProvider())
         TodoListEngine.saveTodoListToTextFile(file, tasks, currentCompleted)
       } catch (_: Throwable) {}
     }
@@ -2396,7 +2535,7 @@ object TodoListEngine {
     val updatedCompleted = snapshot.completedTasks.filter { it.id != taskId }
     val restoredTask = completedTask.copy(
       isSubtasksCollapsed = false,
-      subtasks = completedTask.subtasks.map { it.copy(isCompleted = false) },
+      subtasks = setAllSubTasksCompletedRecursive(completedTask.subtasks, false),
     )
     return snapshot.copy(
       tasks = listOf(restoredTask) + snapshot.tasks,
@@ -2415,7 +2554,7 @@ object TodoListEngine {
     val restoredTasks = toRestore.map { completedTask ->
       completedTask.copy(
         isSubtasksCollapsed = false,
-        subtasks = completedTask.subtasks.map { it.copy(isCompleted = false) },
+        subtasks = setAllSubTasksCompletedRecursive(completedTask.subtasks, false),
       )
     }
     return snapshot.copy(

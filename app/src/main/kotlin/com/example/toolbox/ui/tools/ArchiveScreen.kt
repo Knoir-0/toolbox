@@ -233,14 +233,48 @@ fun ArchiveScreen(
   var archiveRevision by remember { mutableIntStateOf(0) }
   var isBusy by remember { mutableStateOf(false) }
 
-  val archiveInfo = remember(activeArchiveFile?.absolutePath, archiveRevision, isInspection) {
+  var loadedArchiveInfo by remember(activeArchiveFile?.absolutePath) {
     val file = activeArchiveFile
-    when {
-      file == null -> null
-      isInspection && !file.exists() -> getPreviewSampleArchiveInfo(file)
-      else -> ArchiveEngine.readArchive(file).getOrNull()
+    mutableStateOf(
+      if (file != null && isInspection && !file.exists()) {
+        getPreviewSampleArchiveInfo(file)
+      } else {
+        null
+      }
+    )
+  }
+  var isLoadingArchive by remember(activeArchiveFile?.absolutePath) {
+    val file = activeArchiveFile
+    mutableStateOf(file != null && !(isInspection && !file.exists()))
+  }
+
+  LaunchedEffect(activeArchiveFile?.absolutePath, archiveRevision, isInspection) {
+    val file = activeArchiveFile
+    if (file == null) {
+      loadedArchiveInfo = null
+      isLoadingArchive = false
+      return@LaunchedEffect
+    }
+    if (isInspection && !file.exists()) {
+      loadedArchiveInfo = getPreviewSampleArchiveInfo(file)
+      isLoadingArchive = false
+      return@LaunchedEffect
+    }
+    if (loadedArchiveInfo == null) {
+      isLoadingArchive = true
+    }
+    val parsed = withContext(Dispatchers.IO) {
+      ArchiveEngine.readArchive(file).getOrNull()
+    }
+    loadedArchiveInfo = parsed
+    isLoadingArchive = false
+    if (parsed == null) {
+      Toast.makeText(context, "Could not open archive ${file.name}", Toast.LENGTH_SHORT).show()
+      activeArchiveFile = null
     }
   }
+
+  val archiveInfo = loadedArchiveInfo
 
   // Explorer navigation & view state inside the opened archive
   var currentVirtualDir by rememberSaveable(activeArchiveFile?.absolutePath) { mutableStateOf("") }
@@ -604,7 +638,47 @@ fun ArchiveScreen(
         .testTag("archive_screen"),
     ) {
     val currentInfo = archiveInfo
-    if (currentInfo == null) {
+    val loadingFile = activeArchiveFile
+    if (currentInfo == null && loadingFile != null && isLoadingArchive) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .testTag("archive_explorer_view"),
+      ) {
+        ArchiveExplorerHeader(
+          title = loadingFile.name,
+          subtext = "Loading archive…",
+          canNavigateUp = false,
+          onNavigateUp = {},
+          onNavigateBack = onNavigateBack,
+          isSearchActive = false,
+          searchQuery = "",
+          onToggleSearch = {},
+          onSearchQueryChange = {},
+          viewMode = viewMode,
+          gridColumnsPerRow = gridColumnsPerRow,
+          onToggleViewMode = {},
+          onExtractAll = {},
+          onCloseArchive = { closeCurrentArchive() },
+          isSelectionMode = false,
+          selectedCount = 0,
+          totalCount = 0,
+          onToggleSelectAll = {},
+          onCloseSelection = {},
+          onBulkExtract = {},
+          onBulkInfo = {},
+          onBulkDelete = {},
+        )
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth(),
+          contentAlignment = Alignment.Center,
+        ) {
+          CircularProgressIndicator()
+        }
+      }
+    } else if (currentInfo == null) {
       // ====================================================================
       // 1. SIMPLE INITIAL SCREEN (Similar to Audio / Image / Video Editors)
       // ====================================================================
@@ -3127,8 +3201,16 @@ private fun ExtractArchiveDialog(
     }.distinctBy { it.second.absolutePath }
   }
 
-  val targetDirectory = remember(selectedBaseDir, extractIntoSubfolder, subfolderName) {
-    if (extractIntoSubfolder && subfolderName.isNotBlank()) {
+  val subfolderError = remember(extractIntoSubfolder, subfolderName, selectedBaseDir) {
+    if (!extractIntoSubfolder) {
+      null
+    } else {
+      ArchiveEngine.validateExtractSubfolderName(subfolderName, selectedBaseDir)
+    }
+  }
+
+  val targetDirectory = remember(selectedBaseDir, extractIntoSubfolder, subfolderName, subfolderError) {
+    if (extractIntoSubfolder && subfolderError == null && subfolderName.isNotBlank()) {
       File(selectedBaseDir, subfolderName.trim())
     } else {
       selectedBaseDir
@@ -3232,6 +3314,10 @@ private fun ExtractArchiveDialog(
             value = subfolderName,
             onValueChange = { subfolderName = it },
             label = { Text("Subfolder name") },
+            isError = subfolderError != null,
+            supportingText = subfolderError?.let { err ->
+              { Text(err, color = MaterialTheme.colorScheme.error) }
+            },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
@@ -3307,8 +3393,11 @@ private fun ExtractArchiveDialog(
     confirmButton = {
       Button(
         onClick = {
-          onConfirmExtract(targetDirectory, preserveStructure, overwriteExisting)
+          if (subfolderError == null) {
+            onConfirmExtract(targetDirectory, preserveStructure, overwriteExisting)
+          }
         },
+        enabled = subfolderError == null,
         shape = CircleShape,
         modifier = Modifier.testTag("confirm_extract_button"),
       ) {
@@ -4875,9 +4964,15 @@ private fun ArchiveTextPreviewDialog(
   onExtract: () -> Unit,
 ) {
   val context = LocalContext.current
-  val textContent = remember(archiveFile.absolutePath, entry.archivePath, password) {
-    ArchiveEngine.readEntryText(archiveFile, entry.archivePath, password = password) ?: ""
+  var loadedTextContent by remember(archiveFile.absolutePath, entry.archivePath, password) {
+    mutableStateOf<String?>(null)
   }
+  LaunchedEffect(archiveFile.absolutePath, entry.archivePath, password) {
+    loadedTextContent = withContext(Dispatchers.IO) {
+      ArchiveEngine.readEntryText(archiveFile, entry.archivePath, password = password) ?: ""
+    }
+  }
+  val textContent = loadedTextContent.orEmpty()
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -4924,6 +5019,7 @@ private fun ArchiveTextPreviewDialog(
               clipboard?.setPrimaryClip(ClipData.newPlainText(entry.name, textContent))
               Toast.makeText(context, "Copied text to clipboard", Toast.LENGTH_SHORT).show()
             },
+            enabled = loadedTextContent != null,
           ) {
             Icon(Icons.Default.ContentCopy, contentDescription = "Copy text")
           }
@@ -4940,20 +5036,31 @@ private fun ArchiveTextPreviewDialog(
 
         HorizontalDivider()
 
-        Box(
-          modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        ) {
-          Text(
-            text = textContent,
-            style = MaterialTheme.typography.bodyMedium.copy(
-              fontFamily = FontFamily.Monospace,
-            ),
-            color = MaterialTheme.colorScheme.onSurface,
-          )
+        if (loadedTextContent == null) {
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+          ) {
+            CircularProgressIndicator()
+          }
+        } else {
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth()
+              .verticalScroll(rememberScrollState())
+              .padding(16.dp),
+          ) {
+            Text(
+              text = textContent,
+              style = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = FontFamily.Monospace,
+              ),
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
         }
       }
     }
@@ -4969,18 +5076,29 @@ private fun ArchiveImagePreviewDialog(
   onExtract: () -> Unit,
   onShare: () -> Unit,
 ) {
-  val bitmap = remember(archiveFile.absolutePath, entry.archivePath, password) {
-    try {
-      val bytes = ArchiveEngine.readEntryBytes(archiveFile, entry.archivePath, password = password)
-      if (bytes != null && bytes.isNotEmpty()) {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-      } else {
+  var loadedBitmap by remember(archiveFile.absolutePath, entry.archivePath, password) {
+    mutableStateOf<android.graphics.Bitmap?>(null)
+  }
+  var isLoadingPreview by remember(archiveFile.absolutePath, entry.archivePath, password) {
+    mutableStateOf(true)
+  }
+  LaunchedEffect(archiveFile.absolutePath, entry.archivePath, password) {
+    isLoadingPreview = true
+    loadedBitmap = withContext(Dispatchers.IO) {
+      try {
+        val bytes = ArchiveEngine.readEntryBytes(archiveFile, entry.archivePath, password = password)
+        if (bytes != null && bytes.isNotEmpty()) {
+          BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } else {
+          null
+        }
+      } catch (_: Exception) {
         null
       }
-    } catch (_: Exception) {
-      null
     }
+    isLoadingPreview = false
   }
+  val bitmap = loadedBitmap
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -5036,7 +5154,9 @@ private fun ArchiveImagePreviewDialog(
             .padding(12.dp),
           contentAlignment = Alignment.Center,
         ) {
-          if (bitmap != null) {
+          if (isLoadingPreview) {
+            CircularProgressIndicator()
+          } else if (bitmap != null) {
             Image(
               bitmap = bitmap.asImageBitmap(),
               contentDescription = entry.name,

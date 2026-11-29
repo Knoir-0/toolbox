@@ -198,8 +198,12 @@ fun PlantScheduleScreen(
   var scheduledPlants by remember { mutableStateOf(repo.loadScheduledPlants()) }
   var customPlants by remember { mutableStateOf(repo.loadCustomPlants()) }
 
-  val allCatalogPlants = remember(customPlants) {
-    customPlants + PlantScheduleEngine.BUILT_IN_PLANTS
+  val allCatalogPlants = remember(customPlants, scheduledPlants) {
+    PlantScheduleEngine.mergeCatalogPlants(
+      builtIn = PlantScheduleEngine.BUILT_IN_PLANTS,
+      customPlants = customPlants,
+      scheduledPlants = scheduledPlants,
+    )
   }
 
   var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -309,20 +313,37 @@ fun PlantScheduleScreen(
     }
   }
 
+  fun preserveCustomizationsOnRemove(removedIds: Set<String>) {
+    val toPreserve = scheduledPlants.filter { plant ->
+      plant.id in removedIds &&
+        customPlants.none { it.id == plant.id } &&
+        PlantScheduleEngine.BUILT_IN_PLANTS.firstOrNull { it.id == plant.id }?.let { it != plant } == true
+    }
+    if (toPreserve.isNotEmpty()) {
+      val preserveIds = toPreserve.map { it.id }.toSet()
+      val updatedCustom = toPreserve + customPlants.filterNot { it.id in preserveIds }
+      customPlants = updatedCustom
+      repo.saveCustomPlants(updatedCustom)
+    }
+  }
+
   fun addPlant(plant: PlantItem) {
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    val updated = PlantScheduleEngine.addPlantToSchedule(scheduledPlants, plant)
+    val resolved = allCatalogPlants.firstOrNull { it.id == plant.id } ?: plant
+    val updated = PlantScheduleEngine.addPlantToSchedule(scheduledPlants, resolved)
     updateSchedule(updated)
   }
 
   fun removePlant(plantId: String) {
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    preserveCustomizationsOnRemove(setOf(plantId))
     val updated = PlantScheduleEngine.removePlantFromSchedule(scheduledPlants, plantId)
     updateSchedule(updated)
   }
 
   fun removeMultiplePlants(plantIds: Set<String>) {
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    preserveCustomizationsOnRemove(plantIds)
     val updated = scheduledPlants.filterNot { it.id in plantIds }
     updateSchedule(updated)
     exitSelectionMode()
@@ -330,7 +351,11 @@ fun PlantScheduleScreen(
 
   fun togglePlant(plant: PlantItem) {
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    val updated = PlantScheduleEngine.togglePlantInSchedule(scheduledPlants, plant)
+    val resolved = allCatalogPlants.firstOrNull { it.id == plant.id } ?: plant
+    if (scheduledPlants.any { it.id == resolved.id }) {
+      preserveCustomizationsOnRemove(setOf(resolved.id))
+    }
+    val updated = PlantScheduleEngine.togglePlantInSchedule(scheduledPlants, resolved)
     updateSchedule(updated)
   }
 
@@ -867,11 +892,9 @@ fun PlantScheduleScreen(
       },
       onConfirm = { savedPlant ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        if (savedPlant.isCustom) {
-          val updatedCustom = listOf(savedPlant) + customPlants.filterNot { it.id == savedPlant.id }
-          customPlants = updatedCustom
-          repo.saveCustomPlants(updatedCustom)
-        }
+        val updatedCustom = listOf(savedPlant) + customPlants.filterNot { it.id == savedPlant.id }
+        customPlants = updatedCustom
+        repo.saveCustomPlants(updatedCustom)
         val updatedSchedule = if (scheduledPlants.any { it.id == savedPlant.id }) {
           PlantScheduleEngine.updateScheduledPlant(scheduledPlants, savedPlant)
         } else {

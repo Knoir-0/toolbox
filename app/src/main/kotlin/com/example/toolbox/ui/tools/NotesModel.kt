@@ -479,6 +479,7 @@ class SharedPreferencesNotesRepository(
   private val sharedPreferences: SharedPreferences,
   private val notesDirectory: File? = null,
   private val hasExplicitNotesDirectory: Boolean = notesDirectory != null,
+  private val appPrivateRoots: List<File> = emptyList(),
 ) : NotesRepository {
 
   companion object {
@@ -495,12 +496,14 @@ class SharedPreferencesNotesRepository(
     sharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     notesDirectory = NotesEngine.getDefaultNotesDirectory(context),
     hasExplicitNotesDirectory = false,
+    appPrivateRoots = NotesEngine.resolveAppPrivateRoots(context),
   )
 
   constructor(context: Context, notesDirectory: File) : this(
     sharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     notesDirectory = notesDirectory,
     hasExplicitNotesDirectory = true,
+    appPrivateRoots = NotesEngine.resolveAppPrivateRoots(context),
   )
 
   override fun loadNotes(): List<NoteItem> {
@@ -512,8 +515,9 @@ class SharedPreferencesNotesRepository(
           if (dir.exists()) {
             return NotesEngine.loadNotesFromDirectory(dir)
           }
-        } else {
-          // SharedPreferences was cleared and /Notes access is not granted: remove stale managed .text files
+        } else if (NotesEngine.isInsideAppPrivateStorage(dir, appPrivateRoots)) {
+          // SharedPreferences was cleared and dir is app-private fallback storage: remove stale managed .text files.
+          // Never delete user .text files from shared external storage!
           try {
             dir.listFiles { f -> NotesEngine.isNoteTextFile(f) }?.forEach { it.delete() }
           } catch (_: Throwable) {}
@@ -773,11 +777,16 @@ object NotesEngine {
   }
 
   /**
-   * Normalizes a label name so the internal `.text` `#` prefix is never stored on [NoteItem.labels]
-   * or displayed in the UI.
+   * Normalizes a label name so the internal `.text` `#` prefix and CSV `,` delimiters are never
+   * stored on [NoteItem.labels] or displayed in the UI.
    */
   fun normalizeLabelName(raw: String): String {
-    return raw.trim().trimStart('#').trim()
+    return raw
+      .replace(',', ' ')
+      .trim()
+      .trimStart('#')
+      .replace(Regex("\\s+"), " ")
+      .trim()
   }
 
   /**
@@ -870,6 +879,7 @@ object NotesEngine {
     nowMs: Long = System.currentTimeMillis(),
     forceChecklist: Boolean? = null,
     existingChecklistItems: List<NoteChecklistItem> = emptyList(),
+    extractLabelsFooter: Boolean = true,
   ): NoteItem {
     val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n')
     val lines = normalized.split('\n')
@@ -885,7 +895,13 @@ object NotesEngine {
     }
 
     val lastNonBlankIdx = lines.indexOfLast { it.isNotBlank() }
-    val trailingLabels = parseLabelsFromTextLine(lines[lastNonBlankIdx])
+    val hasBlankSeparatorBeforeFooter =
+      lastNonBlankIdx > firstNonBlankIdx && lines[lastNonBlankIdx - 1].isBlank()
+    val trailingLabels = if (extractLabelsFooter && hasBlankSeparatorBeforeFooter) {
+      parseLabelsFromTextLine(lines[lastNonBlankIdx])
+    } else {
+      null
+    }
     val contentLines = if (trailingLabels != null) {
       lines.subList(0, lastNonBlankIdx)
     } else {
@@ -1011,6 +1027,7 @@ object NotesEngine {
     }
     val sanitizedStem = rawStem
       .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\t]"), "_")
+      .replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
       .replace(Regex("\\s+"), " ")
       .trim()
       .trim('.')
@@ -1131,17 +1148,38 @@ object NotesEngine {
         else -> file.nameWithoutExtension
       }
       val fileTimestamp = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+      val normalizedRaw = rawText.replace("\r\n", "\n").replace('\r', '\n').trimEnd()
+      val expectedRaw = meta?.let { formatNoteToText(it).replace("\r\n", "\n").replace('\r', '\n').trimEnd() }
+      val isUnmodifiedFromMeta = meta != null && normalizedRaw == expectedRaw
+      val extractLabelsFooter = if (isUnmodifiedFromMeta) {
+        meta!!.labels.isNotEmpty()
+      } else {
+        true
+      }
+      val resolvedForceChecklist = when {
+        meta == null -> null
+        !meta.isChecklist -> false
+        isUnmodifiedFromMeta -> true
+        else -> {
+          val probe = parseNoteFromText(
+            rawText = rawText,
+            fallbackTitle = fallbackTitle,
+            id = meta.id,
+            nowMs = meta.updatedAt,
+            forceChecklist = null,
+            extractLabelsFooter = extractLabelsFooter,
+          )
+          if (probe.content.isEmpty() && probe.checklistItems.isEmpty()) true else probe.isChecklist
+        }
+      }
       val parsed = parseNoteFromText(
         rawText = rawText,
         fallbackTitle = fallbackTitle,
         id = meta?.id ?: "text_${file.nameWithoutExtension.hashCode()}_$fileTimestamp",
         nowMs = meta?.updatedAt ?: fileTimestamp,
-        forceChecklist = if (rawText.trim().let { !it.contains('\n') && it.startsWith("#") } && meta != null) {
-          meta.isChecklist
-        } else {
-          null
-        },
+        forceChecklist = resolvedForceChecklist,
         existingChecklistItems = meta?.checklistItems.orEmpty(),
+        extractLabelsFooter = extractLabelsFooter,
       )
 
       if (meta != null) {
@@ -1156,7 +1194,7 @@ object NotesEngine {
           isPinned = meta.isPinned,
           isArchived = meta.isArchived,
           isTrashed = meta.isTrashed,
-          labels = parsed.labels.ifEmpty { meta.labels },
+          labels = if (isUnmodifiedFromMeta) meta.labels else parsed.labels.ifEmpty { meta.labels },
           createdAt = meta.createdAt,
           updatedAt = meta.updatedAt,
         )
@@ -1167,6 +1205,36 @@ object NotesEngine {
 
     val orderedMatched = metadataNotes.mapNotNull { matchedNotesById[it.id] }
     return unmatchedExternalNotes + orderedMatched
+  }
+
+  fun resolveAppPrivateRoots(context: Context?): List<File> {
+    if (context == null) return emptyList()
+    return buildList {
+      try {
+        context.filesDir?.let { add(it) }
+      } catch (_: Throwable) {}
+      try {
+        context.getExternalFilesDir(null)?.let { add(it) }
+      } catch (_: Throwable) {}
+    }
+  }
+
+  fun isInsideAppPrivateStorage(target: File, appPrivateRoots: List<File>): Boolean {
+    if (appPrivateRoots.isEmpty()) return false
+    val targetPath = try {
+      target.canonicalPath
+    } catch (_: Throwable) {
+      target.absolutePath
+    }
+    return appPrivateRoots.any { root ->
+      val rootPath = try {
+        root.canonicalPath
+      } catch (_: Throwable) {
+        root.absolutePath
+      }.trimEnd(File.separatorChar)
+      rootPath.isNotEmpty() &&
+        (targetPath == rootPath || targetPath.startsWith("$rootPath${File.separator}"))
+    }
   }
 
   /**
@@ -1875,7 +1943,62 @@ object NotesEngine {
     isCheckedSection: Boolean,
   ): NoteItem {
     if (isCheckedSection) {
-      return note.copy(checklistItems = note.uncheckedItems + reorderedSectionItems)
+      val originalUncheckedParentByCheckedId = HashMap<String, String>()
+      var currentParentId: String? = null
+      var currentParentIsUnchecked = false
+      for (entry in note.checklistItems) {
+        if (entry.indentLevel == 0) {
+          currentParentId = entry.id
+          currentParentIsUnchecked = !entry.isChecked
+        } else if (entry.isChecked && currentParentIsUnchecked && currentParentId != null) {
+          originalUncheckedParentByCheckedId[entry.id] = currentParentId
+        }
+      }
+
+      val reattachedByUncheckedParentId = LinkedHashMap<String, MutableList<NoteChecklistItem>>()
+      val standaloneChecked = mutableListOf<NoteChecklistItem>()
+      var seenCheckedTopLevel = false
+      for (entry in reorderedSectionItems) {
+        if (entry.indentLevel == 0) {
+          seenCheckedTopLevel = true
+          standaloneChecked.add(entry)
+        } else {
+          val uncheckedParentId = if (!seenCheckedTopLevel) {
+            originalUncheckedParentByCheckedId[entry.id]
+          } else {
+            null
+          }
+          if (uncheckedParentId != null) {
+            reattachedByUncheckedParentId.getOrPut(uncheckedParentId) { mutableListOf() }.add(entry)
+          } else {
+            val safeEntry = if (!seenCheckedTopLevel && note.uncheckedItems.isNotEmpty()) {
+              entry.copy(indentLevel = 0)
+            } else {
+              entry
+            }
+            standaloneChecked.add(safeEntry)
+          }
+        }
+      }
+
+      val emittedParentIds = HashSet<String>()
+      val mergedChecked = buildList(note.checklistItems.size) {
+        for (block in partitionChecklistBlocks(note.uncheckedItems)) {
+          addAll(block)
+          val head = block.firstOrNull()
+          if (head != null && head.indentLevel == 0) {
+            emittedParentIds.add(head.id)
+            reattachedByUncheckedParentId[head.id]?.let { addAll(it) }
+          }
+        }
+        for ((parentId, leftovers) in reattachedByUncheckedParentId) {
+          if (parentId !in emittedParentIds) {
+            addAll(leftovers.map { if (note.uncheckedItems.isNotEmpty()) it.copy(indentLevel = 0) else it })
+          }
+        }
+        addAll(standaloneChecked)
+      }
+      return note.copy(checklistItems = mergedChecked)
     }
 
     val attachedCheckedByParentId = LinkedHashMap<String, MutableList<NoteChecklistItem>>()

@@ -3,6 +3,9 @@ package com.example.toolbox.ui.tools
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -351,19 +354,59 @@ object FileManagerEngine {
     return FileConverterEngine.isSupportedFile(file)
   }
 
+  @Suppress("NewApi")
+  private fun isSymbolicLinkSafe(file: File): Boolean {
+    return try {
+      Files.isSymbolicLink(file.toPath())
+    } catch (_: Throwable) {
+      try {
+        file.canonicalPath != file.absoluteFile.normalize().path
+      } catch (_: Throwable) {
+        false
+      }
+    }
+  }
+
+  private fun resolveSafeCanonicalPath(file: File): String {
+    return try {
+      file.canonicalFile.path
+    } catch (_: Exception) {
+      file.absoluteFile.normalize().path
+    }
+  }
+
+  /**
+   * Splits a file or folder [name] into `(stem, extensionWithDot)`.
+   * Directories and hidden dotfiles without a secondary extension (e.g. `.gitignore`) return `(name, "")`.
+   */
+  fun splitFileStemAndExtension(name: String, isDirectory: Boolean = false): Pair<String, String> {
+    if (isDirectory) return name to ""
+    val dotIndex = name.lastIndexOf('.')
+    if (dotIndex <= 0 || dotIndex == name.lastIndex) {
+      return name to ""
+    }
+    return name.substring(0, dotIndex) to name.substring(dotIndex)
+  }
+
   /**
    * Computes total size in bytes of files within [directory].
-   * Traverses up to [maxDepth] and [maxFiles] to ensure smooth performance.
+   * Traverses up to [maxDepth] and [maxFiles] to ensure smooth performance, skipping symlink cycles.
    */
   fun computeFolderSize(directory: File, maxDepth: Int = 4, maxFiles: Int = 1000): Long {
     if (!directory.exists() || !directory.isDirectory) return 0L
     var totalBytes = 0L
     var count = 0
+    val visitedDirs = HashSet<String>()
     try {
       directory.walkTopDown()
         .maxDepth(maxDepth)
-        .onEnter { count < maxFiles }
+        .onEnter { dir ->
+          if (count >= maxFiles) return@onEnter false
+          if (dir != directory && isSymbolicLinkSafe(dir)) return@onEnter false
+          visitedDirs.add(resolveSafeCanonicalPath(dir))
+        }
         .forEach { file ->
+          if (file != directory && isSymbolicLinkSafe(file)) return@forEach
           if (!file.isDirectory) {
             totalBytes += file.length()
             count++
@@ -581,7 +624,12 @@ object FileManagerEngine {
    * Validates a candidate file or folder name.
    * Returns an error description string, or null if valid.
    */
-  fun validateFileName(name: String, parentDir: File? = null): String? {
+  @Suppress("NewApi")
+  fun validateFileName(
+    name: String,
+    parentDir: File? = null,
+    existingFile: File? = null,
+  ): String? {
     val trimmed = name.trim()
     if (trimmed.isEmpty()) {
       return "Name cannot be empty"
@@ -596,8 +644,26 @@ object FileManagerEngine {
     if (trimmed == "." || trimmed == "..") {
       return "Reserved file name"
     }
-    if (parentDir != null && File(parentDir, trimmed).exists()) {
-      return "An item with this name already exists"
+    if (parentDir != null) {
+      val candidate = File(parentDir, trimmed)
+      if (candidate.exists()) {
+        val isCaseOnlySameFile = existingFile != null &&
+          trimmed != existingFile.name &&
+          (
+            try {
+              candidate.canonicalFile == existingFile.canonicalFile
+            } catch (_: Exception) {
+              false
+            } || try {
+              Files.isSameFile(candidate.toPath(), existingFile.toPath())
+            } catch (_: Throwable) {
+              false
+            }
+          )
+        if (!isCaseOnlySameFile) {
+          return "An item with this name already exists"
+        }
+      }
     }
     return null
   }
@@ -643,15 +709,27 @@ object FileManagerEngine {
   }
 
   /**
-   * Renames [file] to [newName].
+   * Renames [file] to [newName], supporting case-only renames on case-insensitive filesystems.
    */
   fun renameFile(file: File, newName: String): Result<File> {
     val parent = file.parentFile ?: return Result.failure(IllegalArgumentException("File has no parent directory"))
-    val error = validateFileName(newName, parent)
+    val trimmed = newName.trim()
+    val error = validateFileName(trimmed, parent, existingFile = file)
     if (error != null) {
       return Result.failure(IllegalArgumentException(error))
     }
-    val destination = File(parent, newName.trim())
+    val destination = File(parent, trimmed)
+    if (trimmed.equals(file.name, ignoreCase = true) && trimmed != file.name && destination.exists()) {
+      val tempSibling = File(parent, ".rename_tmp_${System.nanoTime()}_${file.name}")
+      if (file.renameTo(tempSibling)) {
+        return if (tempSibling.renameTo(destination)) {
+          Result.success(destination)
+        } else {
+          tempSibling.renameTo(file)
+          Result.failure(IllegalStateException("Failed to rename file"))
+        }
+      }
+    }
     return if (file.renameTo(destination)) {
       Result.success(destination)
     } else {
@@ -666,8 +744,7 @@ object FileManagerEngine {
     if (!file.exists()) return Result.failure(IllegalArgumentException("File does not exist"))
     val parent = file.parentFile ?: return Result.failure(IllegalArgumentException("File has no parent directory"))
 
-    val baseName = if (file.isDirectory) file.name else file.nameWithoutExtension
-    val ext = if (file.isDirectory || file.extension.isEmpty()) "" else ".${file.extension}"
+    val (baseName, ext) = splitFileStemAndExtension(file.name, file.isDirectory)
 
     var counter = 1
     var candidate: File
@@ -690,11 +767,38 @@ object FileManagerEngine {
   }
 
   /**
-   * Recursively deletes a file or directory.
+   * Recursively deletes a file or directory without following symlinks into external targets,
+   * while allowing broken symlinks and directory symlinks themselves to be deleted.
    */
+  @Suppress("NewApi")
   fun deleteFileOrDirectory(file: File): Boolean {
-    if (!file.exists()) return true
-    return file.deleteRecursively()
+    return try {
+      val path = file.toPath()
+      if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return true
+      if (Files.isSymbolicLink(path) || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+        Files.deleteIfExists(path)
+        !Files.exists(path, LinkOption.NOFOLLOW_LINKS)
+      } else {
+        var allDeleted = true
+        Files.newDirectoryStream(path).use { stream ->
+          for (child in stream) {
+            if (!deleteFileOrDirectory(child.toFile())) {
+              allDeleted = false
+            }
+          }
+        }
+        if (allDeleted) {
+          Files.deleteIfExists(path)
+        }
+        !Files.exists(path, LinkOption.NOFOLLOW_LINKS)
+      }
+    } catch (_: LinkageError) {
+      if (!file.exists()) return true
+      if (isSymbolicLinkSafe(file)) return file.delete()
+      file.deleteRecursively()
+    } catch (_: Exception) {
+      false
+    }
   }
 
   /**
@@ -718,11 +822,11 @@ object FileManagerEngine {
     var count = 0
     for (src in sources) {
       try {
+        if (!src.exists()) continue
         if (src.isDirectory && isSameOrDescendant(destinationDir, src)) continue
         var dest = File(destinationDir, src.name)
         if (dest.exists()) {
-          val base = if (src.isDirectory) src.name else src.nameWithoutExtension
-          val ext = if (src.isDirectory || src.extension.isEmpty()) "" else ".${src.extension}"
+          val (base, ext) = splitFileStemAndExtension(src.name, src.isDirectory)
           var i = 1
           do {
             dest = File(destinationDir, "$base (copy $i)$ext")
@@ -730,11 +834,13 @@ object FileManagerEngine {
           } while (dest.exists())
         }
         if (src.isDirectory) {
-          src.copyRecursively(dest, overwrite = false)
+          if (src.copyRecursively(dest, overwrite = false)) {
+            count++
+          }
         } else {
           src.copyTo(dest, overwrite = false)
+          count++
         }
-        count++
       } catch (_: Exception) {}
     }
     return count
@@ -748,11 +854,19 @@ object FileManagerEngine {
     var count = 0
     for (src in sources) {
       try {
+        if (!src.exists() && !isSymbolicLinkSafe(src)) continue
         if (src.isDirectory && isSameOrDescendant(destinationDir, src)) continue
         var dest = File(destinationDir, src.name)
+        val isSameTarget = try {
+          src.canonicalFile == dest.canonicalFile
+        } catch (_: IOException) {
+          src.absoluteFile.normalize() == dest.absoluteFile.normalize()
+        }
+        if (isSameTarget) {
+          continue
+        }
         if (dest.exists()) {
-          val base = if (src.isDirectory) src.name else src.nameWithoutExtension
-          val ext = if (src.isDirectory || src.extension.isEmpty()) "" else ".${src.extension}"
+          val (base, ext) = splitFileStemAndExtension(src.name, src.isDirectory)
           var i = 1
           do {
             dest = File(destinationDir, "$base (moved $i)$ext")
@@ -762,13 +876,17 @@ object FileManagerEngine {
         if (src.renameTo(dest)) {
           count++
         } else {
-          if (src.isDirectory) {
-            src.copyRecursively(dest, overwrite = true)
+          val copiedOk = if (src.isDirectory) {
+            src.copyRecursively(dest, overwrite = true) && dest.exists() && dest.isDirectory
           } else {
             src.copyTo(dest, overwrite = true)
+            dest.exists() && dest.length() == src.length()
           }
-          src.deleteRecursively()
-          count++
+          if (copiedOk && deleteFileOrDirectory(src)) {
+            count++
+          } else if (!copiedOk && dest.exists()) {
+            deleteFileOrDirectory(dest)
+          }
         }
       } catch (_: Exception) {}
     }
@@ -791,20 +909,38 @@ object FileManagerEngine {
     )
   }
 
+  const val MAX_TEXT_PREVIEW_BYTES: Long = 2L * 1024L * 1024L
+
+  /**
+   * Returns true if [file] exceeds [maxBytes] and would be truncated when opened in the text previewer.
+   */
+  fun isTextFileTruncated(file: File, maxBytes: Long = MAX_TEXT_PREVIEW_BYTES): Boolean {
+    return file.exists() && !file.isDirectory && file.length() > maxBytes
+  }
+
   /**
    * Reads text content from [file] up to [maxBytes] to avoid OOM.
    */
-  fun readTextContent(file: File, maxBytes: Long = 2 * 1024 * 1024): String? {
+  fun readTextContent(file: File, maxBytes: Long = MAX_TEXT_PREVIEW_BYTES): String? {
     if (!file.exists() || file.isDirectory) return null
-    if (file.length() > maxBytes) {
-      // Read first chunk
-      val bytes = ByteArray(maxBytes.toInt())
-      FileInputStream(file).use { input ->
-        val read = input.read(bytes)
-        return String(bytes, 0, read) + "\n\n... [Truncated: File exceeds 2MB preview limit]"
-      }
-    }
     return try {
+      if (file.length() > maxBytes) {
+        val cap = maxBytes.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        if (cap == 0) {
+          return "... [Truncated: File exceeds 2MB preview limit]"
+        }
+        val bytes = ByteArray(cap)
+        FileInputStream(file).use { input ->
+          var totalRead = 0
+          while (totalRead < cap) {
+            val read = input.read(bytes, totalRead, cap - totalRead)
+            if (read <= 0) break
+            totalRead += read
+          }
+          val prefix = if (totalRead <= 0) "" else String(bytes, 0, totalRead, Charsets.UTF_8)
+          return prefix + "\n\n... [Truncated: File exceeds 2MB preview limit]"
+        }
+      }
       file.readText()
     } catch (_: Exception) {
       null
@@ -890,14 +1026,18 @@ object FileManagerEngine {
     if (!directory.exists() || !directory.isDirectory) return@withContext 0L to 0
     var totalBytes = 0L
     var count = 0
+    val visitedDirs = HashSet<String>()
     try {
       directory.walkTopDown()
         .onEnter { dir ->
           coroutineContext.ensureActive()
-          dir.canRead()
+          if (!dir.canRead()) return@onEnter false
+          if (dir != directory && isSymbolicLinkSafe(dir)) return@onEnter false
+          visitedDirs.add(resolveSafeCanonicalPath(dir))
         }
         .forEach { file ->
           coroutineContext.ensureActive()
+          if (file != directory && isSymbolicLinkSafe(file)) return@forEach
           if (!file.isDirectory) {
             totalBytes += file.length()
             count++
@@ -918,10 +1058,16 @@ object FileManagerEngine {
     if (!directory.exists() || !directory.isDirectory) return 0L to 0
     var totalBytes = 0L
     var count = 0
+    val visitedDirs = HashSet<String>()
     try {
       directory.walkTopDown()
-        .onEnter { dir -> dir.canRead() }
+        .onEnter { dir ->
+          if (!dir.canRead()) return@onEnter false
+          if (dir != directory && isSymbolicLinkSafe(dir)) return@onEnter false
+          visitedDirs.add(resolveSafeCanonicalPath(dir))
+        }
         .forEach { file ->
+          if (file != directory && isSymbolicLinkSafe(file)) return@forEach
           if (!file.isDirectory) {
             totalBytes += file.length()
             count++
@@ -951,8 +1097,16 @@ object FileManagerEngine {
    * Returns true if [file] is the same directory as [rootDir] or a descendant inside [rootDir].
    */
   fun isSameOrDescendant(file: File, rootDir: File): Boolean {
-    val filePath = file.absoluteFile.normalize().path
-    val rootPath = rootDir.absoluteFile.normalize().path
+    val filePath = try {
+      file.canonicalFile.path
+    } catch (_: IOException) {
+      file.absoluteFile.normalize().path
+    }
+    val rootPath = try {
+      rootDir.canonicalFile.path
+    } catch (_: IOException) {
+      rootDir.absoluteFile.normalize().path
+    }
     if (filePath == rootPath) return true
     val prefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
     return filePath.startsWith(prefix)
@@ -2252,13 +2406,16 @@ object FileManagerEngine {
     maxDepth: Int = 6,
   ): List<File> {
     val result = LinkedHashMap<String, File>()
+    val visitedDirs = HashSet<String>()
 
     fun scan(current: File, depth: Int) {
       if (depth > maxDepth || !current.exists()) return
       if (current.name.startsWith(".")) return
+      if (depth > 0 && isSymbolicLinkSafe(current)) return
       if (current.isFile) {
         result.putIfAbsent(current.absolutePath, current)
       } else if (current.isDirectory) {
+        if (!visitedDirs.add(resolveSafeCanonicalPath(current))) return
         val children = try {
           current.listFiles()
         } catch (_: Throwable) {

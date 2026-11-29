@@ -39,6 +39,7 @@ import com.google.zxing.Result
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.multi.GenericMultipleBarcodeReader
+import com.google.zxing.oned.UPCEReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -322,12 +323,16 @@ data class CameraSmartFocusTarget(
   val missedDetectionFrames: Int = 0,
   val cornerPath: CameraAutofocusCornerPath? = null,
 ) {
-  val clampedX: Float get() = normX.coerceIn(0.08f, 0.92f)
-  val clampedY: Float get() = normY.coerceIn(0.08f, 0.92f)
-  val clampedTargetX: Float get() = targetNormX.coerceIn(0.08f, 0.92f)
-  val clampedTargetY: Float get() = targetNormY.coerceIn(0.08f, 0.92f)
+  val clampedX: Float get() = (if (normX.isFinite()) normX else 0.5f).coerceIn(0.08f, 0.92f)
+  val clampedY: Float get() = (if (normY.isFinite()) normY else 0.5f).coerceIn(0.08f, 0.92f)
+  val clampedTargetX: Float get() = (if (targetNormX.isFinite()) targetNormX else clampedX).coerceIn(0.08f, 0.92f)
+  val clampedTargetY: Float get() = (if (targetNormY.isFinite()) targetNormY else clampedY).coerceIn(0.08f, 0.92f)
   val speedNormPerSec: Float
-    get() = kotlin.math.sqrt(velocityX * velocityX + velocityY * velocityY)
+    get() {
+      val vx = if (velocityX.isFinite()) velocityX else 0f
+      val vy = if (velocityY.isFinite()) velocityY else 0f
+      return kotlin.math.sqrt(vx * vx + vy * vy)
+    }
   val distanceToDesiredTarget: Float
     get() {
       val dx = clampedTargetX - clampedX
@@ -1283,6 +1288,8 @@ enum class CameraBarcodeFormat(
   }
 }
 
+typealias CameraCodeFormat = CameraBarcodeFormat
+
 /**
  * Semantic classification of a decoded QR code or barcode payload.
  */
@@ -1745,7 +1752,7 @@ object CameraEngine {
    * Coerces camera zoom level into `[MIN_CAMERA_ZOOM]..[MAX_CAMERA_ZOOM]` (`1.0f..8.0f`).
    */
   fun coerceZoom(zoom: Float): Float {
-    if (zoom.isNaN()) return MIN_CAMERA_ZOOM
+    if (!zoom.isFinite()) return MIN_CAMERA_ZOOM
     return zoom.coerceIn(MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
   }
 
@@ -1754,7 +1761,7 @@ object CameraEngine {
    */
   fun calculatePinchZoom(currentZoom: Float, zoomChange: Float): Float {
     val base = coerceZoom(currentZoom)
-    if (zoomChange <= 0f || zoomChange.isNaN()) return base
+    if (zoomChange <= 0f || !zoomChange.isFinite()) return base
     return coerceZoom(base * zoomChange)
   }
 
@@ -2292,7 +2299,7 @@ object CameraEngine {
    * Coerces exposure compensation value into `[MIN_CAMERA_EXPOSURE_EV]..[MAX_CAMERA_EXPOSURE_EV]`.
    */
   fun coerceExposureEv(ev: Float): Float {
-    if (ev.isNaN()) return 0f
+    if (!ev.isFinite()) return 0f
     val clamped = ev.coerceIn(MIN_CAMERA_EXPOSURE_EV, MAX_CAMERA_EXPOSURE_EV)
     return (clamped * 10f).roundToInt() / 10f
   }
@@ -4036,6 +4043,181 @@ object CameraEngine {
     return Triple(liftGamma(r), liftGamma(g), liftGamma(b))
   }
 
+  fun buildMinimalIsoBmffMoovBox(
+    durationMs: Long,
+    widthPx: Int = 1080,
+    heightPx: Int = 1920,
+    mdatPayloadOffset: Int = 0,
+    mdatPayloadSize: Int = 0,
+  ): ByteArray {
+    val safeDurationMs = durationMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+    val safeW = widthPx.coerceIn(16, 8192)
+    val safeH = heightPx.coerceIn(16, 8192)
+
+    fun box(type: String, payload: ByteArray): ByteArray {
+      return ByteBuffer.allocate(8 + payload.size).apply {
+        putInt(8 + payload.size)
+        put(type.toByteArray(Charsets.US_ASCII))
+        put(payload)
+      }.array()
+    }
+
+    fun fullBox(type: String, version: Int, flags: Int, body: ByteArray): ByteArray {
+      return ByteBuffer.allocate(12 + body.size).apply {
+        putInt(12 + body.size)
+        put(type.toByteArray(Charsets.US_ASCII))
+        putInt(((version and 0xFF) shl 24) or (flags and 0xFFFFFF))
+        put(body)
+      }.array()
+    }
+
+    fun concat(vararg parts: ByteArray): ByteArray {
+      val total = parts.sumOf { it.size }
+      val out = ByteArray(total)
+      var pos = 0
+      for (p in parts) {
+        System.arraycopy(p, 0, out, pos, p.size)
+        pos += p.size
+      }
+      return out
+    }
+
+    val unityMatrix = intArrayOf(
+      0x00010000, 0, 0,
+      0, 0x00010000, 0,
+      0, 0, 0x40000000,
+    )
+
+    val mvhdBody = ByteBuffer.allocate(96).apply {
+      putInt(0) // creation_time
+      putInt(0) // modification_time
+      putInt(1000) // timescale = 1000 ticks/sec (1 ms per tick)
+      putInt(safeDurationMs) // duration
+      putInt(0x00010000) // rate = 1.0
+      putShort(0x0100.toShort()) // volume = 1.0
+      put(ByteArray(10)) // reserved
+      unityMatrix.forEach { putInt(it) }
+      repeat(6) { putInt(0) } // pre_defined
+      putInt(2) // next_track_ID
+    }.array()
+    val mvhd = fullBox("mvhd", 0, 0, mvhdBody)
+
+    val tkhdBody = ByteBuffer.allocate(80).apply {
+      putInt(0) // creation_time
+      putInt(0) // modification_time
+      putInt(1) // track_ID
+      putInt(0) // reserved
+      putInt(safeDurationMs) // duration
+      put(ByteArray(8)) // reserved
+      putShort(0) // layer
+      putShort(0) // alternate_group
+      putShort(0) // volume
+      putShort(0) // reserved
+      unityMatrix.forEach { putInt(it) }
+      putInt(safeW shl 16) // width 16.16
+      putInt(safeH shl 16) // height 16.16
+    }.array()
+    val tkhd = fullBox("tkhd", 0, 0x000003, tkhdBody)
+
+    val mdhdBody = ByteBuffer.allocate(20).apply {
+      putInt(0) // creation_time
+      putInt(0) // modification_time
+      putInt(1000) // timescale
+      putInt(safeDurationMs) // duration
+      putShort(0x55C4.toShort()) // language = 'und'
+      putShort(0) // pre_defined
+    }.array()
+    val mdhd = fullBox("mdhd", 0, 0, mdhdBody)
+
+    val hdlrName = "VideoHandler\u0000".toByteArray(Charsets.US_ASCII)
+    val hdlrBody = ByteBuffer.allocate(20 + hdlrName.size).apply {
+      putInt(0) // pre_defined
+      put("vide".toByteArray(Charsets.US_ASCII))
+      putInt(0)
+      putInt(0)
+      putInt(0)
+      put(hdlrName)
+    }.array()
+    val hdlr = fullBox("hdlr", 0, 0, hdlrBody)
+
+    val vmhd = fullBox("vmhd", 0, 1, ByteArray(8))
+    val urlEntry = fullBox("url ", 0, 1, ByteArray(0))
+    val drefBody = ByteBuffer.allocate(4 + urlEntry.size).apply {
+      putInt(1)
+      put(urlEntry)
+    }.array()
+    val dinf = box("dinf", fullBox("dref", 0, 0, drefBody))
+
+    val mp4vEntry = ByteBuffer.allocate(86).apply {
+      putInt(86)
+      put("mp4v".toByteArray(Charsets.US_ASCII))
+      put(ByteArray(6)) // reserved
+      putShort(1) // data_reference_index
+      put(ByteArray(16)) // pre_defined / reserved
+      putShort(safeW.toShort())
+      putShort(safeH.toShort())
+      putInt(0x00480000) // horizresolution 72 dpi
+      putInt(0x00480000) // vertresolution 72 dpi
+      putInt(0) // reserved
+      putShort(1) // frame_count
+      put(ByteArray(32)) // compressorname
+      putShort(0x0018) // depth
+      putShort((-1).toShort()) // pre_defined
+    }.array()
+    val stsdBody = ByteBuffer.allocate(4 + mp4vEntry.size).apply {
+      putInt(1)
+      put(mp4vEntry)
+    }.array()
+    val stsd = fullBox("stsd", 0, 0, stsdBody)
+
+    val hasSample = mdatPayloadOffset > 0 && mdatPayloadSize > 0
+    val stts = if (hasSample) {
+      fullBox("stts", 0, 0, ByteBuffer.allocate(12).apply {
+        putInt(1)
+        putInt(1)
+        putInt(safeDurationMs)
+      }.array())
+    } else {
+      fullBox("stts", 0, 0, ByteBuffer.allocate(4).putInt(0).array())
+    }
+    val stsc = if (hasSample) {
+      fullBox("stsc", 0, 0, ByteBuffer.allocate(16).apply {
+        putInt(1)
+        putInt(1)
+        putInt(1)
+        putInt(1)
+      }.array())
+    } else {
+      fullBox("stsc", 0, 0, ByteBuffer.allocate(4).putInt(0).array())
+    }
+    val stsz = if (hasSample) {
+      fullBox("stsz", 0, 0, ByteBuffer.allocate(12).apply {
+        putInt(mdatPayloadSize)
+        putInt(1)
+        putInt(mdatPayloadSize)
+      }.array())
+    } else {
+      fullBox("stsz", 0, 0, ByteBuffer.allocate(8).apply {
+        putInt(0)
+        putInt(0)
+      }.array())
+    }
+    val stco = if (hasSample) {
+      fullBox("stco", 0, 0, ByteBuffer.allocate(8).apply {
+        putInt(1)
+        putInt(mdatPayloadOffset)
+      }.array())
+    } else {
+      fullBox("stco", 0, 0, ByteBuffer.allocate(4).putInt(0).array())
+    }
+
+    val stbl = box("stbl", concat(stsd, stts, stsc, stsz, stco))
+    val minf = box("minf", concat(vmhd, dinf, stbl))
+    val mdia = box("mdia", concat(mdhd, hdlr, minf))
+    val trak = box("trak", concat(tkhd, mdia))
+    return box("moov", concat(mvhd, trak))
+  }
+
   /**
    * Writes a valid, non-empty MP4 container stub file to [outputFile] representing a recorded
    * video of [durationMs]. Used when hardware video encoding is unavailable (e.g. emulators or tests).
@@ -4060,7 +4242,21 @@ object CameraEngine {
         put("mp42".toByteArray(Charsets.US_ASCII)) // compatible_brand 1
         put("isom".toByteArray(Charsets.US_ASCII)) // compatible_brand 2
       }.array()
+
+      // Pre-measure moov size so stco can point directly to mdat sample data
+      val dummyMoov = buildMinimalIsoBmffMoovBox(
+        durationMs = clampedDurationMs,
+        mdatPayloadOffset = 24 + 512,
+        mdatPayloadSize = payloadBytes,
+      )
+      val moov = buildMinimalIsoBmffMoovBox(
+        durationMs = clampedDurationMs,
+        mdatPayloadOffset = ftyp.size + dummyMoov.size + 8,
+        mdatPayloadSize = payloadBytes,
+      )
+
       fos.write(ftyp)
+      fos.write(moov)
 
       // Write mdat box with payload
       val mdatSize = 8 + payloadBytes
@@ -4346,12 +4542,51 @@ object CameraEngine {
   }
 
   /**
+   * Expands a 6-, 7-, or 8-digit UPC-E numeric string to its 11-digit UPC-A stem (excluding check digit),
+   * or returns `null` when [digits] cannot form a valid number-system 0/1 UPC-E stem.
+   */
+  fun expandUpcEToUpcAStem(digits: String): String? {
+    val clean = digits.trim()
+    if (clean.isEmpty() || !clean.all { it.isDigit() }) return null
+    val stem7 = when (clean.length) {
+      6 -> "0$clean"
+      7, 8 -> {
+        if (clean[0] != '0' && clean[0] != '1') return null
+        clean.substring(0, 7)
+      }
+      else -> return null
+    }
+    return try {
+      val expanded = UPCEReader.convertUPCEtoUPCA(stem7)
+      expanded.takeIf { it.length == 11 && it.all(Char::isDigit) }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /**
    * Verifies the modulo-10 GS1 check digit of a complete numeric barcode string
    * (e.g. 8-digit EAN-8/UPC-E, 12-digit UPC-A, 13-digit EAN-13, or 14-digit ITF-14).
    */
-  fun verifyLinearBarcodeChecksum(digits: String): Boolean {
+  @JvmOverloads
+  fun verifyLinearBarcodeChecksum(
+    digits: String,
+    format: CameraBarcodeFormat? = null,
+  ): Boolean {
     val clean = digits.trim()
-    if (clean.length !in setOf(8, 12, 13, 14) || !clean.all { it.isDigit() }) return false
+    if (clean.isEmpty() || !clean.all { it.isDigit() }) return false
+    if (format == CameraBarcodeFormat.UPC_E) {
+      if (clean.length != 8) return false
+      val upcaStem = expandUpcEToUpcAStem(clean) ?: return false
+      val expected = computeGs1CheckDigit(upcaStem) ?: return false
+      return clean.last() == expected
+    }
+    if (clean.length == 8 && format == null && (clean[0] == '0' || clean[0] == '1')) {
+      val upcaStem = expandUpcEToUpcAStem(clean) ?: return false
+      val expected = computeGs1CheckDigit(upcaStem) ?: return false
+      return clean.last() == expected
+    }
+    if (clean.length !in setOf(8, 12, 13, 14)) return false
     val expected = computeGs1CheckDigit(clean.substring(0, clean.length - 1)) ?: return false
     return clean.last() == expected
   }
@@ -4383,8 +4618,15 @@ object CameraEngine {
       }
       CameraBarcodeFormat.UPC_E -> {
         val digits = trimmed.filter { it.isDigit() }
-        if (digits.length == 8 && (digits.startsWith("0") || digits.startsWith("1"))) {
-          digits
+        val stem7 = when (digits.length) {
+          6 -> "0$digits"
+          7, 8 -> if (digits.startsWith("0") || digits.startsWith("1")) digits.substring(0, 7) else null
+          else -> null
+        }
+        val upcaStem = stem7?.let { expandUpcEToUpcAStem(it) }
+        val check = upcaStem?.let { computeGs1CheckDigit(it) }
+        if (stem7 != null && check != null) {
+          "$stem7$check"
         } else {
           format.defaultSamplePayload
         }
@@ -4398,11 +4640,185 @@ object CameraEngine {
         trimmed.uppercase(Locale.US).filter { it in allowed }.ifEmpty { format.defaultSamplePayload }
       }
       CameraBarcodeFormat.CODABAR -> {
-        val cleanDigits = trimmed.filter { it.isDigit() || it in "-$:/.+" }.ifEmpty { "40156" }
-        "A${cleanDigits}B"
+        val upper = trimmed.uppercase(Locale.US)
+        val normalGuards = setOf('A', 'B', 'C', 'D')
+        val altGuards = setOf('T', 'N', '*', 'E')
+        val hasNormalGuards = upper.length >= 2 && upper.first() in normalGuards && upper.last() in normalGuards
+        val hasAltGuards = upper.length >= 2 && upper.first() in altGuards && upper.last() in altGuards
+        if (hasNormalGuards || hasAltGuards) {
+          val startGuard = upper.first()
+          val stopGuard = upper.last()
+          val cleanBody = upper.substring(1, upper.length - 1).filter { it.isDigit() || it in "-$:/.+" }
+          if (cleanBody.isNotEmpty()) {
+            "$startGuard$cleanBody$stopGuard"
+          } else {
+            "${startGuard}40156${stopGuard}"
+          }
+        } else {
+          val cleanDigits = upper.filter { it.isDigit() || it in "-$:/.+" }.ifEmpty { "40156" }
+          "A${cleanDigits}B"
+        }
       }
       else -> trimmed
     }
+  }
+
+  /**
+   * Validates [content] for encoding in [format].
+   * Returns `null` when [content] is valid and encodable, or a human-readable validation error message when invalid.
+   */
+  fun validateBarcodeInput(
+    content: String,
+    format: CameraCodeFormat,
+  ): String? {
+    val trimmed = content.trim()
+    if (trimmed.isEmpty()) {
+      return "Enter content for ${format.displayName}"
+    }
+    when (format) {
+      CameraBarcodeFormat.QR_CODE -> {
+        val utf8Bytes = content.toByteArray(Charsets.UTF_8).size
+        if (utf8Bytes > 2953) {
+          return "QR Code content exceeds maximum length (2,953 bytes)"
+        }
+      }
+      CameraBarcodeFormat.DATA_MATRIX -> {
+        if (content.any { it.code > 0xFF }) {
+          return "Data Matrix only supports ISO-8859-1 (Latin-1) characters"
+        }
+        if (content.length > 1556) {
+          return "Data Matrix content exceeds maximum length (1,556 characters)"
+        }
+      }
+      CameraBarcodeFormat.AZTEC -> {
+        if (content.any { it.code > 0xFF } && content.toByteArray(Charsets.UTF_8).size > 1914) {
+          return "Aztec Code content exceeds maximum length"
+        }
+        if (content.toByteArray(Charsets.UTF_8).size > 1914) {
+          return "Aztec Code content exceeds maximum length (1,914 bytes)"
+        }
+      }
+      CameraBarcodeFormat.PDF_417 -> {
+        if (content.length > 1850) {
+          return "PDF417 content exceeds maximum length (1,850 characters)"
+        }
+      }
+      CameraBarcodeFormat.EAN_13 -> {
+        if (!trimmed.all { it.isDigit() }) {
+          return "EAN-13 requires numeric digits only"
+        }
+        if (trimmed.length !in 12..13) {
+          return "EAN-13 requires 12 digits (or 13 with check digit)"
+        }
+        if (trimmed.length == 13 && !verifyLinearBarcodeChecksum(trimmed, CameraBarcodeFormat.EAN_13)) {
+          val expected = computeGs1CheckDigit(trimmed.substring(0, 12)) ?: '0'
+          return "Invalid EAN-13 check digit (expected $expected)"
+        }
+      }
+      CameraBarcodeFormat.EAN_8 -> {
+        if (!trimmed.all { it.isDigit() }) {
+          return "EAN-8 requires numeric digits only"
+        }
+        if (trimmed.length !in 7..8) {
+          return "EAN-8 requires 7 digits (or 8 with check digit)"
+        }
+        if (trimmed.length == 8 && !verifyLinearBarcodeChecksum(trimmed, CameraBarcodeFormat.EAN_8)) {
+          val expected = computeGs1CheckDigit(trimmed.substring(0, 7)) ?: '0'
+          return "Invalid EAN-8 check digit (expected $expected)"
+        }
+      }
+      CameraBarcodeFormat.UPC_A -> {
+        if (!trimmed.all { it.isDigit() }) {
+          return "UPC-A requires numeric digits only"
+        }
+        if (trimmed.length !in 11..12) {
+          return "UPC-A requires 11 digits (or 12 with check digit)"
+        }
+        if (trimmed.length == 12 && !verifyLinearBarcodeChecksum(trimmed, CameraBarcodeFormat.UPC_A)) {
+          val expected = computeGs1CheckDigit(trimmed.substring(0, 11)) ?: '0'
+          return "Invalid UPC-A check digit (expected $expected)"
+        }
+      }
+      CameraBarcodeFormat.UPC_E -> {
+        if (!trimmed.all { it.isDigit() }) {
+          return "UPC-E requires numeric digits only"
+        }
+        if (trimmed.length !in 6..8) {
+          return "UPC-E requires 6, 7, or 8 digits"
+        }
+        if (trimmed.length >= 7 && trimmed[0] != '0' && trimmed[0] != '1') {
+          return "UPC-E number system must start with 0 or 1"
+        }
+        val upcaStem = expandUpcEToUpcAStem(trimmed)
+          ?: return "Invalid UPC-E digits"
+        if (trimmed.length == 8) {
+          val expected = computeGs1CheckDigit(upcaStem) ?: '0'
+          if (trimmed.last() != expected) {
+            return "Invalid UPC-E check digit (expected $expected)"
+          }
+        }
+      }
+      CameraBarcodeFormat.CODE_128 -> {
+        if (trimmed.any { it.code !in 32..126 }) {
+          return "Code 128 only supports printable ASCII characters"
+        }
+        if (trimmed.length > 80) {
+          return "Code 128 maximum length is 80 characters"
+        }
+      }
+      CameraBarcodeFormat.CODE_39 -> {
+        val allowed = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%"
+        if (trimmed.any { it !in allowed }) {
+          return "Code 39 only supports A–Z, 0–9, space, and -.$/+%"
+        }
+        if (trimmed.length > 80) {
+          return "Code 39 maximum length is 80 characters"
+        }
+      }
+      CameraBarcodeFormat.CODE_93 -> {
+        if (trimmed.any { it.code > 127 }) {
+          return "Code 93 only supports ASCII characters"
+        }
+        if (trimmed.length > 80) {
+          return "Code 93 maximum length is 80 characters"
+        }
+      }
+      CameraBarcodeFormat.ITF -> {
+        if (!trimmed.all { it.isDigit() }) {
+          return "ITF requires numeric digits only"
+        }
+        if (trimmed.length > 80) {
+          return "ITF maximum length is 80 digits"
+        }
+      }
+      CameraBarcodeFormat.CODABAR -> {
+        if (trimmed.length > 80) {
+          return "Codabar maximum length is 80 characters"
+        }
+        val upper = trimmed.uppercase(Locale.US)
+        val normalGuards = setOf('A', 'B', 'C', 'D')
+        val altGuards = setOf('T', 'N', '*', 'E')
+        val allGuards = normalGuards + altGuards
+        val body = if (upper.length >= 2 && (upper.first() in allGuards || upper.last() in allGuards)) {
+          val validGuards = (upper.first() in normalGuards && upper.last() in normalGuards) ||
+            (upper.first() in altGuards && upper.last() in altGuards)
+          if (!validGuards) {
+            return "Codabar start and stop guards must both be A–D or both be T/N/*/E"
+          }
+          upper.substring(1, upper.length - 1)
+        } else {
+          upper
+        }
+        if (body.isEmpty() || body.any { !it.isDigit() && it !in "-$:/.+" }) {
+          return "Codabar only supports digits, -$:/.+, and optional A–D or T/N/*/E guards"
+        }
+      }
+    }
+
+    if (encodeCodeBitMatrix(content = content, format = format) == null) {
+      return "Unable to encode ${format.displayName} with the provided content"
+    }
+    return null
   }
 
   /**
@@ -4415,12 +4831,15 @@ object CameraEngine {
     width: Int = if (format.is2D) 240 else 320,
     height: Int = if (format.is2D) 240 else 140,
   ): Array<BooleanArray>? {
+    if (content.isBlank()) return null
     val targetW = width.coerceIn(32, 1024)
     val targetH = height.coerceIn(32, 1024)
     val normalized = normalizeBarcodeInputForEncoding(content, format)
     return try {
       val hints = EnumMap<EncodeHintType, Any>(EncodeHintType::class.java).apply {
-        put(EncodeHintType.CHARACTER_SET, "UTF-8")
+        if (format != CameraBarcodeFormat.DATA_MATRIX) {
+          put(EncodeHintType.CHARACTER_SET, "UTF-8")
+        }
         put(EncodeHintType.MARGIN, if (format.is2D) 2 else 6)
       }
       val bitMatrix = MultiFormatWriter().encode(
@@ -4770,7 +5189,7 @@ object CameraEngine {
     height: Int = if (format.is2D) 480 else 240,
     epochMs: Long = System.currentTimeMillis(),
   ): File {
-    outputFile.parentFile?.mkdirs()
+    if (content.isBlank()) return outputFile
     val w = width.coerceIn(64, 1024)
     val h = height.coerceIn(64, 1024)
     val pixels = renderCodeToArgbPixels(
@@ -4778,7 +5197,8 @@ object CameraEngine {
       format = format,
       width = w,
       height = h,
-    ) ?: IntArray(w * h) { 0xFFFFFFFF.toInt() }
+    ) ?: return outputFile
+    outputFile.parentFile?.mkdirs()
 
     val writtenViaBitmap = try {
       val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -4950,7 +5370,15 @@ object CameraEngine {
       val w = workingBitmap.width
       val h = workingBitmap.height
       val pixels = IntArray(w * h)
-      workingBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+      try {
+        workingBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+      } finally {
+        if (workingBitmap !== bitmap) {
+          try {
+            workingBitmap.recycle()
+          } catch (_: Throwable) {}
+        }
+      }
       decodeCodesFromArgbPixels(
         pixels = pixels,
         width = w,
@@ -4965,7 +5393,7 @@ object CameraEngine {
 
   /**
    * Decodes QR codes and barcodes matching [filter] from an image [file] on disk.
-   * Supports both Android `BitmapFactory` decoding and pure-JVM PNG fallback for local unit tests.
+   * Supports both EXIF-oriented Android `BitmapFactory` decoding and pure-JVM PNG fallback for local unit tests.
    */
   fun decodeCodesFromImageFile(
     file: File,
@@ -4974,22 +5402,17 @@ object CameraEngine {
   ): List<CameraScannedCode> {
     if (!file.exists() || !file.isFile || file.length() <= 0L) return emptyList()
 
-    // 1. Try Android BitmapFactory first
+    // 1. Try EXIF-oriented Android Bitmap decode first so rotated camera JPEGs with 1D barcodes decode upright
     val fromAndroidBitmap = try {
-      val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
-      var sampleSize = 1
-      val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
-      while (maxDim / sampleSize > 1280) {
-        sampleSize *= 2
-      }
-      val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-      }
-      val bmp = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+      val bmp = GalleryEngine.decodeOrientedBitmapFromFile(file, maxDimensionPx = 1280)
       if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-        decodeCodesFromBitmap(bmp, filter = filter, scannedAtMs = scannedAtMs)
+        try {
+          decodeCodesFromBitmap(bmp, filter = filter, scannedAtMs = scannedAtMs)
+        } finally {
+          try {
+            bmp.recycle()
+          } catch (_: Throwable) {}
+        }
       } else {
         emptyList()
       }
@@ -5032,11 +5455,11 @@ object CameraEngine {
     // 1. Wi-Fi Network QR payload: WIFI:S:<SSID>;T:<WEP|WPA|nopass>;P:<PASSWORD>;H:<true|false>;;
     if (trimmed.startsWith("WIFI:", ignoreCase = true)) {
       val body = trimmed.substring(5)
-      val tokens = parseSemicolonKeyValues(body)
+      val tokens = parseSemicolonKeyValues(body, preserveWhitespaceKeys = setOf("S", "P"))
       val ssid = tokens["S"].orEmpty().ifEmpty { "Hidden Network" }
-      val security = tokens["T"].orEmpty().ifEmpty { "WPA" }.uppercase(Locale.US)
+      val security = tokens["T"].orEmpty().trim().ifEmpty { "WPA" }.uppercase(Locale.US)
       val password = tokens["P"].orEmpty()
-      val hidden = tokens["H"].orEmpty()
+      val hidden = tokens["H"].orEmpty().trim()
 
       fields["SSID"] = ssid
       fields["Security"] = security
@@ -5098,19 +5521,42 @@ object CameraEngine {
         val map = parseSemicolonKeyValues(trimmed.substring(7))
         fullName = map["N"].orEmpty()
         org = map["ORG"].orEmpty()
-        phone = map["TEL"].orEmpty()
-        email = map["EMAIL"].orEmpty()
+        phone = stripLeadingUriScheme(map["TEL"].orEmpty(), "tel:")
+        email = stripLeadingUriScheme(map["EMAIL"].orEmpty(), "mailto:").substringBefore('?').trim()
       } else {
-        trimmed.lines().forEach { line ->
-          val upper = line.uppercase(Locale.US)
-          when {
-            upper.startsWith("FN:") -> fullName = line.substringAfter(':').trim()
-            upper.startsWith("N:") && fullName.isEmpty() -> {
-              fullName = line.substringAfter(':').split(';').filter { it.isNotBlank() }.joinToString(" ")
+        unfoldRfcLines(trimmed).lines().forEach { line ->
+          val parsed = parseRfcPropertyLine(line) ?: return@forEach
+          val (propName, rawPropValue) = parsed
+          when (propName) {
+            "FN" -> {
+              val candidate = unescapeRfcTextValue(rawPropValue).trim()
+              if (candidate.isNotEmpty()) fullName = candidate
             }
-            upper.startsWith("ORG:") -> org = line.substringAfter(':').trim()
-            upper.startsWith("TEL") && line.contains(':') -> phone = line.substringAfter(':').trim()
-            upper.startsWith("EMAIL") && line.contains(':') -> email = line.substringAfter(':').trim()
+            "N" -> {
+              if (fullName.isEmpty()) {
+                fullName = rawPropValue
+                  .split(';')
+                  .map { unescapeRfcTextValue(it).trim() }
+                  .filter { it.isNotEmpty() }
+                  .joinToString(" ")
+              }
+            }
+            "ORG" -> {
+              val candidate = rawPropValue
+                .split(';')
+                .map { unescapeRfcTextValue(it).trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(" • ")
+              if (candidate.isNotEmpty() && org.isEmpty()) org = candidate
+            }
+            "TEL" -> {
+              val candidate = stripLeadingUriScheme(rawPropValue, "tel:")
+              if (candidate.isNotEmpty() && phone.isEmpty()) phone = candidate
+            }
+            "EMAIL" -> {
+              val candidate = stripLeadingUriScheme(rawPropValue, "mailto:").substringBefore('?').trim()
+              if (candidate.isNotEmpty() && email.isEmpty()) email = candidate
+            }
           }
         }
       }
@@ -5140,9 +5586,11 @@ object CameraEngine {
     // 4. Email payload (mailto: or MATMSG:)
     if (trimmed.startsWith("mailto:", ignoreCase = true) || trimmed.startsWith("MATMSG:", ignoreCase = true)) {
       val emailAddr = if (trimmed.startsWith("mailto:", ignoreCase = true)) {
-        trimmed.substring(7).substringBefore('?')
+        stripLeadingUriScheme(trimmed, "mailto:").substringBefore('?').trim()
       } else {
-        parseSemicolonKeyValues(trimmed.substring(7))["TO"].orEmpty()
+        stripLeadingUriScheme(parseSemicolonKeyValues(trimmed.substring(7))["TO"].orEmpty(), "mailto:")
+          .substringBefore('?')
+          .trim()
       }
       fields["Email"] = emailAddr
       return CameraScannedCode(
@@ -5160,7 +5608,7 @@ object CameraEngine {
 
     // 5. Phone number payload (tel:)
     if (trimmed.startsWith("tel:", ignoreCase = true)) {
-      val phoneNum = trimmed.substring(4).trim()
+      val phoneNum = stripLeadingUriScheme(trimmed, "tel:")
       fields["Phone"] = phoneNum
       return CameraScannedCode(
         id = id,
@@ -5216,10 +5664,19 @@ object CameraEngine {
     if (trimmed.contains("BEGIN:VEVENT", ignoreCase = true)) {
       var summary = ""
       var location = ""
-      trimmed.lines().forEach { line ->
-        val upper = line.uppercase(Locale.US)
-        if (upper.startsWith("SUMMARY:")) summary = line.substringAfter(':').trim()
-        if (upper.startsWith("LOCATION:")) location = line.substringAfter(':').trim()
+      unfoldRfcLines(trimmed).lines().forEach { line ->
+        val parsed = parseRfcPropertyLine(line) ?: return@forEach
+        val (propName, rawPropValue) = parsed
+        when (propName) {
+          "SUMMARY" -> {
+            val candidate = unescapeRfcTextValue(rawPropValue).trim()
+            if (candidate.isNotEmpty() && summary.isEmpty()) summary = candidate
+          }
+          "LOCATION" -> {
+            val candidate = unescapeRfcTextValue(rawPropValue).trim()
+            if (candidate.isNotEmpty() && location.isEmpty()) location = candidate
+          }
+        }
       }
       if (summary.isNotEmpty()) fields["Event"] = summary
       if (location.isNotEmpty()) fields["Location"] = location
@@ -5244,7 +5701,7 @@ object CameraEngine {
         CameraBarcodeFormat.UPC_E,
       )
     ) {
-      val validCheck = verifyLinearBarcodeChecksum(trimmed)
+      val validCheck = verifyLinearBarcodeChecksum(trimmed, format)
       fields["Digits"] = trimmed
       fields["Checksum"] = if (validCheck) "Valid (GS1 Mod-10)" else "Unverified"
 
@@ -5318,15 +5775,129 @@ object CameraEngine {
     )
   }
 
-  private fun parseSemicolonKeyValues(body: String): Map<String, String> {
+  private fun unfoldRfcLines(raw: String): String {
+    return raw.replace(Regex("\r?\n[ \t]"), "")
+  }
+
+  private fun parseRfcPropertyLine(line: String): Pair<String, String>? {
+    var inQuotes = false
+    var colonIdx = -1
+    for (i in line.indices) {
+      val ch = line[i]
+      if (ch == '"') {
+        inQuotes = !inQuotes
+      } else if (ch == ':' && !inQuotes) {
+        colonIdx = i
+        break
+      }
+    }
+    if (colonIdx <= 0) return null
+    val left = line.substring(0, colonIdx).trim()
+    val propName = left.substringBefore(';').substringAfterLast('.').trim().uppercase(Locale.US)
+    if (propName.isEmpty()) return null
+    return propName to line.substring(colonIdx + 1)
+  }
+
+  private fun unescapeRfcTextValue(value: String): String {
+    if (!value.contains('\\')) return value
+    val sb = StringBuilder(value.length)
+    var i = 0
+    while (i < value.length) {
+      val ch = value[i]
+      if (ch == '\\' && i + 1 < value.length) {
+        when (val next = value[i + 1]) {
+          ';', ':', '\\', '"', ',' -> {
+            sb.append(next)
+            i += 2
+            continue
+          }
+          'n', 'N' -> {
+            sb.append(' ')
+            i += 2
+            continue
+          }
+        }
+      }
+      sb.append(ch)
+      i++
+    }
+    return sb.toString()
+  }
+
+  private fun stripLeadingUriScheme(raw: String, schemeWithColon: String): String {
+    var current = raw.trim()
+    while (current.startsWith(schemeWithColon, ignoreCase = true)) {
+      current = current.substring(schemeWithColon.length).trim()
+    }
+    return current
+  }
+
+  private fun unescapeSemicolonValue(value: String): String {
+    if (!value.contains('\\')) return value
+    val sb = StringBuilder(value.length)
+    var i = 0
+    while (i < value.length) {
+      val ch = value[i]
+      if (ch == '\\' && i + 1 < value.length) {
+        val next = value[i + 1]
+        if (next == ';' || next == ':' || next == '\\' || next == '"' || next == ',') {
+          sb.append(next)
+          i += 2
+          continue
+        }
+      }
+      sb.append(ch)
+      i++
+    }
+    return sb.toString()
+  }
+
+  private fun parseSemicolonKeyValues(
+    body: String,
+    preserveWhitespaceKeys: Set<String> = emptySet(),
+  ): Map<String, String> {
     val result = linkedMapOf<String, String>()
-    val parts = body.split(';')
-    for (part in parts) {
-      val idx = part.indexOf(':')
-      if (idx > 0) {
-        val k = part.substring(0, idx).trim().uppercase(Locale.US)
-        val v = part.substring(idx + 1).trim()
+    val rawParts = mutableListOf<String>()
+    val current = StringBuilder()
+    var i = 0
+    while (i < body.length) {
+      val ch = body[i]
+      if (ch == '\\' && i + 1 < body.length) {
+        current.append(ch)
+        current.append(body[i + 1])
+        i += 2
+      } else if (ch == ';') {
+        rawParts.add(current.toString())
+        current.setLength(0)
+        i++
+      } else {
+        current.append(ch)
+        i++
+      }
+    }
+    if (current.isNotEmpty()) {
+      rawParts.add(current.toString())
+    }
+
+    for (part in rawParts) {
+      var colonIdx = -1
+      var j = 0
+      while (j < part.length) {
+        val ch = part[j]
+        if (ch == '\\' && j + 1 < part.length) {
+          j += 2
+        } else if (ch == ':') {
+          colonIdx = j
+          break
+        } else {
+          j++
+        }
+      }
+      if (colonIdx > 0) {
+        val k = unescapeSemicolonValue(part.substring(0, colonIdx)).trim().uppercase(Locale.US)
         if (k.isNotEmpty()) {
+          val unescapedVal = unescapeSemicolonValue(part.substring(colonIdx + 1))
+          val v = if (k in preserveWhitespaceKeys) unescapedVal else unescapedVal.trim()
           result[k] = v
         }
       }
@@ -7368,8 +7939,10 @@ object CameraEngine {
     normY: Float,
     timestampMs: Long = System.currentTimeMillis(),
   ): CameraSmartFocusTarget {
-    val cx = normX.coerceIn(0.08f, 0.92f)
-    val cy = normY.coerceIn(0.08f, 0.92f)
+    val safeX = if (normX.isFinite()) normX else 0.5f
+    val safeY = if (normY.isFinite()) normY else 0.5f
+    val cx = safeX.coerceIn(0.08f, 0.92f)
+    val cy = safeY.coerceIn(0.08f, 0.92f)
     val halfSize = 0.08f
     val box = CameraVisionBoundingBox(
       left = (cx - halfSize).coerceIn(0.02f, 0.90f),
@@ -7774,20 +8347,40 @@ object CameraEngine {
     maxSpeedNormPerSec: Float = STICKY_AF_MAX_SPEED_NORM_PER_SEC,
     maxVelocityAddNormPerSec: Float = STICKY_AF_MAX_VELOCITY_ADD_NORM_PER_SEC,
     maxAccelerationNormPerSecSq: Float = STICKY_AF_MAX_ACCEL_NORM_PER_SEC_SQ,
-    timestampMs: Long = currentTarget.timestampMs + (dtSeconds.coerceAtLeast(0f) * 1000f).roundToInt(),
+    timestampMs: Long = currentTarget.timestampMs +
+      ((if (dtSeconds.isFinite()) dtSeconds.coerceIn(0f, 10f) else 0.032f) * 1000f).roundToInt(),
   ): CameraSmartFocusTarget {
     val halfPi = CameraAutofocusCornerPath.HALF_PI
     val startX = currentTarget.clampedX
     val startY = currentTarget.clampedY
-    val rawGoalX = desiredX.coerceIn(0.08f, 0.92f)
-    val rawGoalY = desiredY.coerceIn(0.08f, 0.92f)
-    val coercedGoalBox = desiredBox?.coerceNormalized()
+    val safeVelX = if (currentTarget.velocityX.isFinite()) currentTarget.velocityX.coerceIn(-2.5f, 2.5f) else 0f
+    val safeVelY = if (currentTarget.velocityY.isFinite()) currentTarget.velocityY.coerceIn(-2.5f, 2.5f) else 0f
+    val rawGoalX = (if (desiredX.isFinite()) desiredX else startX).coerceIn(0.08f, 0.92f)
+    val rawGoalY = (if (desiredY.isFinite()) desiredY else startY).coerceIn(0.08f, 0.92f)
+    val coercedGoalBox = desiredBox?.takeIf {
+      it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite()
+    }?.coerceNormalized()
+
+    if (dtSeconds.isFinite() && dtSeconds <= 0f) {
+      return currentTarget.copy(
+        normX = startX,
+        normY = startY,
+        targetNormX = rawGoalX,
+        targetNormY = rawGoalY,
+        boundingBox = currentTarget.boundingBox?.takeIf {
+          it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite()
+        } ?: coercedGoalBox,
+        targetBoundingBox = coercedGoalBox ?: currentTarget.boundingBox,
+        velocityX = safeVelX,
+        velocityY = safeVelY,
+        timestampMs = timestampMs,
+      )
+    }
 
     val initialDx = rawGoalX - startX
     val initialDy = rawGoalY - startY
     val initialDistSq = initialDx * initialDx + initialDy * initialDy
-    val initialSpeedSq = currentTarget.velocityX * currentTarget.velocityX +
-      currentTarget.velocityY * currentTarget.velocityY
+    val initialSpeedSq = safeVelX * safeVelX + safeVelY * safeVelY
     val initialSpeed = kotlin.math.sqrt(initialSpeedSq)
 
     val alreadySettledAtPreviousGoal = currentTarget.distanceToDesiredTarget < 0.002f &&
@@ -7835,8 +8428,8 @@ object CameraEngine {
           startY = startY,
           goalX = rawGoalX,
           goalY = rawGoalY,
-          velocityX = currentTarget.velocityX,
-          velocityY = currentTarget.velocityY,
+          velocityX = safeVelX,
+          velocityY = safeVelY,
         )
       }
     } else {
@@ -7845,23 +8438,29 @@ object CameraEngine {
         startY = startY,
         goalX = rawGoalX,
         goalY = rawGoalY,
-        velocityX = currentTarget.velocityX,
-        velocityY = currentTarget.velocityY,
+        velocityX = safeVelX,
+        velocityY = safeVelY,
       )
     }
 
     val goalX = activePath.goalX
     val goalY = activePath.goalY
 
-    val clampedDt = dtSeconds.coerceIn(0.004f, 0.60f)
+    val effectiveDt = if (dtSeconds.isFinite()) dtSeconds else 0.032f
+    val clampedDt = effectiveDt.coerceIn(0.004f, 0.60f)
     val subSteps = kotlin.math.ceil(clampedDt / 0.008f).toInt().coerceIn(1, 64)
     val h = clampedDt / subSteps.toFloat()
 
-    val omega = naturalFrequencyRadPerSec.coerceIn(0.5f, 12.0f)
-    val tau = steeringTimeConstantSec.coerceIn(0.04f, 1.0f)
-    val vMax = maxSpeedNormPerSec.coerceIn(0.08f, 2.5f)
-    val vAddMax = maxVelocityAddNormPerSec.coerceIn(0.02f, vMax)
-    val aMax = maxAccelerationNormPerSecSq.coerceIn(0.2f, 10.0f)
+    val omega = (if (naturalFrequencyRadPerSec.isFinite()) naturalFrequencyRadPerSec else STICKY_AF_NATURAL_FREQUENCY_RAD_PER_SEC)
+      .coerceIn(0.5f, 12.0f)
+    val tau = (if (steeringTimeConstantSec.isFinite()) steeringTimeConstantSec else STICKY_AF_STEERING_TIME_CONSTANT_SEC)
+      .coerceIn(0.04f, 1.0f)
+    val vMax = (if (maxSpeedNormPerSec.isFinite() && maxSpeedNormPerSec > 0f) maxSpeedNormPerSec else STICKY_AF_MAX_SPEED_NORM_PER_SEC)
+      .coerceIn(0.08f, 2.5f)
+    val vAddMax = (if (maxVelocityAddNormPerSec.isFinite() && maxVelocityAddNormPerSec > 0f) maxVelocityAddNormPerSec else STICKY_AF_MAX_VELOCITY_ADD_NORM_PER_SEC)
+      .coerceIn(0.02f, vMax)
+    val aMax = (if (maxAccelerationNormPerSecSq.isFinite() && maxAccelerationNormPerSecSq > 0f) maxAccelerationNormPerSecSq else STICKY_AF_MAX_ACCEL_NORM_PER_SEC_SQ)
+      .coerceIn(0.2f, 10.0f)
     val aDecel = (aMax * 0.88f).coerceIn(0.25f, 8.0f)
 
     // Strict upper bound on the speed the cursor can reach by adding velocity to its own speed in this update
@@ -8655,14 +9254,16 @@ object CameraEngine {
     weight: Int = 1000,
   ): CameraSensorMeteringRegion? {
     if (sensorWidth <= 16 || sensorHeight <= 16) return null
+    if (!target.normX.isFinite() || !target.normY.isFinite()) return null
     val clampedZoom = coerceZoom(zoom)
 
-    // Un-mirror and un-zoom viewfinder coordinates into full sensor stream normalized space
-    var vfX = target.clampedX
-    val vfY = target.clampedY
-    if (lensFacing == CameraLensFacing.FRONT && mirrorFront) {
-      vfX = 1f - vfX
+    // Un-mirror front-camera SurfaceTexture horizontal mirror once and un-zoom viewfinder coordinates into full sensor stream normalized space
+    val vfX = if (lensFacing == CameraLensFacing.FRONT) {
+      (1f - target.clampedX).coerceIn(0.08f, 0.92f)
+    } else {
+      target.clampedX
     }
+    val vfY = target.clampedY
     val unzoomedX = (0.5f + (vfX - 0.5f) / clampedZoom).coerceIn(0.04f, 0.96f)
     val unzoomedY = (0.5f + (vfY - 0.5f) / clampedZoom).coerceIn(0.04f, 0.96f)
 
@@ -8670,15 +9271,14 @@ object CameraEngine {
     val (sensorCenterX, sensorCenterY) = when (normOrientation) {
       90 -> Pair(unzoomedY, (1f - unzoomedX).coerceIn(0f, 1f))
       180 -> Pair((1f - unzoomedX).coerceIn(0f, 1f), (1f - unzoomedY).coerceIn(0f, 1f))
-      270 -> {
-        val sx = (1f - unzoomedY).coerceIn(0f, 1f)
-        val sy = if (lensFacing == CameraLensFacing.FRONT) (1f - unzoomedX).coerceIn(0f, 1f) else unzoomedX
-        Pair(sx, sy)
-      }
+      270 -> Pair((1f - unzoomedY).coerceIn(0f, 1f), unzoomedX)
       else -> Pair(unzoomedX, unzoomedY)
     }
+    if (!sensorCenterX.isFinite() || !sensorCenterY.isFinite()) return null
 
-    val box = target.boundingBox
+    val box = target.boundingBox?.takeIf {
+      it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite()
+    }
     val (normHalfW, normHalfH) = if (box != null && !target.isManualOverride) {
       // Focus tightly on the core 55% of the detected object's bounding box
       val rawHalfW = (box.width * 0.275f / clampedZoom).coerceIn(0.05f, 0.22f)
@@ -8692,6 +9292,7 @@ object CameraEngine {
       val spotHalf = (0.075f / clampedZoom).coerceIn(0.04f, 0.12f)
       Pair(spotHalf, spotHalf)
     }
+    if (!normHalfW.isFinite() || !normHalfH.isFinite()) return null
 
     val cxPx = (sensorCenterX * sensorWidth).roundToInt()
     val cyPx = (sensorCenterY * sensorHeight).roundToInt()

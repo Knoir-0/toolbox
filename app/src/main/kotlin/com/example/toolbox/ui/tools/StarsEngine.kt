@@ -868,13 +868,16 @@ data class BirthProfile(
 
   companion object {
     fun fromJson(json: JSONObject): BirthProfile {
+      val parsedYear = json.optInt("birthYear", 1998).coerceIn(1900, 2100)
+      val parsedMonth = json.optInt("birthMonth", 5).coerceIn(1, 12)
+      val maxDay = StarsEngine.maxDaysInMonth(parsedYear, parsedMonth)
       return BirthProfile(
         id = json.optString("id", "profile_default").ifBlank { "profile_default" },
         name = json.optString("name", "My Chart").ifBlank { "My Chart" },
         relationshipTag = json.optString("relationshipTag", "Me").ifBlank { "Me" },
-        birthYear = json.optInt("birthYear", 1998).coerceIn(1900, 2100),
-        birthMonth = json.optInt("birthMonth", 5).coerceIn(1, 12),
-        birthDay = json.optInt("birthDay", 15).coerceIn(1, 31),
+        birthYear = parsedYear,
+        birthMonth = parsedMonth,
+        birthDay = json.optInt("birthDay", 15).coerceIn(1, maxDay),
         birthHour = json.optInt("birthHour", 14).coerceIn(0, 23),
         birthMinute = json.optInt("birthMinute", 30).coerceIn(0, 59),
         hasExactBirthTime = json.optBoolean("hasExactBirthTime", true),
@@ -1025,7 +1028,20 @@ data class SkyConstellation(
   val lines: List<Pair<String, String>>,
 ) {
   val centerRaHours: Double
-    get() = if (stars.isEmpty()) 0.0 else stars.map { it.raHours }.average()
+    get() {
+      if (stars.isEmpty()) return 0.0
+      var meanSin = 0.0
+      var meanCos = 0.0
+      for (star in stars) {
+        val rad = star.raHours * (PI / 12.0)
+        meanSin += sin(rad)
+        meanCos += cos(rad)
+      }
+      meanSin /= stars.size
+      meanCos /= stars.size
+      val meanHours = atan2(meanSin, meanCos) * (12.0 / PI)
+      return ((meanHours % 24.0) + 24.0) % 24.0
+    }
 
   val centerDecDegrees: Double
     get() = if (stars.isEmpty()) 0.0 else stars.map { it.decDegrees }.average()
@@ -1681,6 +1697,21 @@ object StarsEngine {
     val value = _pendingWidgetTabFlow.value
     _pendingWidgetTabFlow.value = null
     return value
+  }
+
+  fun isLeapYear(year: Int): Boolean =
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+
+  fun maxDaysInMonth(year: Int, month: Int): Int = when (month) {
+    1, 3, 5, 7, 8, 10, 12 -> 31
+    4, 6, 9, 11 -> 30
+    2 -> if (isLeapYear(year)) 29 else 28
+    else -> 31
+  }
+
+  fun isValidBirthDate(year: Int, month: Int, day: Int): Boolean {
+    if (year !in 1900..2100 || month !in 1..12) return false
+    return day in 1..maxDaysInMonth(year, month)
   }
 
   fun normalizeDegrees(deg: Double): Double {
@@ -2567,7 +2598,7 @@ object StarsEngine {
     val altDeg = altRad * RAD_TO_DEG
 
     val y = -sin(haRad) * cos(decRad)
-    val x = sin(decRad) - sin(latRad) * sinAlt
+    val x = sin(decRad) * cos(latRad) - cos(decRad) * sin(latRad) * cos(haRad)
     val azDeg = normalizeDegrees(atan2(y, x) * RAD_TO_DEG)
 
     return SkyHorizontalPosition(

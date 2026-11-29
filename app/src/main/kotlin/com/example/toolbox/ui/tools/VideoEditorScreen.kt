@@ -151,10 +151,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Simple Video Editor screen powered by real-time GPU preview and fast multi-tier FFmpeg export
@@ -779,8 +781,21 @@ fun VideoEditorScreen(
                     pushUndoSnapshot(editState)
                     editState = editState.copy(metadataTags = clean)
                     if (currentMetadata.file.exists()) {
+                      val targetFile = currentMetadata.file
                       coroutineScope.launch {
-                        VideoEditorEngine.writeVideoMetadataTags(currentMetadata.file, clean)
+                        val saved = withContext(Dispatchers.IO) {
+                          VideoEditorEngine.writeVideoMetadataTags(targetFile, clean)
+                        }
+                        if (saved) {
+                          // Reset the dirty baseline so saved tags no longer count as unsaved changes
+                          editState = editState.copy(initialMetadataTags = clean)
+                          metadata = metadata?.let { m ->
+                            if (m.file == targetFile) m.copy(tags = clean, sizeBytes = targetFile.length()) else m
+                          }
+                          Toast.makeText(context, "Metadata saved", Toast.LENGTH_SHORT).show()
+                        } else {
+                          Toast.makeText(context, "Could not save metadata", Toast.LENGTH_SHORT).show()
+                        }
                       }
                     }
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1063,6 +1078,7 @@ private fun VideoPreviewViewport(
   var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
   var isPlayerPrepared by remember(metadata.file.absolutePath) { mutableStateOf(false) }
   var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+  val playerResources = remember { VideoPreviewPlayerResources() }
 
   // Apply real-time GPU ColorMatrix filter whenever color adjustments change
   val previewColorMatrix = remember(
@@ -1161,15 +1177,18 @@ private fun VideoPreviewViewport(
   DisposableEffect(metadata.file.absolutePath) {
     onDispose {
       isPlayerPrepared = false
-      mediaPlayerRef?.let { mp ->
+      val prepared = mediaPlayerRef
+      mediaPlayerRef = null
+      if (prepared != null && prepared !== playerResources.player) {
         try {
-          mp.stop()
+          prepared.stop()
         } catch (_: Throwable) {}
         try {
-          mp.release()
+          prepared.release()
         } catch (_: Throwable) {}
       }
-      mediaPlayerRef = null
+      // Releases both the in-flight (possibly still preparing) MediaPlayer and its Surface
+      playerResources.releaseAll()
     }
   }
 
@@ -1249,18 +1268,25 @@ private fun VideoPreviewViewport(
                       width: Int,
                       height: Int,
                     ) {
+                      // Release any stale player/surface from a previous texture before creating new ones
+                      playerResources.releaseAll()
                       val surface = AndroidSurface(surfaceTexture)
                       val mp = MediaPlayer()
+                      playerResources.surface = surface
+                      playerResources.player = mp
                       try {
                         mp.setDataSource(metadata.file.absolutePath)
                         mp.setSurface(surface)
                         mp.setOnPreparedListener { preparedMp ->
+                          if (playerResources.player !== preparedMp) {
+                            // Disposed while preparing; never resurrect a released player
+                            return@setOnPreparedListener
+                          }
                           mediaPlayerRef = preparedMp
                           isPlayerPrepared = true
-                          val initialSeek = playheadMs.coerceIn(
-                            currentEditState.trimStartMs,
-                            currentEditState.effectiveTrimEndMs,
-                          )
+                          val lo = currentEditState.trimStartMs.coerceAtLeast(0L)
+                          val hi = max(lo, currentEditState.effectiveTrimEndMs)
+                          val initialSeek = playheadMs.coerceIn(lo, hi)
                           try {
                             preparedMp.seekTo(initialSeek.toInt())
                           } catch (_: Throwable) {}
@@ -1270,7 +1296,7 @@ private fun VideoPreviewViewport(
                         }
                         mp.prepareAsync()
                       } catch (_: Throwable) {
-                        surface.release()
+                        playerResources.releaseAll()
                       }
                     }
 
@@ -1282,13 +1308,8 @@ private fun VideoPreviewViewport(
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                       isPlayerPrepared = false
-                      mediaPlayerRef?.let { mp ->
-                        try {
-                          mp.setSurface(null)
-                          mp.release()
-                        } catch (_: Throwable) {}
-                      }
                       mediaPlayerRef = null
+                      playerResources.releaseAll()
                       return true
                     }
 
@@ -2716,7 +2737,8 @@ private fun ExportVideoDialog(
   }
 
   val strategy = VideoEditorEngine.determineStrategy(metadata, editState, options)
-  val audioExportBlocked = options.format == VideoExportFormat.M4A && editState.isMuted
+  val audioExportBlockReason = VideoEditorEngine.m4aExportBlockReason(metadata, editState, options)
+  val audioExportBlocked = audioExportBlockReason != null
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -2839,6 +2861,7 @@ private fun ExportVideoDialog(
                 selected = options.format == fmt,
                 onClick = { options = options.copy(format = fmt) },
                 label = { Text(fmt.displayName, style = MaterialTheme.typography.labelSmall) },
+                enabled = fmt != VideoExportFormat.M4A || metadata.hasAudio || options.format == fmt,
                 shape = CircleShape,
                 modifier = Modifier.testTag("export_format_${fmt.extension}"),
               )
@@ -2902,9 +2925,9 @@ private fun ExportVideoDialog(
           }
         }
 
-        if (audioExportBlocked) {
+        if (audioExportBlockReason != null) {
           Text(
-            text = "Unmute audio in the Speed tab before exporting Audio Only (M4A).",
+            text = audioExportBlockReason,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
           )
@@ -3041,5 +3064,39 @@ private fun VideoEditorScreenLoadedPreview() {
         sizeBytes = 8_420_000L,
       )
     )
+  }
+}
+
+/**
+ * Tracks the in-flight preview [MediaPlayer] and its [AndroidSurface] so both are released on
+ * dispose / texture destruction, even when the player is still preparing asynchronously.
+ */
+private class VideoPreviewPlayerResources {
+  var player: MediaPlayer? = null
+  var surface: AndroidSurface? = null
+
+  fun releaseAll() {
+    val mp = player
+    player = null
+    if (mp != null) {
+      try {
+        mp.setOnPreparedListener(null)
+        mp.setOnCompletionListener(null)
+      } catch (_: Throwable) {}
+      try {
+        mp.stop()
+      } catch (_: Throwable) {}
+      try {
+        mp.setSurface(null)
+      } catch (_: Throwable) {}
+      try {
+        mp.release()
+      } catch (_: Throwable) {}
+    }
+    val s = surface
+    surface = null
+    try {
+      s?.release()
+    } catch (_: Throwable) {}
   }
 }

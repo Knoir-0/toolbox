@@ -92,8 +92,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.toolbox.ui.theme.ToolboxTheme
 import java.math.BigDecimal
-import java.math.MathContext
 import java.math.RoundingMode
+import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 
@@ -176,7 +176,7 @@ object UnitCatalog {
     MeasurementUnit("mps", "Meters / sec", "m/s", UnitCategory.SPEED, { it }, { it }),
     MeasurementUnit("kmh", "Kilometers / hr", "km/h", UnitCategory.SPEED, { it / 3.6 }, { it * 3.6 }),
     MeasurementUnit("mph", "Miles / hr", "mph", UnitCategory.SPEED, { it * 0.44704 }, { it / 0.44704 }),
-    MeasurementUnit("kn", "Knot", "kn", UnitCategory.SPEED, { it * 0.514444 }, { it / 0.514444 }),
+    MeasurementUnit("kn", "Knot", "kn", UnitCategory.SPEED, { it * (1852.0 / 3600.0) }, { it / (1852.0 / 3600.0) }),
   )
 
   val dataUnits = listOf(
@@ -217,6 +217,12 @@ object UnitCatalog {
 
   fun findUnit(unitId: String): MeasurementUnit? {
     for (category in UnitCategory.entries) {
+      val exact = unitsFor(category).firstOrNull {
+        it.id == unitId || it.symbol == unitId
+      }
+      if (exact != null) return exact
+    }
+    for (category in UnitCategory.entries) {
       val found = unitsFor(category).firstOrNull {
         it.id.equals(unitId, ignoreCase = true) || it.symbol.equals(unitId, ignoreCase = true)
       }
@@ -229,8 +235,15 @@ object UnitCatalog {
     val (defFrom, defTo) = defaultIndicesFor(category)
     if (initialFromUnitId.isNullOrBlank()) return Pair(defFrom, defTo)
     val units = unitsFor(category)
-    val matchIndex = units.indexOfFirst {
-      it.id.equals(initialFromUnitId, ignoreCase = true) || it.symbol.equals(initialFromUnitId, ignoreCase = true)
+    val exactIndex = units.indexOfFirst {
+      it.id == initialFromUnitId || it.symbol == initialFromUnitId
+    }
+    val matchIndex = if (exactIndex >= 0) {
+      exactIndex
+    } else {
+      units.indexOfFirst {
+        it.id.equals(initialFromUnitId, ignoreCase = true) || it.symbol.equals(initialFromUnitId, ignoreCase = true)
+      }
     }
     if (matchIndex < 0) return Pair(defFrom, defTo)
     val toIdx = when {
@@ -256,12 +269,12 @@ object UnitCatalog {
     if (abs(value) < 1e-12) return "0"
     val absVal = abs(value)
     return if (absVal >= 1_000_000.0 || (absVal > 0 && absVal < 0.0001)) {
-      String.format("%.4e", value)
+      String.format(Locale.US, "%.4e", value)
     } else {
-      val bd = BigDecimal(value, MathContext(7, RoundingMode.HALF_UP))
+      val bd = BigDecimal.valueOf(value)
         .setScale(4, RoundingMode.HALF_UP)
         .stripTrailingZeros()
-      bd.toPlainString()
+      if (bd.compareTo(BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
     }
   }
 }

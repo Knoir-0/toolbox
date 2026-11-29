@@ -696,14 +696,14 @@ fun resolveEffectiveAccentColor(
         ?: (if (isStarsSignThemeColorSetting(themeColorHex)) resolveStarsSignThemeColor() else null)
         ?: parseHexColor(themeColorHex)
         ?: fallbackPrimary
-    val harmonyOption = AccentHarmonyOption.fromPrefValue(accentColorSetting, darkTheme = darkTheme)
-    if (harmonyOption != null) {
-        return calculateAccentHarmonyColor(primary, harmonyOption)
-    }
     val musicOption = MusicPlayerColorOption.fromPrefValue(accentColorSetting)
     if (musicOption != null) {
         val musicHarmony = resolveMusicPlayerHarmonyOption(accentColorSetting, darkTheme = darkTheme)
         return calculateAccentHarmonyColor(musicOption.resolveColor(musicPalette), musicHarmony)
+    }
+    val harmonyOption = AccentHarmonyOption.fromPrefValue(accentColorSetting, darkTheme = darkTheme)
+    if (harmonyOption != null) {
+        return calculateAccentHarmonyColor(primary, harmonyOption)
     }
     val parsed = parseHexColor(accentColorSetting)
     if (parsed != null) return parsed
@@ -830,8 +830,13 @@ fun resolveToolboxColorScheme(
         }
     }
 
+    val musicAccentOption = MusicPlayerColorOption.fromPrefValue(accentColor)
     val harmonyOption = AccentHarmonyOption.fromPrefValue(accentColor, darkTheme = darkTheme)
     val resolvedAccentColor = when {
+        musicAccentOption != null -> {
+            val musicHarmony = resolveMusicPlayerHarmonyOption(accentColor, darkTheme = darkTheme)
+            calculateAccentHarmonyColor(musicAccentOption.resolveColor(musicPalette), musicHarmony)
+        }
         harmonyOption != null -> calculateAccentHarmonyColor(baseColorScheme.primary, harmonyOption)
         else -> parseHexColor(accentColor) ?: calculateAccentHarmonyColor(
             baseColorScheme.primary,

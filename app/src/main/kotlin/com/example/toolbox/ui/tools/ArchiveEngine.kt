@@ -332,6 +332,25 @@ object ArchiveEngine {
   }
 
   /**
+   * Validates a subfolder name entered in the Extract dialog against path traversal (`..`, `/`, `\`)
+   * and invalid filename characters. Returns an error string or `null` when valid.
+   */
+  fun validateExtractSubfolderName(subfolderName: String, baseDir: File? = null): String? {
+    val trimmed = subfolderName.trim()
+    if (trimmed.isEmpty()) {
+      return "Subfolder name cannot be empty"
+    }
+    val nameError = FileManagerEngine.validateFileName(trimmed)
+    if (nameError != null) {
+      return nameError
+    }
+    if (baseDir != null && !isSafeExtractTarget(baseDir, trimmed)) {
+      return "Invalid subfolder path"
+    }
+    return null
+  }
+
+  /**
    * Reads an archive file and constructs its full [ArchiveInfo] including synthesized intermediate
    * virtual directories and aggregated folder sizes/counts.
    */
@@ -634,18 +653,28 @@ object ArchiveEngine {
 
     return try {
       val cdEntries = parseZipCentralDirectory(archiveFile)
-      val encryptedEntry = cdEntries.firstOrNull { !it.isDirectory && it.isEncrypted }
-        ?: return Result.success(true)
+      val encryptedEntries = cdEntries.filter { !it.isDirectory && it.isEncrypted }
+      if (encryptedEntries.isEmpty()) {
+        return Result.success(true)
+      }
       if (password.isEmpty()) {
         return Result.success(false)
       }
+      // Prefer non-empty entries first so 0-byte ZipCrypto entries cannot mask wrong passwords
+      val entriesToCheck = if (encryptedEntries.any { !it.encryptionMethod.isAes }) {
+        encryptedEntries.sortedByDescending { it.uncompressedSize }.take(4)
+      } else {
+        listOf(encryptedEntries.firstOrNull { it.uncompressedSize > 0L } ?: encryptedEntries.first())
+      }
       RandomAccessFile(archiveFile, "r").use { raf ->
-        readAndDecodeZipEntryBytes(
-          raf = raf,
-          entry = encryptedEntry,
-          maxBytes = Int.MAX_VALUE,
-          password = password,
-        )
+        for (encryptedEntry in entriesToCheck) {
+          readAndDecodeZipEntryBytes(
+            raf = raf,
+            entry = encryptedEntry,
+            maxBytes = Int.MAX_VALUE,
+            password = password,
+          )
+        }
       }
       Result.success(true)
     } catch (_: InvalidArchivePasswordException) {
@@ -871,6 +900,7 @@ object ArchiveEngine {
         password = password,
         filterPredicate = ::matchesSelection,
       )
+      val writtenTargetsInPass = HashSet<String>()
       for (payload in rawPayloads) {
         if (!isSafeExtractTarget(destinationDir, payload.archivePath)) {
           continue
@@ -891,14 +921,19 @@ object ArchiveEngine {
 
         val targetFile = File(destinationDir, relativeOutputPath)
         if (payload.isDirectory) {
-          targetFile.mkdirs()
+          if (preservePaths) {
+            targetFile.mkdirs()
+          }
         } else {
           targetFile.parentFile?.mkdirs()
-          val finalTarget = if (!overwrite && targetFile.exists()) {
-            resolveUniqueDestinationFile(targetFile)
+          val targetCanonical = resolveCanonicalOrNormalizedPath(targetFile)
+          val collidesInSamePass = targetCanonical in writtenTargetsInPass
+          val finalTarget = if (collidesInSamePass || (!overwrite && targetFile.exists())) {
+            resolveUniqueDestinationFile(targetFile, writtenTargetsInPass)
           } else {
             targetFile
           }
+          writtenTargetsInPass.add(resolveCanonicalOrNormalizedPath(finalTarget))
           FileOutputStream(finalTarget).use { fos ->
             fos.write(payload.bytes)
           }
@@ -972,6 +1007,7 @@ object ArchiveEngine {
 
     return try {
       outputFile.parentFile?.mkdirs()
+      val outputCanonical = resolveCanonicalOrNormalizedPath(outputFile)
       val payloads = mutableListOf<RawEntryPayload>()
       val usedPaths = mutableSetOf<String>()
 
@@ -981,6 +1017,8 @@ object ArchiveEngine {
           parentArchivePrefix = "",
           payloads = payloads,
           usedPaths = usedPaths,
+          excludedCanonicalPath = outputCanonical,
+          visitedDirs = HashSet(),
         )
       }
 
@@ -1069,20 +1107,16 @@ object ArchiveEngine {
 
     return try {
       val existingPayloads = readAllRawPayloads(archiveFile, format, password = currentPassword)
-      val tempFile = File(
-        archiveFile.parentFile ?: archiveFile.absoluteFile.parentFile,
-        ".${archiveFile.name}.tmp_${System.currentTimeMillis()}",
-      )
-      writeRawPayloadsToFile(
-        payloads = existingPayloads,
-        outputFile = tempFile,
-        format = format,
-        compressionLevel = compressionLevel,
-        password = targetPassword,
-        encryptionMethod = targetMethod,
-      )
-      if (archiveFile.exists()) archiveFile.delete()
-      tempFile.renameTo(archiveFile)
+      mutateArchiveAtomically(archiveFile) { tempFile ->
+        writeRawPayloadsToFile(
+          payloads = existingPayloads,
+          outputFile = tempFile,
+          format = format,
+          compressionLevel = compressionLevel,
+          password = targetPassword,
+          encryptionMethod = targetMethod,
+        )
+      }
 
       val msg = if (targetPassword != null) {
         "Encrypted ${archiveFile.name} with ${targetMethod.shortLabel} password protection"
@@ -1133,7 +1167,8 @@ object ArchiveEngine {
     if (!format.supportsMultiEntryWrite) {
       return ArchiveOperationResult(success = false, message = "${format.displayName} does not support adding multiple entries")
     }
-    val validSources = filesToAdd.filter { it.exists() && it.canonicalPath != archiveFile.canonicalPath }
+    val archiveCanonical = resolveCanonicalOrNormalizedPath(archiveFile)
+    val validSources = filesToAdd.filter { it.exists() && resolveCanonicalOrNormalizedPath(it) != archiveCanonical }
     if (validSources.isEmpty()) {
       return ArchiveOperationResult(success = false, message = "No valid files selected to add")
     }
@@ -1151,21 +1186,22 @@ object ArchiveEngine {
           parentArchivePrefix = cleanPrefix,
           payloads = newPayloads,
           usedPaths = usedPaths,
+          excludedCanonicalPath = archiveCanonical,
+          visitedDirs = HashSet(),
         )
       }
 
       val combined = existingPayloads + newPayloads
-      val tempFile = File(archiveFile.parentFile ?: archiveFile.absoluteFile.parentFile, ".${archiveFile.name}.tmp_${System.currentTimeMillis()}")
-      writeRawPayloadsToFile(
-        payloads = combined,
-        outputFile = tempFile,
-        format = format,
-        compressionLevel = compressionLevel,
-        password = if (existingEncryption != ArchiveEncryptionMethod.NONE) password else null,
-        encryptionMethod = existingEncryption,
-      )
-      if (archiveFile.exists()) archiveFile.delete()
-      tempFile.renameTo(archiveFile)
+      mutateArchiveAtomically(archiveFile) { tempFile ->
+        writeRawPayloadsToFile(
+          payloads = combined,
+          outputFile = tempFile,
+          format = format,
+          compressionLevel = compressionLevel,
+          password = if (existingEncryption != ArchiveEncryptionMethod.NONE) password else null,
+          encryptionMethod = existingEncryption,
+        )
+      }
 
       val addedFilesCount = newPayloads.count { !it.isDirectory }
       val addedBytes = newPayloads.filter { !it.isDirectory }.sumOf { it.bytes.size.toLong() }
@@ -1228,17 +1264,16 @@ object ArchiveEngine {
           lastModifiedMs = System.currentTimeMillis(),
         )
       )
-      val tempFile = File(archiveFile.parentFile ?: archiveFile.absoluteFile.parentFile, ".${archiveFile.name}.tmp_${System.currentTimeMillis()}")
-      writeRawPayloadsToFile(
-        payloads = existingPayloads,
-        outputFile = tempFile,
-        format = format,
-        compressionLevel = ArchiveCompressionLevel.BALANCED,
-        password = if (existingEncryption != ArchiveEncryptionMethod.NONE) password else null,
-        encryptionMethod = existingEncryption,
-      )
-      if (archiveFile.exists()) archiveFile.delete()
-      tempFile.renameTo(archiveFile)
+      mutateArchiveAtomically(archiveFile) { tempFile ->
+        writeRawPayloadsToFile(
+          payloads = existingPayloads,
+          outputFile = tempFile,
+          format = format,
+          compressionLevel = ArchiveCompressionLevel.BALANCED,
+          password = if (existingEncryption != ArchiveEncryptionMethod.NONE) password else null,
+          encryptionMethod = existingEncryption,
+        )
+      }
 
       ArchiveOperationResult(
         success = true,
@@ -1288,17 +1323,16 @@ object ArchiveEngine {
       }
 
       val removedCount = existingPayloads.size - remainingPayloads.size
-      val tempFile = File(archiveFile.parentFile ?: archiveFile.absoluteFile.parentFile, ".${archiveFile.name}.tmp_${System.currentTimeMillis()}")
-      writeRawPayloadsToFile(
-        payloads = remainingPayloads,
-        outputFile = tempFile,
-        format = format,
-        compressionLevel = ArchiveCompressionLevel.BALANCED,
-        password = if (existingEncryption != ArchiveEncryptionMethod.NONE) password else null,
-        encryptionMethod = existingEncryption,
-      )
-      if (archiveFile.exists()) archiveFile.delete()
-      tempFile.renameTo(archiveFile)
+      mutateArchiveAtomically(archiveFile) { tempFile ->
+        writeRawPayloadsToFile(
+          payloads = remainingPayloads,
+          outputFile = tempFile,
+          format = format,
+          compressionLevel = ArchiveCompressionLevel.BALANCED,
+          password = if (existingEncryption != ArchiveEncryptionMethod.NONE) password else null,
+          encryptionMethod = existingEncryption,
+        )
+      }
 
       ArchiveOperationResult(
         success = true,
@@ -1382,17 +1416,16 @@ object ArchiveEngine {
         return ArchiveOperationResult(success = false, message = "Entry not found in archive")
       }
 
-      val tempFile = File(archiveFile.parentFile ?: archiveFile.absoluteFile.parentFile, ".${archiveFile.name}.tmp_${System.currentTimeMillis()}")
-      writeRawPayloadsToFile(
-        payloads = updatedPayloads,
-        outputFile = tempFile,
-        format = format,
-        compressionLevel = ArchiveCompressionLevel.BALANCED,
-        password = if (existingEncryption != ArchiveEncryptionMethod.NONE) password else null,
-        encryptionMethod = existingEncryption,
-      )
-      if (archiveFile.exists()) archiveFile.delete()
-      tempFile.renameTo(archiveFile)
+      mutateArchiveAtomically(archiveFile) { tempFile ->
+        writeRawPayloadsToFile(
+          payloads = updatedPayloads,
+          outputFile = tempFile,
+          format = format,
+          compressionLevel = ArchiveCompressionLevel.BALANCED,
+          password = if (existingEncryption != ArchiveEncryptionMethod.NONE) password else null,
+          encryptionMethod = existingEncryption,
+        )
+      }
 
       ArchiveOperationResult(
         success = true,
@@ -1641,43 +1674,132 @@ object ArchiveEngine {
     return list
   }
 
+  private fun parseTarSize(header: ByteArray, offset: Int, length: Int): Long {
+    val first = header[offset].toInt() and 0xFF
+    if ((first and 0x80) != 0) {
+      var v = (first and 0x7F).toLong()
+      for (i in 1 until length) {
+        v = (v shl 8) or (header[offset + i].toLong() and 0xFFL)
+      }
+      return v.coerceAtLeast(0L)
+    }
+    val sizeOctal = extractNullTerminatedString(header, offset, length).trim()
+    return sizeOctal.toLongOrNull(8)?.coerceAtLeast(0L) ?: 0L
+  }
+
+  private fun parsePaxHeaders(bytes: ByteArray): Map<String, String> {
+    val map = mutableMapOf<String, String>()
+    var pos = 0
+    while (pos < bytes.size) {
+      var spacePos = pos
+      while (spacePos < bytes.size && bytes[spacePos] != ' '.code.toByte()) {
+        spacePos++
+      }
+      if (spacePos >= bytes.size) break
+      val lenStr = String(bytes, pos, spacePos - pos, Charsets.US_ASCII).trim()
+      val recordLen = lenStr.toIntOrNull()
+      if (recordLen == null || recordLen <= (spacePos - pos + 1) || pos + recordLen > bytes.size) {
+        break
+      }
+      val contentStart = spacePos + 1
+      var contentEnd = pos + recordLen
+      if (contentEnd > contentStart && bytes[contentEnd - 1] == '\n'.code.toByte()) {
+        contentEnd--
+      }
+      val kv = String(bytes, contentStart, contentEnd - contentStart, Charsets.UTF_8)
+      val eqIdx = kv.indexOf('=')
+      if (eqIdx > 0) {
+        map[kv.substring(0, eqIdx)] = kv.substring(eqIdx + 1)
+      }
+      pos += recordLen
+    }
+    return map
+  }
+
+  private fun readTarMetaBlockBytes(input: InputStream, size: Long, maxCap: Int = 256 * 1024): ByteArray {
+    val readLen = size.coerceIn(0L, maxCap.toLong()).toInt()
+    val buf = ByteArray(readLen)
+    if (readLen > 0) {
+      readFullyOrEof(input, buf)
+    }
+    if (size > readLen) {
+      skipFullyOrEof(input, size - readLen)
+    }
+    val remainder = (size % 512L).toInt()
+    if (remainder != 0) {
+      skipFullyOrEof(input, (512 - remainder).toLong())
+    }
+    return buf
+  }
+
   private fun readTarMetadataEntries(input: InputStream): List<ParsedRawMetadata> {
     val entries = mutableListOf<ParsedRawMetadata>()
     val header = ByteArray(512)
+    var pendingLongName: String? = null
+    var pendingPaxPath: String? = null
+    var pendingPaxSize: Long? = null
+
     while (true) {
       val read = readFullyOrEof(input, header)
       if (read < 512 || header.all { it == 0.toByte() }) break
       val rawName = extractNullTerminatedString(header, 0, 100)
       val prefix = extractNullTerminatedString(header, 345, 155)
-      val combinedName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
-      val sizeOctal = extractNullTerminatedString(header, 124, 12).trim()
+      val ustarName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
+      val size = parseTarSize(header, 124, 12)
       val mtimeOctal = extractNullTerminatedString(header, 136, 12).trim()
       val typeFlag = header[156].toInt().toChar()
 
-      val size = sizeOctal.toLongOrNull(8)?.coerceAtLeast(0L) ?: 0L
+      if (typeFlag == 'L') {
+        val longBytes = readTarMetaBlockBytes(input, size)
+        pendingLongName = extractNullTerminatedString(longBytes, 0, longBytes.size)
+        continue
+      }
+      if (typeFlag == 'K' || typeFlag == 'g') {
+        readTarMetaBlockBytes(input, size)
+        continue
+      }
+      if (typeFlag == 'x') {
+        val paxBytes = readTarMetaBlockBytes(input, size)
+        val paxMap = parsePaxHeaders(paxBytes)
+        paxMap["path"]?.let { pendingPaxPath = it }
+        paxMap["size"]?.toLongOrNull()?.let { pendingPaxSize = it }
+        continue
+      }
+
+      val combinedName = pendingPaxPath ?: pendingLongName ?: ustarName
+      val effectiveSize = (pendingPaxSize ?: size).coerceAtLeast(0L)
+      pendingLongName = null
+      pendingPaxPath = null
+      pendingPaxSize = null
+
       val mtimeSec = mtimeOctal.toLongOrNull(8) ?: (System.currentTimeMillis() / 1000L)
       val isDir = typeFlag == '5' || combinedName.endsWith("/")
+      val isRegularFile = !isDir && (typeFlag == '0' || typeFlag == '\u0000' || typeFlag == '7')
 
       var crcValue = 0L
-      if (size > 0L) {
-        val crc = CRC32()
-        skipAndCrcStream(input, size, crc)
-        crcValue = crc.value
-        val remainder = (size % 512L).toInt()
+      if (effectiveSize > 0L) {
+        if (isRegularFile) {
+          val crc = CRC32()
+          skipAndCrcStream(input, effectiveSize, crc)
+          crcValue = crc.value
+        } else {
+          skipFullyOrEof(input, effectiveSize)
+        }
+        val remainder = (effectiveSize % 512L).toInt()
         if (remainder != 0) {
           skipFullyOrEof(input, (512 - remainder).toLong())
         }
       }
 
-      if (!combinedName.replace('\\', '/').split('/').any { it == ".." }) {
+      if ((isDir || isRegularFile) && !combinedName.replace('\\', '/').split('/').any { it == ".." }) {
         val normPath = normalizeArchivePath(combinedName)
         if (normPath.isNotEmpty()) {
           entries.add(
             ParsedRawMetadata(
               archivePath = normPath,
               isDirectory = isDir,
-              uncompressedSize = if (isDir) 0L else size,
-              compressedSize = if (isDir) 0L else size,
+              uncompressedSize = if (isDir) 0L else effectiveSize,
+              compressedSize = if (isDir) 0L else effectiveSize,
               lastModifiedMs = mtimeSec * 1000L,
               crc32 = crcValue,
             )
@@ -1905,30 +2027,60 @@ object ArchiveEngine {
   private fun readTarRawPayloads(input: InputStream): List<RawEntryPayload> {
     val entries = mutableListOf<RawEntryPayload>()
     val header = ByteArray(512)
+    var pendingLongName: String? = null
+    var pendingPaxPath: String? = null
+    var pendingPaxSize: Long? = null
+
     while (true) {
       val read = readFullyOrEof(input, header)
       if (read < 512 || header.all { it == 0.toByte() }) break
       val rawName = extractNullTerminatedString(header, 0, 100)
       val prefix = extractNullTerminatedString(header, 345, 155)
-      val combinedName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
-      val sizeOctal = extractNullTerminatedString(header, 124, 12).trim()
+      val ustarName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
+      val size = parseTarSize(header, 124, 12)
       val mtimeOctal = extractNullTerminatedString(header, 136, 12).trim()
       val typeFlag = header[156].toInt().toChar()
 
-      val size = sizeOctal.toLongOrNull(8)?.coerceAtLeast(0L) ?: 0L
+      if (typeFlag == 'L') {
+        val longBytes = readTarMetaBlockBytes(input, size)
+        pendingLongName = extractNullTerminatedString(longBytes, 0, longBytes.size)
+        continue
+      }
+      if (typeFlag == 'K' || typeFlag == 'g') {
+        readTarMetaBlockBytes(input, size)
+        continue
+      }
+      if (typeFlag == 'x') {
+        val paxBytes = readTarMetaBlockBytes(input, size)
+        val paxMap = parsePaxHeaders(paxBytes)
+        paxMap["path"]?.let { pendingPaxPath = it }
+        paxMap["size"]?.toLongOrNull()?.let { pendingPaxSize = it }
+        continue
+      }
+
+      val combinedName = pendingPaxPath ?: pendingLongName ?: ustarName
+      val effectiveSize = (pendingPaxSize ?: size).coerceAtLeast(0L)
+      pendingLongName = null
+      pendingPaxPath = null
+      pendingPaxSize = null
+
       val mtimeSec = mtimeOctal.toLongOrNull(8) ?: (System.currentTimeMillis() / 1000L)
       val isDir = typeFlag == '5' || combinedName.endsWith("/")
+      val isRegularFile = !isDir && (typeFlag == '0' || typeFlag == '\u0000' || typeFlag == '7')
 
-      val payload = ByteArray(size.toInt())
-      if (size > 0L) {
-        readFullyOrEof(input, payload)
-        val remainder = (size % 512L).toInt()
+      val payload = if (isRegularFile && effectiveSize > 0L) ByteArray(effectiveSize.toInt()) else ByteArray(0)
+      if (effectiveSize > 0L) {
+        if (isRegularFile) {
+          readFullyOrEof(input, payload)
+        } else {
+          skipFullyOrEof(input, effectiveSize)
+        }
+        val remainder = (effectiveSize % 512L).toInt()
         if (remainder != 0) {
-          val pad = ByteArray(512 - remainder)
-          readFullyOrEof(input, pad)
+          skipFullyOrEof(input, (512 - remainder).toLong())
         }
       }
-      if (!combinedName.replace('\\', '/').split('/').any { it == ".." }) {
+      if ((isDir || isRegularFile) && !combinedName.replace('\\', '/').split('/').any { it == ".." }) {
         val clean = normalizeArchivePath(combinedName)
         if (clean.isNotEmpty()) {
           entries.add(
@@ -1952,26 +2104,54 @@ object ArchiveEngine {
     maxBytes: Int,
   ): ByteArray? {
     val header = ByteArray(512)
+    var pendingLongName: String? = null
+    var pendingPaxPath: String? = null
+    var pendingPaxSize: Long? = null
+
     while (true) {
       val read = readFullyOrEof(input, header)
       if (read < 512 || header.all { it == 0.toByte() }) break
       val rawName = extractNullTerminatedString(header, 0, 100)
       val prefix = extractNullTerminatedString(header, 345, 155)
-      val combinedName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
-      val sizeOctal = extractNullTerminatedString(header, 124, 12).trim()
+      val ustarName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
+      val size = parseTarSize(header, 124, 12)
       val typeFlag = header[156].toInt().toChar()
-      val size = sizeOctal.toLongOrNull(8)?.coerceAtLeast(0L) ?: 0L
+
+      if (typeFlag == 'L') {
+        val longBytes = readTarMetaBlockBytes(input, size)
+        pendingLongName = extractNullTerminatedString(longBytes, 0, longBytes.size)
+        continue
+      }
+      if (typeFlag == 'K' || typeFlag == 'g') {
+        readTarMetaBlockBytes(input, size)
+        continue
+      }
+      if (typeFlag == 'x') {
+        val paxBytes = readTarMetaBlockBytes(input, size)
+        val paxMap = parsePaxHeaders(paxBytes)
+        paxMap["path"]?.let { pendingPaxPath = it }
+        paxMap["size"]?.toLongOrNull()?.let { pendingPaxSize = it }
+        continue
+      }
+
+      val combinedName = pendingPaxPath ?: pendingLongName ?: ustarName
+      val effectiveSize = (pendingPaxSize ?: size).coerceAtLeast(0L)
+      pendingLongName = null
+      pendingPaxPath = null
+      pendingPaxSize = null
+
       val isDir = typeFlag == '5' || combinedName.endsWith("/")
+      val isRegularFile = !isDir && (typeFlag == '0' || typeFlag == '\u0000' || typeFlag == '7')
       val clean = normalizeArchivePath(combinedName)
 
-      if (!isDir && clean == targetArchivePath) {
-        val toRead = size.coerceAtMost(maxBytes.toLong()).toInt()
+      if (isRegularFile && clean == targetArchivePath) {
+        val toRead = effectiveSize.coerceAtMost(maxBytes.toLong()).toInt()
         val buf = ByteArray(toRead)
         readFullyOrEof(input, buf)
         return buf
-      } else if (size > 0L) {
-        skipFullyOrEof(input, size)
-        val remainder = (size % 512L).toInt()
+      } else if (effectiveSize > 0L) {
+        skipFullyOrEof(input, effectiveSize)
+        val remainder = (effectiveSize % 512L).toInt()
         if (remainder != 0) {
           skipFullyOrEof(input, (512 - remainder).toLong())
         }
@@ -2412,9 +2592,9 @@ object ArchiveEngine {
         val checkByte = decHeader[11].toInt() and 0xFF
         val hasDataDescriptor = (entry.gpFlag and 0x0008) != 0
         val headerMatches = if (hasDataDescriptor) {
-          checkByte == expectedTimeCheck || checkByte == expectedCrcCheck
+          checkByte == expectedTimeCheck
         } else {
-          checkByte == expectedCrcCheck || checkByte == expectedTimeCheck
+          checkByte == expectedCrcCheck
         }
         if (!headerMatches) continue
 
@@ -2881,6 +3061,52 @@ object ArchiveEngine {
     writeLeInt32(buf, offset, (value and 0xFFFFFFFFL).toInt())
   }
 
+  private fun truncateUtf8Bytes(text: String, maxBytes: Int): ByteArray {
+    val full = text.toByteArray(Charsets.UTF_8)
+    if (full.size <= maxBytes) return full
+    var cut = maxBytes
+    while (cut > 0 && (full[cut].toInt() and 0xC0) == 0x80) {
+      cut--
+    }
+    return full.copyOf(cut)
+  }
+
+  private fun finalizeTarHeaderChecksum(header: ByteArray) {
+    for (i in 148 until 156) header[i] = ' '.code.toByte()
+    var checksum = 0
+    for (b in header) checksum += (b.toInt() and 0xFF)
+    val chkStr = checksum.toString(8).padStart(6, '0')
+    val chkBytes = chkStr.toByteArray(Charsets.US_ASCII)
+    System.arraycopy(chkBytes, 0, header, 148, chkBytes.size.coerceAtMost(6))
+    header[154] = 0
+    header[155] = ' '.code.toByte()
+  }
+
+  private fun writeUstarMagic(header: ByteArray) {
+    val ustar = "ustar".toByteArray(Charsets.US_ASCII)
+    System.arraycopy(ustar, 0, header, 257, 5)
+    header[262] = 0
+    header[263] = '0'.code.toByte()
+    header[264] = '0'.code.toByte()
+  }
+
+  private fun trySplitUstarPrefixAndName(tarName: String): Pair<ByteArray, ByteArray>? {
+    var searchIdx = tarName.length - 1
+    while (searchIdx > 0) {
+      val slashIdx = tarName.lastIndexOf('/', searchIdx)
+      if (slashIdx <= 0) break
+      if (slashIdx < tarName.length - 1) {
+        val prefixBytes = tarName.substring(0, slashIdx).toByteArray(Charsets.UTF_8)
+        val nameBytes = tarName.substring(slashIdx + 1).toByteArray(Charsets.UTF_8)
+        if (prefixBytes.isNotEmpty() && prefixBytes.size <= 155 && nameBytes.isNotEmpty() && nameBytes.size <= 99) {
+          return prefixBytes to nameBytes
+        }
+      }
+      searchIdx = slashIdx - 1
+    }
+    return null
+  }
+
   private fun writeTarPayloads(payloads: List<RawEntryPayload>, out: OutputStream) {
     val seen = mutableSetOf<String>()
     for (entry in payloads) {
@@ -2889,9 +3115,45 @@ object ArchiveEngine {
       val tarName = if (entry.isDirectory) "$clean/" else clean
       if (!seen.add(tarName)) continue
 
+      val fullNameBytes = tarName.toByteArray(Charsets.UTF_8)
       val header = ByteArray(512)
-      val nameBytes = tarName.take(99).toByteArray(Charsets.UTF_8)
-      System.arraycopy(nameBytes, 0, header, 0, nameBytes.size)
+      writeUstarMagic(header)
+
+      if (fullNameBytes.size <= 99) {
+        System.arraycopy(fullNameBytes, 0, header, 0, fullNameBytes.size)
+      } else {
+        val ustarSplit = trySplitUstarPrefixAndName(tarName)
+        if (ustarSplit != null) {
+          val (prefixBytes, nameBytes) = ustarSplit
+          System.arraycopy(nameBytes, 0, header, 0, nameBytes.size)
+          System.arraycopy(prefixBytes, 0, header, 345, prefixBytes.size)
+        } else {
+          // Emit GNU ././@LongLink ('L') block preceding the entry header
+          val longLinkHeader = ByteArray(512)
+          val longLinkTag = "././@LongLink".toByteArray(Charsets.US_ASCII)
+          System.arraycopy(longLinkTag, 0, longLinkHeader, 0, longLinkTag.size)
+          writeOctalBytes("0000000", longLinkHeader, 100, 8)
+          writeOctalBytes("0000000", longLinkHeader, 108, 8)
+          writeOctalBytes("0000000", longLinkHeader, 116, 8)
+          val longDataLen = fullNameBytes.size + 1
+          writeOctalBytes(longDataLen.toString(8).padStart(11, '0'), longLinkHeader, 124, 12)
+          writeOctalBytes("00000000000", longLinkHeader, 136, 12)
+          longLinkHeader[156] = 'L'.code.toByte()
+          writeUstarMagic(longLinkHeader)
+          finalizeTarHeaderChecksum(longLinkHeader)
+
+          out.write(longLinkHeader)
+          out.write(fullNameBytes)
+          out.write(0)
+          val longRem = longDataLen % 512
+          if (longRem != 0) {
+            out.write(ByteArray(512 - longRem))
+          }
+
+          val truncatedNameBytes = truncateUtf8Bytes(tarName, 99)
+          System.arraycopy(truncatedNameBytes, 0, header, 0, truncatedNameBytes.size)
+        }
+      }
 
       writeOctalBytes(if (entry.isDirectory) "0000755" else "0000644", header, 100, 8)
       writeOctalBytes("0000000", header, 108, 8)
@@ -2900,17 +3162,8 @@ object ArchiveEngine {
       writeOctalBytes(byteSize.toString(8).padStart(11, '0'), header, 124, 12)
       val mtimeSec = (entry.lastModifiedMs.takeIf { it > 0L } ?: System.currentTimeMillis()) / 1000L
       writeOctalBytes(mtimeSec.toString(8).padStart(11, '0'), header, 136, 12)
-
-      for (i in 148 until 156) header[i] = ' '.code.toByte()
       header[156] = (if (entry.isDirectory) '5' else '0').code.toByte()
-
-      var checksum = 0
-      for (b in header) checksum += (b.toInt() and 0xFF)
-      val chkStr = checksum.toString(8).padStart(6, '0')
-      val chkBytes = chkStr.toByteArray(Charsets.US_ASCII)
-      System.arraycopy(chkBytes, 0, header, 148, chkBytes.size.coerceAtMost(6))
-      header[154] = 0
-      header[155] = ' '.code.toByte()
+      finalizeTarHeaderChecksum(header)
 
       out.write(header)
       if (!entry.isDirectory && entry.bytes.isNotEmpty()) {
@@ -2925,19 +3178,132 @@ object ArchiveEngine {
     out.flush()
   }
 
+  @Suppress("NewApi")
+  private fun isSymbolicLinkSafe(file: File): Boolean {
+    return try {
+      java.nio.file.Files.isSymbolicLink(file.toPath())
+    } catch (_: Throwable) {
+      try {
+        file.canonicalPath != file.absoluteFile.normalize().path
+      } catch (_: Throwable) {
+        false
+      }
+    }
+  }
+
+  private fun resolveCanonicalOrNormalizedPath(file: File): String {
+    return try {
+      file.canonicalPath
+    } catch (_: Exception) {
+      file.absoluteFile.normalize().path
+    }
+  }
+
+  internal fun mutateArchiveAtomically(
+    archiveFile: File,
+    writer: (tempFile: File) -> Unit,
+  ) {
+    val parentDir = archiveFile.parentFile ?: archiveFile.absoluteFile.parentFile
+    val suffix = "${System.currentTimeMillis()}_${System.nanoTime() and 0xFFFF}"
+    val tempFile = File(parentDir, ".${archiveFile.name}.tmp_$suffix")
+    try {
+      writer(tempFile)
+      replaceArchiveAtomically(archiveFile, tempFile)
+    } finally {
+      if (tempFile.exists()) {
+        tempFile.delete()
+      }
+    }
+  }
+
+  @Suppress("NewApi")
+  internal fun replaceArchiveAtomically(
+    archiveFile: File,
+    tempFile: File,
+  ) {
+    if (!tempFile.exists() || !tempFile.isFile || tempFile.length() == 0L) {
+      throw IllegalStateException("Temporary archive file was not written properly")
+    }
+    val parentDir = archiveFile.parentFile ?: archiveFile.absoluteFile.parentFile
+    val backupFile = File(parentDir, ".${archiveFile.name}.bak_${System.nanoTime() and 0xFFFF}")
+    val hadOriginal = archiveFile.exists()
+    try {
+      if (hadOriginal) {
+        if (backupFile.exists()) backupFile.delete()
+        if (!archiveFile.renameTo(backupFile)) {
+          archiveFile.copyTo(backupFile, overwrite = true)
+        }
+      }
+      val moved = if (archiveFile.exists()) {
+        try {
+          java.nio.file.Files.move(
+            tempFile.toPath(),
+            archiveFile.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+          )
+          true
+        } catch (_: Throwable) {
+          tempFile.copyTo(archiveFile, overwrite = true)
+          archiveFile.exists() && archiveFile.length() == tempFile.length()
+        }
+      } else {
+        if (tempFile.renameTo(archiveFile)) {
+          true
+        } else {
+          tempFile.copyTo(archiveFile, overwrite = true)
+          archiveFile.exists() && archiveFile.length() == tempFile.length()
+        }
+      }
+      if (!moved || !archiveFile.exists() || archiveFile.length() == 0L) {
+        throw IllegalStateException("Failed to replace archive file")
+      }
+      if (backupFile.exists()) {
+        backupFile.delete()
+      }
+    } catch (e: Throwable) {
+      if (hadOriginal && backupFile.exists()) {
+        try {
+          if (archiveFile.exists()) archiveFile.delete()
+          if (!backupFile.renameTo(archiveFile)) {
+            backupFile.copyTo(archiveFile, overwrite = true)
+            backupFile.delete()
+          }
+        } catch (_: Throwable) {}
+      }
+      throw e
+    } finally {
+      if (tempFile.exists()) {
+        tempFile.delete()
+      }
+    }
+  }
+
   private fun collectFilePayloadsRecursively(
     file: File,
     parentArchivePrefix: String,
     payloads: MutableList<RawEntryPayload>,
     usedPaths: MutableSet<String>,
+    excludedCanonicalPath: String? = null,
+    visitedDirs: MutableSet<String> = HashSet(),
   ) {
     if (!file.exists()) return
+    if (parentArchivePrefix.isNotEmpty() && isSymbolicLinkSafe(file)) return
+    val fileCanonical = resolveCanonicalOrNormalizedPath(file)
+    if (excludedCanonicalPath != null && fileCanonical == excludedCanonicalPath) return
+    if (file.isDirectory && !visitedDirs.add(fileCanonical)) return
+
     val basePath = if (parentArchivePrefix.isEmpty()) file.name else "$parentArchivePrefix/${file.name}"
     val uniqueArchivePath = deduplicateArchivePath(basePath, file.isDirectory, usedPaths)
     usedPaths.add(uniqueArchivePath)
 
     if (file.isDirectory) {
-      val children = file.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) } ?: emptyList()
+      val children = file.listFiles()
+        ?.filter { child ->
+          !isSymbolicLinkSafe(child) &&
+            (excludedCanonicalPath == null || resolveCanonicalOrNormalizedPath(child) != excludedCanonicalPath)
+        }
+        ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+        ?: emptyList()
       if (children.isEmpty()) {
         payloads.add(
           RawEntryPayload(
@@ -2954,6 +3320,8 @@ object ArchiveEngine {
             parentArchivePrefix = uniqueArchivePath,
             payloads = payloads,
             usedPaths = usedPaths,
+            excludedCanonicalPath = excludedCanonicalPath,
+            visitedDirs = visitedDirs,
           )
         }
       }
@@ -2980,9 +3348,7 @@ object ArchiveEngine {
     if (clean !in usedPaths) return clean
     val parent = parentArchivePathOf(clean)
     val leaf = leafNameOf(clean)
-    val dotIdx = if (!isDirectory) leaf.lastIndexOf('.') else -1
-    val stem = if (dotIdx > 0) leaf.substring(0, dotIdx) else leaf
-    val ext = if (dotIdx > 0) leaf.substring(dotIdx) else ""
+    val (stem, ext) = FileManagerEngine.splitFileStemAndExtension(leaf, isDirectory)
     var counter = 2
     while (true) {
       val candidateLeaf = "$stem ($counter)$ext"
@@ -2992,16 +3358,17 @@ object ArchiveEngine {
     }
   }
 
-  private fun resolveUniqueDestinationFile(target: File): File {
+  private fun resolveUniqueDestinationFile(
+    target: File,
+    reservedPaths: Set<String> = emptySet(),
+  ): File {
     val parent = target.parentFile ?: return target
-    val name = target.name
-    val dotIdx = name.lastIndexOf('.')
-    val stem = if (dotIdx > 0) name.substring(0, dotIdx) else name
-    val ext = if (dotIdx > 0) name.substring(dotIdx) else ""
+    val (stem, ext) = FileManagerEngine.splitFileStemAndExtension(target.name, isDirectory = false)
     var counter = 2
     while (true) {
       val candidate = File(parent, "$stem ($counter)$ext")
-      if (!candidate.exists()) return candidate
+      val candidateCanonical = resolveCanonicalOrNormalizedPath(candidate)
+      if (!candidate.exists() && candidateCanonical !in reservedPaths) return candidate
       counter++
     }
   }

@@ -765,7 +765,7 @@ object ChordBookEngine {
     preference: EnharmonicPreference = EnharmonicPreference.SHARPS,
   ): String {
     val pc = midi.mod(12)
-    val octave = (midi / 12) - 1
+    val octave = midi.floorDiv(12) - 1
     return "${formatPitchClass(pc, preference)}$octave"
   }
 
@@ -1445,6 +1445,25 @@ object ChordBookEngine {
     }
   }
 
+  private val HARMONIZE_TRIAD_CANDIDATES = listOf(
+    ChordQuality.MAJOR,
+    ChordQuality.MINOR,
+    ChordQuality.DIMINISHED,
+    ChordQuality.AUGMENTED,
+    ChordQuality.SUS4,
+    ChordQuality.SUS2,
+    ChordQuality.POWER_5,
+  )
+
+  private val HARMONIZE_SEVENTH_CANDIDATES: Map<ChordQuality, List<ChordQuality>> = mapOf(
+    ChordQuality.MAJOR to listOf(ChordQuality.MAJOR_7, ChordQuality.DOMINANT_7),
+    ChordQuality.MINOR to listOf(ChordQuality.MINOR_7, ChordQuality.MINOR_MAJOR_7),
+    ChordQuality.DIMINISHED to listOf(ChordQuality.HALF_DIMINISHED, ChordQuality.DIMINISHED_7),
+    ChordQuality.AUGMENTED to listOf(ChordQuality.MAJOR_7_SHARP_5, ChordQuality.DOMINANT_7_SHARP_5),
+    ChordQuality.SUS4 to listOf(ChordQuality.DOMINANT_7_SUS4),
+    ChordQuality.SUS2 to listOf(ChordQuality.DOMINANT_7_SUS2),
+  )
+
   /**
    * Harmonizes a [scaleType] rooted at [rootPitchClass] into diatonic triads and 7th chords
    * for each scale degree, complete with Roman numeral analysis.
@@ -1459,38 +1478,57 @@ object ChordBookEngine {
     if (degreeCount < 5) return emptyList()
 
     val romanBase = arrayOf("I", "II", "III", "IV", "V", "VI", "VII", "VIII")
+    val scaleSet = scalePcs.toSet()
+    fun fitsScale(degreeRoot: Int, quality: ChordQuality): Boolean =
+      quality.intervals.all { (degreeRoot + it).mod(12) in scaleSet }
 
-    return scalePcs.indices.map { idx ->
+    return scalePcs.indices.mapNotNull { idx ->
       val degreeRoot = scalePcs[idx]
-      val thirdPc = scalePcs[(idx + 2) % degreeCount]
-      val fifthPc = scalePcs[(idx + 4) % degreeCount]
-      val seventhPc = scalePcs[(idx + 6) % degreeCount]
 
-      val thirdSemi = (thirdPc - degreeRoot).mod(12)
-      val fifthSemi = (fifthPc - degreeRoot).mod(12)
-      val seventhSemi = (seventhPc - degreeRoot).mod(12)
+      // 7-note (heptatonic) scales: prefer the classic stacked-thirds triad / 7th.
+      var stackedTriad: ChordQuality? = null
+      var stackedSeventh: ChordQuality? = null
+      if (degreeCount == 7) {
+        val thirdPc = scalePcs[(idx + 2) % degreeCount]
+        val fifthPc = scalePcs[(idx + 4) % degreeCount]
+        val seventhPc = scalePcs[(idx + 6) % degreeCount]
 
-      val triadQuality = when {
-        thirdSemi == 4 && fifthSemi == 7 -> ChordQuality.MAJOR
-        thirdSemi == 3 && fifthSemi == 7 -> ChordQuality.MINOR
-        thirdSemi == 3 && fifthSemi == 6 -> ChordQuality.DIMINISHED
-        thirdSemi == 4 && fifthSemi == 8 -> ChordQuality.AUGMENTED
-        thirdSemi == 5 && fifthSemi == 7 -> ChordQuality.SUS4
-        thirdSemi == 2 && fifthSemi == 7 -> ChordQuality.SUS2
-        else -> if (thirdSemi == 3) ChordQuality.MINOR else ChordQuality.MAJOR
+        val thirdSemi = (thirdPc - degreeRoot).mod(12)
+        val fifthSemi = (fifthPc - degreeRoot).mod(12)
+        val seventhSemi = (seventhPc - degreeRoot).mod(12)
+
+        stackedTriad = when {
+          thirdSemi == 4 && fifthSemi == 7 -> ChordQuality.MAJOR
+          thirdSemi == 3 && fifthSemi == 7 -> ChordQuality.MINOR
+          thirdSemi == 3 && fifthSemi == 6 -> ChordQuality.DIMINISHED
+          thirdSemi == 4 && fifthSemi == 8 -> ChordQuality.AUGMENTED
+          thirdSemi == 5 && fifthSemi == 7 -> ChordQuality.SUS4
+          thirdSemi == 2 && fifthSemi == 7 -> ChordQuality.SUS2
+          else -> null
+        }
+        stackedSeventh = when {
+          stackedTriad == ChordQuality.MAJOR && seventhSemi == 11 -> ChordQuality.MAJOR_7
+          stackedTriad == ChordQuality.MAJOR && seventhSemi == 10 -> ChordQuality.DOMINANT_7
+          stackedTriad == ChordQuality.MINOR && seventhSemi == 10 -> ChordQuality.MINOR_7
+          stackedTriad == ChordQuality.MINOR && seventhSemi == 11 -> ChordQuality.MINOR_MAJOR_7
+          stackedTriad == ChordQuality.DIMINISHED && seventhSemi == 10 -> ChordQuality.HALF_DIMINISHED
+          stackedTriad == ChordQuality.DIMINISHED && seventhSemi == 9 -> ChordQuality.DIMINISHED_7
+          stackedTriad == ChordQuality.AUGMENTED && seventhSemi == 11 -> ChordQuality.MAJOR_7_SHARP_5
+          stackedTriad == ChordQuality.AUGMENTED && seventhSemi == 10 -> ChordQuality.DOMINANT_7_SHARP_5
+          stackedTriad == ChordQuality.SUS4 && seventhSemi == 10 -> ChordQuality.DOMINANT_7_SUS4
+          stackedTriad == ChordQuality.SUS2 && seventhSemi == 10 -> ChordQuality.DOMINANT_7_SUS2
+          else -> null
+        }
       }
 
-      val seventhQuality = when {
-        triadQuality == ChordQuality.MAJOR && seventhSemi == 11 -> ChordQuality.MAJOR_7
-        triadQuality == ChordQuality.MAJOR && seventhSemi == 10 -> ChordQuality.DOMINANT_7
-        triadQuality == ChordQuality.MINOR && seventhSemi == 10 -> ChordQuality.MINOR_7
-        triadQuality == ChordQuality.MINOR && seventhSemi == 11 -> ChordQuality.MINOR_MAJOR_7
-        triadQuality == ChordQuality.DIMINISHED && seventhSemi == 10 -> ChordQuality.HALF_DIMINISHED
-        triadQuality == ChordQuality.DIMINISHED && seventhSemi == 9 -> ChordQuality.DIMINISHED_7
-        triadQuality == ChordQuality.AUGMENTED && seventhSemi == 11 -> ChordQuality.MAJOR_7_SHARP_5
-        triadQuality == ChordQuality.AUGMENTED && seventhSemi == 10 -> ChordQuality.DOMINANT_7_SHARP_5
-        else -> triadQuality
-      }
+      // Otherwise (pentatonic/blues/symmetric scales, or unusual heptatonic degrees) only emit chord
+      // qualities whose pitch classes are ALL contained in the scale; skip degrees with no fit.
+      val triadQuality = stackedTriad?.takeIf { fitsScale(degreeRoot, it) }
+        ?: HARMONIZE_TRIAD_CANDIDATES.firstOrNull { fitsScale(degreeRoot, it) }
+        ?: return@mapNotNull null
+      val seventhQuality = stackedSeventh?.takeIf { triadQuality == stackedTriad && fitsScale(degreeRoot, it) }
+        ?: HARMONIZE_SEVENTH_CANDIDATES[triadQuality].orEmpty().firstOrNull { fitsScale(degreeRoot, it) }
+        ?: triadQuality
 
       val numeralBase = romanBase.getOrElse(idx) { "${idx + 1}" }
       val roman = when (triadQuality) {

@@ -2595,7 +2595,11 @@ fun MusicPlayerScreen(
         initialValue = targetTrack.title,
         label = "Song Title",
         onConfirm = { newName ->
-          session.renameTrack(targetTrack, newName, context)
+          val oldKey = "song:${targetTrack.id}"
+          val renamed = session.renameTrack(targetTrack, newName, context)
+          if (renamed != null && renamed.id != targetTrack.id && oldKey in selectedItemKeys) {
+            selectedItemKeys = (selectedItemKeys - oldKey) + "song:${renamed.id}"
+          }
           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
           trackForRenameDialog = null
         },

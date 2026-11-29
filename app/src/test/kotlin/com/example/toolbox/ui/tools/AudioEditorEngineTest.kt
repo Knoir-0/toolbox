@@ -336,4 +336,210 @@ class AudioEditorEngineTest {
       tempFile.delete()
     }
   }
+
+  @Test
+  fun readWavFile_decodesWaveFormatExtensible32BitFloatWithNaNGuard_andDownmixes5Point1CenterVocals() {
+    val tempDir = Files.createTempDirectory("wav_extensible_51_test").toFile()
+    try {
+      // Build a 6-channel (5.1) 40-byte WAVE_FORMAT_EXTENSIBLE (0xFFFE, SubFormat = 3 IEEE_FLOAT) WAV:
+      // Frame 0: Center channel (ch=2) = +0.5f, FL/FR/LFE/BL/BR = 0f -> downmixed L & R both receive ~0.5 * 0.7071 * 32767
+      // Frame 1: FL = Float.NaN, FR = Float.POSITIVE_INFINITY, Center = +0.25f -> NaN guarded to 0f, Infinity clamped to 1f
+      val channels = 6
+      val sampleRate = 48_000
+      val bitsPerSample = 32
+      val bytesPerSample = 4
+      val frameCount = 2
+      val dataBytes = java.nio.ByteBuffer.allocate(frameCount * channels * bytesPerSample)
+        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        .apply {
+          // Frame 0: FL=0, FR=0, FC=0.5f, LFE=0.9f (ignored in stereo downmix), BL=0, BR=0
+          putFloat(0f)
+          putFloat(0f)
+          putFloat(0.5f)
+          putFloat(0.9f)
+          putFloat(0f)
+          putFloat(0f)
+          // Frame 1: FL=NaN (must guard to 0f), FR=+Infinity (clamped to +1f), FC=0f, LFE=0f, BL=0f, BR=0f
+          putFloat(Float.NaN)
+          putFloat(Float.POSITIVE_INFINITY)
+          putFloat(0f)
+          putFloat(0f)
+          putFloat(0f)
+          putFloat(0f)
+        }.array()
+
+      val fmtChunk = java.nio.ByteBuffer.allocate(40).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+        putShort(0xFFFE.toShort()) // WAVE_FORMAT_EXTENSIBLE
+        putShort(channels.toShort())
+        putInt(sampleRate)
+        putInt(sampleRate * channels * bytesPerSample)
+        putShort((channels * bytesPerSample).toShort())
+        putShort(bitsPerSample.toShort())
+        putShort(22) // cbSize = 22 bytes extension
+        putShort(32) // wValidBitsPerSample
+        putInt(0x3F) // KSAUDIO_SPEAKER_5POINT1 (FL|FR|FC|LFE|BL|BR)
+        // SubFormat GUID for KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: 00000003-0000-0010-8000-00AA00389B71
+        putShort(3) // SubFormat format tag = 3 (IEEE_FLOAT)
+        putShort(0)
+        putShort(0)
+        putShort(0x0010)
+        put(byteArrayOf(0x80.toByte(), 0x00, 0x00, 0xAA.toByte(), 0x00, 0x38, 0x9B.toByte(), 0x71))
+      }.array()
+
+      val wavFile = File(tempDir, "surround_51_float_extensible.wav")
+      java.io.FileOutputStream(wavFile).use { fos ->
+        val riffPayloadLen = 4 + (8 + fmtChunk.size) + (8 + dataBytes.size)
+        val header = java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+          put("RIFF".toByteArray(Charsets.US_ASCII))
+          putInt(riffPayloadLen)
+          put("WAVE".toByteArray(Charsets.US_ASCII))
+        }.array()
+        fos.write(header)
+        fos.write("fmt ".toByteArray(Charsets.US_ASCII))
+        fos.write(
+          java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(fmtChunk.size).array()
+        )
+        fos.write(fmtChunk)
+        fos.write("data".toByteArray(Charsets.US_ASCII))
+        fos.write(
+          java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(dataBytes.size).array()
+        )
+        fos.write(dataBytes)
+      }
+
+      val decoded = AudioEditorEngine.readWavFile(wavFile)
+      assertNotNull("Expected 40-byte WAVE_FORMAT_EXTENSIBLE 32-bit float WAV to decode", decoded)
+      assertEquals(48_000, decoded!!.sampleRate)
+      assertEquals(2, decoded.channels)
+      assertEquals(2, decoded.frameCount)
+
+      // Frame 0: Center 0.5f (~16384) mixed at 0.707f into both Left and Right (~11585), LFE ignored
+      val expectedCenterMix = (16384 * 0.70710677f).toInt()
+      assertTrue(
+        "Expected Frame 0 Left to contain ~0.707 center vocal (~$expectedCenterMix), got ${decoded.samples[0]}",
+        kotlin.math.abs(decoded.samples[0].toInt() - expectedCenterMix) <= 5,
+      )
+      assertEquals(decoded.samples[0], decoded.samples[1])
+
+      // Frame 1: NaN on FL becomes 0, +Infinity on FR clamps cleanly to Short.MAX_VALUE
+      assertEquals(0.toShort(), decoded.samples[2])
+      assertEquals(Short.MAX_VALUE, decoded.samples[3])
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun id3v2Metadata_skipsExtendedHeaderAndStripsV24DataLengthIndicatorAndUnsyncOnPreservedApic() {
+    val tempDir = Files.createTempDirectory("id3v24_ext_apic_test").toFile()
+    try {
+      val mp3File = File(tempDir, "v24_extended_cover.mp3")
+      val originalJpeg = byteArrayOf(
+        0xFF.toByte(),
+        0xD8.toByte(),
+        0xFF.toByte(),
+        0xE0.toByte(),
+        0x00,
+        0x10,
+        'J'.code.toByte(),
+        'F'.code.toByte(),
+        'I'.code.toByte(),
+        'F'.code.toByte(),
+        0x00,
+        0xFF.toByte(),
+        0x00, // literal FF 00 inside image
+        0xFF.toByte(),
+        0xD9.toByte(),
+      )
+      val rawApicBody = java.io.ByteArrayOutputStream().apply {
+        write(0) // ISO-8859-1
+        write("image/jpeg".toByteArray(Charsets.US_ASCII))
+        write(0)
+        write(3) // front cover
+        write(0) // empty description
+        write(originalJpeg)
+      }.toByteArray()
+
+      // Apply ID3v2.4 unsynchronisation (0xFF followed by 0x00 or >= 0xE0 gets a 0x00 stuffed byte)
+      val unsyncedApicBody = java.io.ByteArrayOutputStream().apply {
+        for (i in rawApicBody.indices) {
+          val b = rawApicBody[i].toInt() and 0xFF
+          write(b)
+          if (b == 0xFF) {
+            val next = if (i + 1 < rawApicBody.size) rawApicBody[i + 1].toInt() and 0xFF else 0
+            if (next == 0x00 || next >= 0xE0 || i == rawApicBody.lastIndex) {
+              write(0x00)
+            }
+          }
+        }
+      }.toByteArray()
+
+      fun synchsafe4(v: Int): ByteArray = byteArrayOf(
+        ((v ushr 21) and 0x7F).toByte(),
+        ((v ushr 14) and 0x7F).toByte(),
+        ((v ushr 7) and 0x7F).toByte(),
+        (v and 0x7F).toByte(),
+      )
+
+      // Build v2.4 extended header (6 bytes total, size includes the 4 synchsafe bytes)
+      val extHeader = byteArrayOf(0, 0, 0, 6, 1, 0)
+
+      // Build TIT2 frame ("Starlight") in v2.4
+      val tit2Payload = byteArrayOf(3) + "Starlight".toByteArray(Charsets.UTF_8)
+      val tit2Frame = java.io.ByteArrayOutputStream().apply {
+        write("TIT2".toByteArray(Charsets.US_ASCII))
+        write(synchsafe4(tit2Payload.size))
+        write(byteArrayOf(0, 0))
+        write(tit2Payload)
+      }.toByteArray()
+
+      // Build TPE1 frame ("Muse") in v2.4
+      val tpe1Payload = byteArrayOf(3) + "Muse".toByteArray(Charsets.UTF_8)
+      val tpe1Frame = java.io.ByteArrayOutputStream().apply {
+        write("TPE1".toByteArray(Charsets.US_ASCII))
+        write(synchsafe4(tpe1Payload.size))
+        write(byteArrayOf(0, 0))
+        write(tpe1Payload)
+      }.toByteArray()
+
+      // Build APIC frame with v2.4 format flags 0x03 (0x02 Unsync + 0x01 Data Length Indicator)
+      val apicFramePayloadWithDli = synchsafe4(rawApicBody.size) + unsyncedApicBody
+      val apicFrame = java.io.ByteArrayOutputStream().apply {
+        write("APIC".toByteArray(Charsets.US_ASCII))
+        write(synchsafe4(apicFramePayloadWithDli.size))
+        write(byteArrayOf(0, 0x03)) // format flags: unsync (0x02) + data length indicator (0x01)
+        write(apicFramePayloadWithDli)
+      }.toByteArray()
+
+      val audioFramesTail = ByteArray(64) { (0xAA + (it % 17)).toByte() }
+      val tagBody = extHeader + tit2Frame + tpe1Frame + apicFrame
+      java.io.FileOutputStream(mp3File).use { fos ->
+        fos.write(byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 4, 0, 0x40)) // 0x40 = extended header
+        fos.write(synchsafe4(tagBody.size))
+        fos.write(tagBody)
+        fos.write(audioFramesTail)
+      }
+
+      // 1. readId3v2Metadata skips the extended header and reads TIT2 + TPE1 accurately
+      val initialTags = AudioEditorEngine.readId3v2Metadata(mp3File)
+      assertEquals("Starlight", initialTags.title)
+      assertEquals("Muse", initialTags.artist)
+
+      // 2. writeId3v2Metadata updates text tags into v2.3 while stripping DLI & unsync from preserved APIC
+      val updatedMeta = initialTags.copy(title = "Supermassive Starlight", album = "Black Holes")
+      assertTrue(AudioEditorEngine.writeId3v2Metadata(mp3File, updatedMeta))
+
+      val afterWriteTags = AudioEditorEngine.readId3v2Metadata(mp3File)
+      assertEquals("Supermassive Starlight", afterWriteTags.title)
+      assertEquals("Muse", afterWriteTags.artist)
+      assertEquals("Black Holes", afterWriteTags.album)
+
+      // 3. MusicPlayerEngine.extractEmbeddedArtworkBytes recovers the exact original JPEG cover bytes!
+      val extractedCover = MusicPlayerEngine.extractEmbeddedArtworkBytes(mp3File)
+      assertNotNull("Expected preserved APIC cover art to remain valid in v2.3 tag", extractedCover)
+      assertTrue(originalJpeg.contentEquals(extractedCover))
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
 }

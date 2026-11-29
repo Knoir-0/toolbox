@@ -609,25 +609,6 @@ fun CameraScreen(
   var countdownSecondsRemaining by remember { mutableIntStateOf(0) }
   val isCountingDown = countdownSecondsRemaining > 0
 
-  val lifecycleOwner = LocalLifecycleOwner.current
-  DisposableEffect(lifecycleOwner) {
-    val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) {
-        hasCameraPermission = isInspection ||
-          ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA,
-          ) == PackageManager.PERMISSION_GRANTED
-      } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-        countdownSecondsRemaining = 0
-      }
-    }
-    lifecycleOwner.lifecycle.addObserver(observer)
-    onDispose {
-      lifecycleOwner.lifecycle.removeObserver(observer)
-    }
-  }
-
   // Shutter flash animation state
   var showShutterFlash by remember { mutableStateOf(false) }
   LaunchedEffect(showShutterFlash) {
@@ -652,6 +633,50 @@ fun CameraScreen(
 
   // Optional live hardware TextureView reference for capturing real camera frames when available
   var activeTextureView by remember { mutableStateOf<TextureView?>(null) }
+  var activeHardwareZoom by remember { mutableFloatStateOf(1.0f) }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        hasCameraPermission = isInspection ||
+          ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA,
+          ) == PackageManager.PERMISSION_GRANTED
+      } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+        countdownSecondsRemaining = 0
+        if (isRecordingVideo || activeVideoSession != null) {
+          val session = activeVideoSession
+          activeVideoSession = null
+          isRecordingVideo = false
+          val savedFile = session?.stop()
+          if (savedFile != null && !isInspection && savedFile.exists() && savedFile.length() > 0L) {
+            try {
+              MediaScannerConnection.scanFile(
+                context,
+                arrayOf(savedFile.absolutePath),
+                arrayOf("video/mp4"),
+                null,
+              )
+            } catch (_: Throwable) {}
+          }
+          refreshTrigger++
+        }
+        if (isCapturingPanorama) {
+          isCapturingPanorama = false
+          panoramaCapturedFrames.clear()
+          panoramaSweepProgress = 0f
+          panoramaCapturedCount = 0
+          panoramaVerticalOffsetNorm = 0f
+        }
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -733,12 +758,13 @@ fun CameraScreen(
       if (raw.width <= 16 || raw.height <= 16) return null
       latestRawPreviewBitmap = raw
       lastPreviewGrabUptimeMs = android.os.SystemClock.uptimeMillis()
+      val residualZoom = (CameraEngine.coerceZoom(zoomLevel) / activeHardwareZoom.coerceAtLeast(1f)).coerceAtLeast(1f)
       CameraEngine.transformCapturedPreviewBitmap(
         rawBitmap = raw,
         textureTransformMatrix = tv.getTransform(null),
-        zoom = zoomLevel,
+        zoom = residualZoom,
         lensFacing = lensFacing,
-        mirrorFront = mirrorFrontCamera,
+        mirrorFront = false,
         viewWidth = if (vw > 32) vw else raw.width,
         viewHeight = if (vh > 32) vh else raw.height,
       )
@@ -911,14 +937,15 @@ fun CameraScreen(
     } catch (_: Throwable) {
       null
     }
+    val residualZoom = (CameraEngine.coerceZoom(zoomLevel) / activeHardwareZoom.coerceAtLeast(1f)).coerceAtLeast(1f)
     return CameraEngine.sampleLiveFocusColorHexFromRawTextureBitmap(
       rawBitmap = bmp,
       normX = normX,
       normY = normY,
       textureTransformMatrix = transformMatrix,
-      zoom = zoomLevel,
+      zoom = residualZoom,
       lensFacing = lensFacing,
-      mirrorFront = mirrorFrontCamera,
+      mirrorFront = false,
       viewWidth = tv?.width?.takeIf { it > 32 } ?: bmp.width,
       viewHeight = tv?.height?.takeIf { it > 32 } ?: bmp.height,
       radiusPx = 5,
@@ -1256,10 +1283,11 @@ fun CameraScreen(
       val tv = activeTextureView
       val raw = if (tv != null && tv.isAvailable) tv.bitmap else null
       if (raw != null && tv != null && raw.width > 16 && raw.height > 16) {
+        val residualZoom = (CameraEngine.coerceZoom(zoomLevel) / activeHardwareZoom.coerceAtLeast(1f)).coerceAtLeast(1f)
         val transformed = CameraEngine.transformCapturedPreviewBitmap(
           rawBitmap = raw,
           textureTransformMatrix = tv.getTransform(null),
-          zoom = zoomLevel,
+          zoom = residualZoom,
           lensFacing = lensFacing,
           mirrorFront = mirrorFrontCamera,
         )
@@ -1920,8 +1948,12 @@ fun CameraScreen(
           }
           .pointerInput(colorFilter, exposureEv, lensFacing, zoomLevel, mirrorFrontCamera) {
             detectTapGestures { tapOffset ->
-              val normX = (tapOffset.x / size.width.toFloat()).coerceIn(0.08f, 0.92f)
-              val normY = (tapOffset.y / size.height.toFloat()).coerceIn(0.08f, 0.92f)
+              if (size.width <= 0 || size.height <= 0) return@detectTapGestures
+              val rawX = tapOffset.x / size.width.toFloat()
+              val rawY = tapOffset.y / size.height.toFloat()
+              if (!rawX.isFinite() || !rawY.isFinite()) return@detectTapGestures
+              val normX = rawX.coerceIn(0.08f, 0.92f)
+              val normY = rawY.coerceIn(0.08f, 0.92f)
               val manualTarget = CameraEngine.createManualFocusTarget(normX = normX, normY = normY)
               manualFocusTarget = manualTarget
               focusPointNormalized = Offset(manualTarget.clampedX, manualTarget.clampedY)
@@ -1946,6 +1978,7 @@ fun CameraScreen(
             captureMode = captureMode,
             focusTarget = activeFocusTarget,
             onTextureViewReady = { tv -> activeTextureView = tv },
+            onHardwareZoomChanged = { hwZoom -> activeHardwareZoom = hwZoom },
             onPreviewFrameUpdated = { refreshLiveFocusColorSample(forceGrabBitmap = false) },
             modifier = Modifier.fillMaxSize(),
           )
@@ -2727,10 +2760,14 @@ fun CameraScreen(
                     content = activeDetectedCode.rawValue,
                     format = activeDetectedCode.format,
                   )
-                  refreshTrigger++
-                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                  if (!isInspection) {
-                    Toast.makeText(context, "Saved ${outFile.name}", Toast.LENGTH_SHORT).show()
+                  if (outFile.exists() && outFile.length() > 0L) {
+                    refreshTrigger++
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (!isInspection) {
+                      Toast.makeText(context, "Saved ${outFile.name}", Toast.LENGTH_SHORT).show()
+                    }
+                  } else if (!isInspection) {
+                    Toast.makeText(context, "Unable to encode ${activeDetectedCode.format.displayName}", Toast.LENGTH_SHORT).show()
                   }
                 },
                 onDismiss = { latestScannedCode = null },
@@ -3435,6 +3472,9 @@ fun CameraScreen(
   if (showCreateCodeDialog) {
     CreateCodeDialog(
       onSaveGeneratedCodeToFolder = { content, format ->
+        if (CameraEngine.validateBarcodeInput(content, format) != null) {
+          return@CreateCodeDialog
+        }
         val normalized = CameraEngine.normalizeBarcodeInputForEncoding(content, format)
         val outFile = CameraEngine.createTimestampedBarcodeFile(
           directory = cameraDirectory,
@@ -3445,11 +3485,15 @@ fun CameraScreen(
           content = normalized,
           format = format,
         )
-        refreshTrigger++
-        showCreateCodeDialog = false
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        if (!isInspection) {
-          Toast.makeText(context, "Saved ${outFile.name}", Toast.LENGTH_SHORT).show()
+        if (outFile.exists() && outFile.length() > 0L) {
+          refreshTrigger++
+          showCreateCodeDialog = false
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          if (!isInspection) {
+            Toast.makeText(context, "Saved ${outFile.name}", Toast.LENGTH_SHORT).show()
+          }
+        } else if (!isInspection) {
+          Toast.makeText(context, "Unable to encode ${format.displayName}", Toast.LENGTH_SHORT).show()
         }
       },
       onDismiss = { showCreateCodeDialog = false },
@@ -3491,10 +3535,14 @@ fun CameraScreen(
           content = activeInspectedCode.rawValue,
           format = activeInspectedCode.format,
         )
-        refreshTrigger++
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        if (!isInspection) {
-          Toast.makeText(context, "Saved ${outFile.name}", Toast.LENGTH_SHORT).show()
+        if (outFile.exists() && outFile.length() > 0L) {
+          refreshTrigger++
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          if (!isInspection) {
+            Toast.makeText(context, "Saved ${outFile.name}", Toast.LENGTH_SHORT).show()
+          }
+        } else if (!isInspection) {
+          Toast.makeText(context, "Unable to encode ${activeInspectedCode.format.displayName}", Toast.LENGTH_SHORT).show()
         }
       },
       onDismiss = { scannedCodeToInspect = null },
@@ -3621,12 +3669,14 @@ private fun HardwareCamera2Preview(
   captureMode: CameraCaptureMode,
   focusTarget: CameraSmartFocusTarget?,
   onTextureViewReady: (TextureView?) -> Unit,
+  onHardwareZoomChanged: (Float) -> Unit = {},
   onPreviewFrameUpdated: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val currentOnTextureViewReady by rememberUpdatedState(onTextureViewReady)
+  val currentOnHardwareZoomChanged by rememberUpdatedState(onHardwareZoomChanged)
   val currentOnPreviewFrameUpdated by rememberUpdatedState(onPreviewFrameUpdated)
   var cameraDevice by remember { mutableStateOf<CameraDevice?>(null) }
   var captureSession by remember { mutableStateOf<CameraCaptureSession?>(null) }
@@ -3634,6 +3684,7 @@ private fun HardwareCamera2Preview(
   var activeCharacteristics by remember { mutableStateOf<CameraCharacteristics?>(null) }
   var activePreviewSize by remember { mutableStateOf(Pair(1440, 1080)) }
   var activeSensorOrientation by remember { mutableIntStateOf(90) }
+  var appliedHardwareZoom by remember { mutableFloatStateOf(1.0f) }
   var lastAppliedManualOverride by remember { mutableStateOf(false) }
   var surfaceReadyTrigger by remember { mutableIntStateOf(0) }
   var isLifecycleResumed by remember {
@@ -3729,8 +3780,46 @@ private fun HardwareCamera2Preview(
         }
       }
 
-      // Apply exposure compensation and smart ML Kit / manual autofocus metering regions if supported
+      // Apply zoom, exposure compensation, and smart ML Kit / manual autofocus metering regions if supported
       if (chars != null) {
+        val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val targetZoom = CameraEngine.coerceZoom(zoomLevel)
+        var hwZoomApplied = 1.0f
+        var usedControlZoomRatio = false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          val zoomRange: Range<Float>? = try {
+            chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+          } catch (_: Throwable) {
+            null
+          }
+          if (zoomRange != null && zoomRange.upper > 1.0f) {
+            val hwZoom = targetZoom.coerceIn(zoomRange.lower.coerceAtLeast(1.0f), zoomRange.upper)
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, hwZoom)
+            hwZoomApplied = hwZoom
+            usedControlZoomRatio = true
+          }
+        }
+
+        if (!usedControlZoomRatio) {
+          val maxDigitalZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f)
+            .takeIf { it.isFinite() && it > 1.0f } ?: 1.0f
+          if (activeArray != null && maxDigitalZoom > 1.0f && activeArray.width() > 32 && activeArray.height() > 32) {
+            val hwZoom = targetZoom.coerceIn(1.0f, maxDigitalZoom)
+            val cropW = (activeArray.width() / hwZoom).roundToInt().coerceIn(32, activeArray.width())
+            val cropH = (activeArray.height() / hwZoom).roundToInt().coerceIn(32, activeArray.height())
+            val cropLeft = activeArray.left + (activeArray.width() - cropW) / 2
+            val cropTop = activeArray.top + (activeArray.height() - cropH) / 2
+            builder.set(
+              CaptureRequest.SCALER_CROP_REGION,
+              android.graphics.Rect(cropLeft, cropTop, cropLeft + cropW, cropTop + cropH),
+            )
+            hwZoomApplied = hwZoom
+          }
+        }
+        appliedHardwareZoom = hwZoomApplied
+        currentOnHardwareZoomChanged(hwZoomApplied)
+
         val evRange: Range<Int>? = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
         if (evRange != null && evRange.upper > evRange.lower) {
           val normalized = ((exposureEv - MIN_CAMERA_EXPOSURE_EV) / (MAX_CAMERA_EXPOSURE_EV - MIN_CAMERA_EXPOSURE_EV))
@@ -3740,12 +3829,16 @@ private fun HardwareCamera2Preview(
           builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, targetSteps)
         }
 
-        val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         val maxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
         val maxAeRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
         val availableAfModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
 
         if (activeArray != null && focusTarget != null) {
+          val meteringZoom = if (usedControlZoomRatio) {
+            (targetZoom / hwZoomApplied.coerceAtLeast(1.0f)).coerceAtLeast(1.0f)
+          } else {
+            targetZoom
+          }
           val sensorRegion = CameraEngine.computeSensorMeteringRegion(
             sensorWidth = activeArray.width(),
             sensorHeight = activeArray.height(),
@@ -3753,7 +3846,7 @@ private fun HardwareCamera2Preview(
             sensorOrientationDegrees = activeSensorOrientation,
             lensFacing = lensFacing,
             mirrorFront = mirrorFront,
-            zoom = zoomLevel,
+            zoom = meteringZoom,
             weight = MeteringRectangle.METERING_WEIGHT_MAX,
           )
           if (sensorRegion != null) {
@@ -4094,6 +4187,8 @@ private fun HardwareCamera2Preview(
       captureSession = null
       cameraDevice = null
       previewBuilder = null
+      appliedHardwareZoom = 1.0f
+      currentOnHardwareZoomChanged(1.0f)
     }
   }
 
@@ -4136,8 +4231,8 @@ private fun HardwareCamera2Preview(
       applyCenterCropTransform(tv)
     },
     modifier = modifier.graphicsLayer {
-      val clampedZoom = CameraEngine.coerceZoom(zoomLevel)
-      scaleX = clampedZoom * (if (lensFacing == CameraLensFacing.FRONT && mirrorFront) -1f else 1f)
+      val clampedZoom = (CameraEngine.coerceZoom(zoomLevel) / appliedHardwareZoom.coerceAtLeast(1.0f)).coerceAtLeast(1.0f)
+      scaleX = clampedZoom
       scaleY = clampedZoom
     },
   )
@@ -5499,6 +5594,9 @@ private fun CreateCodeDialog(
 ) {
   var generatorFormat by rememberSaveable { mutableStateOf(CameraBarcodeFormat.QR_CODE) }
   var generatorInput by rememberSaveable { mutableStateOf("https://toolbox.example.com") }
+  val validationError = remember(generatorInput, generatorFormat) {
+    CameraEngine.validateBarcodeInput(generatorInput, generatorFormat)
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -5562,7 +5660,7 @@ private fun CreateCodeDialog(
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             BarcodeBitMatrixPreviewCanvas(
-              content = generatorInput.ifBlank { generatorFormat.defaultSamplePayload },
+              content = if (validationError == null) generatorInput else "",
               format = generatorFormat,
               modifier = Modifier
                 .fillMaxWidth()
@@ -5592,6 +5690,7 @@ private fun CreateCodeDialog(
               onClick = {
                 generatorFormat = fmt
                 if (generatorInput.isBlank() ||
+                  generatorInput == "https://toolbox.example.com" ||
                   CameraBarcodeFormat.entries.any { it.defaultSamplePayload == generatorInput }
                 ) {
                   generatorInput = fmt.defaultSamplePayload
@@ -5609,6 +5708,18 @@ private fun CreateCodeDialog(
           onValueChange = { generatorInput = it },
           label = { Text("QR / Barcode content or digits") },
           singleLine = true,
+          isError = validationError != null,
+          supportingText = if (validationError != null) {
+            {
+              Text(
+                text = validationError,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("generator_input_error_text"),
+              )
+            }
+          } else {
+            null
+          },
           shape = RoundedCornerShape(14.dp),
           trailingIcon = {
             if (generatorInput.isNotEmpty()) {
@@ -5626,11 +5737,14 @@ private fun CreateCodeDialog(
     confirmButton = {
       Button(
         onClick = {
-          onSaveGeneratedCodeToFolder(
-            generatorInput.ifBlank { generatorFormat.defaultSamplePayload },
-            generatorFormat,
-          )
+          if (validationError == null) {
+            onSaveGeneratedCodeToFolder(
+              generatorInput,
+              generatorFormat,
+            )
+          }
         },
+        enabled = validationError == null,
         shape = CircleShape,
         modifier = Modifier.testTag("generator_save_png_button"),
       ) {
@@ -5887,14 +6001,20 @@ private fun executeScannedCodePrimaryAction(
         context.startActivity(intent)
       }
       CameraScanPayloadType.PHONE -> {
-        val num = code.fields["Phone"] ?: code.rawValue.removePrefix("tel:")
+        var num = (code.fields["Phone"] ?: code.rawValue).trim()
+        while (num.startsWith("tel:", ignoreCase = true)) {
+          num = num.substring(4).trim()
+        }
         val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
       }
       CameraScanPayloadType.EMAIL -> {
-        val email = code.fields["Email"] ?: code.rawValue.removePrefix("mailto:")
+        var email = (code.fields["Email"] ?: code.rawValue).trim()
+        while (email.startsWith("mailto:", ignoreCase = true)) {
+          email = email.substring(7).trim()
+        }
         val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$email")).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

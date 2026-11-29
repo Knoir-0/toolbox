@@ -3295,4 +3295,207 @@ class MusicPlayerEngineTest {
       MusicPlayerEngine.resetPlaybackSession()
     }
   }
+
+  @Test
+  fun renameTrackAndDuplicateTrack_preserveFileIdPrefix_andMigrateFavoritesPlaylistsAndPlayStats() = runBlocking {
+    val tempDir = Files.createTempDirectory("music_rename_dup_id_migration_test").toFile()
+    try {
+      val sampleWav = MusicPlayerEngine.ensurePlayableSampleWavFile(
+        tempDir,
+        MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS.first(),
+      )
+      val sourceFile = File(tempDir, "Aurora Synth - Midnight Drive.wav")
+      sampleWav.copyTo(sourceFile, overwrite = true)
+
+      val originalTrack = MusicPlayerEngine.buildTrackFromFile(sourceFile, inspectMetadataRetriever = false)
+      assertEquals("file_${sourceFile.absolutePath}", originalTrack.id)
+
+      val session = MusicPlaybackSession(
+        context = null,
+        isInspection = true,
+        initialTracks = listOf(originalTrack),
+      )
+      try {
+        // Seed favorite, user playlist, play stats, view/home stats, preparedTrackId, and lastCountedPlayTrackId
+        session.toggleFavorite(originalTrack.id)
+        session.saveQueueAsPlaylist("Synth Favorites", listOf(originalTrack))
+        session.playTrackInContext(originalTrack, listOf(originalTrack))
+        session.recordTrackPlayStats(originalTrack.id, addedPlayTimeMs = 15_000L)
+        session.syncViewPlayStatsSnapshot()
+        session.refreshHomePlaylists()
+        session.preparedTrackId = originalTrack.id
+        session.awaitBackgroundRecalculations()
+
+        assertTrue(originalTrack.id in session.favoriteIds)
+        assertEquals(listOf(originalTrack.id), session.savedPlaylistEntries.single().trackIds)
+        assertEquals(1, session.playStats[originalTrack.id]?.playCount)
+        assertEquals(15_000L, session.playStats[originalTrack.id]?.totalPlayTimeMs)
+        assertEquals(originalTrack.id, session.lastCountedPlayTrackId)
+
+        // 1. Duplicate file-backed track -> ID starts with "file_" matching buildTrackFromFile
+        val duplicated = session.duplicateTrack(originalTrack)
+        assertNotNull(duplicated.file)
+        assertTrue(duplicated.id.startsWith("file_"))
+        assertEquals("file_${duplicated.file!!.absolutePath}", duplicated.id)
+        assertFalse(duplicated.isSampleTrack)
+
+        // 2. Rename original track -> new ID uses "file_" prefix and migrates favorites, playlists, stats, and player refs
+        val renamed = session.renameTrack(originalTrack, "Dawn Drive")
+        assertNotNull(renamed)
+        val newId = renamed!!.id
+        assertTrue(newId.startsWith("file_"))
+        assertEquals("file_${renamed.file!!.absolutePath}", newId)
+        assertNotEquals(originalTrack.id, newId)
+
+        session.awaitBackgroundRecalculations()
+        session.awaitPendingMetadataUpdates()
+
+        assertFalse(originalTrack.id in session.favoriteIds)
+        assertTrue(newId in session.favoriteIds)
+        assertTrue(session.favoritesPlaylist.containsTrack(newId))
+        assertEquals(listOf(newId), session.savedPlaylistEntries.single().trackIds)
+        assertEquals(listOf(newId), session.userPlaylists.single().tracks.map { it.id })
+
+        assertNull(session.playStats[originalTrack.id])
+        assertEquals(1, session.playStats[newId]?.playCount)
+        assertEquals(15_000L, session.playStats[newId]?.totalPlayTimeMs)
+        assertEquals(1, session.viewPlayStats[newId]?.playCount)
+        assertEquals(1, session.homePlayStats[newId]?.playCount)
+        assertEquals(newId, session.preparedTrackId)
+        assertEquals(newId, session.lastCountedPlayTrackId)
+      } finally {
+        session.release()
+      }
+    } finally {
+      MusicPlayerEngine.clearTrackMetadataCache()
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun lrcAndSrtLyrics_handleUtf8BomFourDigitFractionsTrailingEndTagsBreakLinesAndHtmlAssStripping() {
+    // 1. LRC with UTF-8 BOM, 4-digit fractional timestamps, inline word tags, trailing end-timestamps, and empty break lines
+    val lrcWithBomAndAdvancedTags = "\uFEFF" + """
+      [ti:Neon Skyline]
+      [00:02.1234]Opening <00:03.00>line [00:03.50]shines
+      [00:10.00]Verse with explicit end[00:14.00]
+      [00:16.00]Line before instrumental break
+      [00:20.00]
+      [00:28.5000]Final chorus return[00:33.2500]
+    """.trimIndent()
+
+    val parsedLrc = MusicPlayerEngine.parseLrcLyrics(lrcWithBomAndAdvancedTags, trackDurationMs = 60_000L)
+    assertEquals(4, parsedLrc.lines.size)
+
+    // Line 0: 4-digit fraction .1234 -> 123ms; inline <00:03.00> & [00:03.50] stripped cleanly
+    assertEquals(2_123L, parsedLrc.lines[0].startMs)
+    assertEquals("Opening line shines", parsedLrc.lines[0].text)
+    assertEquals(10_000L, parsedLrc.lines[0].endMs)
+
+    // Line 1: "[00:10.00]Verse with explicit end[00:14.00]" preserves full text and bounds endMs at 14_000ms
+    assertEquals(10_000L, parsedLrc.lines[1].startMs)
+    assertEquals(14_000L, parsedLrc.lines[1].endMs)
+    assertEquals("Verse with explicit end", parsedLrc.lines[1].text)
+    assertEquals(1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedLrc.lines, 12_500L))
+    assertEquals(-1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedLrc.lines, 14_000L))
+    assertEquals(-1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedLrc.lines, 15_000L))
+
+    // Line 2: capped by empty break line "[00:20.00]" -> unhighlights at 20_000..28_499ms
+    assertEquals(16_000L, parsedLrc.lines[2].startMs)
+    assertEquals(20_000L, parsedLrc.lines[2].endMs)
+    assertEquals("Line before instrumental break", parsedLrc.lines[2].text)
+    assertEquals(2, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedLrc.lines, 18_000L))
+    assertEquals(-1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedLrc.lines, 20_000L))
+    assertEquals(-1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedLrc.lines, 24_000L))
+
+    // Line 3: final line with explicit trailing end [00:33.2500] unhighlights once 33_250ms is reached
+    assertEquals(28_500L, parsedLrc.lines[3].startMs)
+    assertEquals(33_250L, parsedLrc.lines[3].endMs)
+    assertEquals("Final chorus return", parsedLrc.lines[3].text)
+    assertEquals(3, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedLrc.lines, 30_000L))
+    assertEquals(-1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedLrc.lines, 34_000L))
+
+    // 2. SRT with UTF-8 BOM, HTML & ASS override tags, and inter-line gaps
+    val srtWithTags = "\uFEFF" + """
+      1
+      00:00:02,000 --> 00:00:05,000
+      <i>{\an8}Neon</i> <font color="#00ffff">reflections</font>
+
+      2
+      00:00:08,000 --> 00:00:11,500
+      <b>Midnight</b>{\pos(192,220)} highway
+    """.trimIndent()
+
+    val parsedSrt = MusicPlayerEngine.parseSrtLyrics(srtWithTags, trackDurationMs = 20_000L)
+    assertEquals(2, parsedSrt.lines.size)
+    assertEquals("Neon reflections", parsedSrt.lines[0].text)
+    assertEquals(2_000L, parsedSrt.lines[0].startMs)
+    assertEquals(5_000L, parsedSrt.lines[0].endMs)
+    assertEquals("Midnight highway", parsedSrt.lines[1].text)
+    assertEquals(8_000L, parsedSrt.lines[1].startMs)
+    assertEquals(11_500L, parsedSrt.lines[1].endMs)
+
+    // Active during subtitle 1, unhighlighted (-1) in gap 5_000..7_999, active in subtitle 2, unhighlighted after 11_500
+    assertEquals(0, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedSrt.lines, 3_500L))
+    assertEquals(-1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedSrt.lines, 5_000L))
+    assertEquals(-1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedSrt.lines, 6_500L))
+    assertEquals(1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedSrt.lines, 9_000L))
+    assertEquals(-1, MusicPlayerEngine.resolveActiveLyricLineIndex(parsedSrt.lines, 12_000L))
+  }
+
+  @Test
+  fun setPlaybackSpeedValue_ignoresNaNAndInfinity_andDeleteTracksBumpsInstanceAndClampsQueue() {
+    val tracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS.take(3)
+    val session = MusicPlaybackSession(context = null, isInspection = true, initialTracks = tracks)
+    try {
+      session.setPlaybackSpeedValue(1.25f)
+      assertEquals(1.25f, session.playbackSpeed, 0.001f)
+
+      session.setPlaybackSpeedValue(Float.NaN)
+      assertEquals(1.25f, session.playbackSpeed, 0.001f)
+
+      session.setPlaybackSpeedValue(Float.POSITIVE_INFINITY)
+      assertEquals(1.25f, session.playbackSpeed, 0.001f)
+
+      session.setPlaybackSpeedValue(Float.NEGATIVE_INFINITY)
+      assertEquals(1.25f, session.playbackSpeed, 0.001f)
+
+      // Queue deletion safety with out-of-range currentQueueIndex and active track deletion
+      session.playTrackInContext(tracks[1], tracks)
+      val instanceBeforeDelete = session.activePlayInstanceId
+      session.currentQueueIndex = 99 // Deliberately out-of-bounds index
+      // Deleting last track (tracks[2], which currentTrack resolves to when index is clamped) bumps instance ID cleanly
+      session.deleteTracks(listOf(tracks[2]))
+      assertTrue(session.activePlayInstanceId > instanceBeforeDelete)
+      assertTrue(session.currentQueueIndex in session.playbackQueue.indices)
+    } finally {
+      session.release()
+    }
+  }
+
+  @Test
+  fun whisperWavCheck_distinguishes16kHzMonoPcmFromStereo44kHzAndResamplesFallback() {
+    val tempDir = Files.createTempDirectory("music_whisper_wav_test").toFile()
+    try {
+      val wav16kMono = File(tempDir, "mono16k.wav")
+      AudioEditorEngine.writeWavFile(
+        AudioSampleBuffer(ShortArray(16_000) { 1000 }, sampleRate = 16_000, channels = 1),
+        wav16kMono,
+      )
+      assertTrue(MusicPlayerEngine.isWav16kHzMonoPcm16(wav16kMono))
+
+      val wav44kStereo = File(tempDir, "stereo44k.wav")
+      AudioEditorEngine.writeWavFile(
+        AudioSampleBuffer(ShortArray(88_200) { 1000 }, sampleRate = 44_100, channels = 2),
+        wav44kStereo,
+      )
+      assertFalse(MusicPlayerEngine.isWav16kHzMonoPcm16(wav44kStereo))
+
+      val convertedTempWav = File(tempDir, "converted_whisper.wav")
+      assertTrue(MusicPlayerEngine.decodeAudioToTempWavForWhisper(wav44kStereo, convertedTempWav))
+      assertTrue(MusicPlayerEngine.isWav16kHzMonoPcm16(convertedTempWav))
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
 }

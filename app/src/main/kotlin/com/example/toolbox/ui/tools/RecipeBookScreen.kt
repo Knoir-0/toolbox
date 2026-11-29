@@ -196,8 +196,12 @@ fun RecipeBookScreen(
     var savedRecipes by remember { mutableStateOf(repo.getSavedRecipes()) }
     var customCatalog by remember { mutableStateOf(repo.getCustomCatalogRecipes()) }
 
-    val allCatalog = remember(customCatalog) {
-        RecipeBookEngine.BUILT_IN_RECIPES + customCatalog
+    val allCatalog = remember(customCatalog, savedRecipes) {
+        RecipeBookEngine.mergeCatalogRecipes(
+            builtIn = RecipeBookEngine.BUILT_IN_RECIPES,
+            customCatalog = customCatalog,
+            savedRecipes = savedRecipes
+        )
     }
 
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
@@ -306,15 +310,31 @@ fun RecipeBookScreen(
 
     fun toggleRecipeFavoriteInBook(recipe: RecipeItem) {
         val existing = savedRecipes.firstOrNull { it.id == recipe.id }
+        val catalogVersion = customCatalog.firstOrNull { it.id == recipe.id } ?: recipe
         val updated = when {
             existing == null -> RecipeBookEngine.addRecipeToBook(
                 savedRecipes,
-                recipe.copy(isFavorite = true)
+                catalogVersion.copy(isFavorite = true)
             )
-            existing.isFavorite -> RecipeBookEngine.removeRecipeFromBook(
-                savedRecipes,
-                recipe.id
-            )
+            existing.isFavorite -> {
+                val builtInMatch = RecipeBookEngine.BUILT_IN_RECIPES.firstOrNull { it.id == existing.id }
+                val hasCustomEdits = existing.isCustom ||
+                    customCatalog.any { it.id == existing.id } ||
+                    (builtInMatch != null && existing.copy(isFavorite = false) != builtInMatch.copy(isFavorite = false))
+                if (hasCustomEdits) {
+                    val preserved = existing.copy(isFavorite = false)
+                    val updatedCustom = if (customCatalog.any { it.id == preserved.id }) {
+                        customCatalog.map { if (it.id == preserved.id) preserved else it }
+                    } else {
+                        customCatalog + preserved
+                    }
+                    persistCustomCatalog(updatedCustom)
+                }
+                RecipeBookEngine.removeRecipeFromBook(
+                    savedRecipes,
+                    recipe.id
+                )
+            }
             else -> RecipeBookEngine.updateSavedRecipe(
                 savedRecipes,
                 existing.copy(isFavorite = true)
@@ -835,7 +855,9 @@ fun RecipeBookScreen(
     // ==================== DIALOGS ====================
     inspectingRecipe?.let { recipe ->
         val isSaved = recipe.id in savedRecipeIds
-        val currentSavedVersion = savedRecipes.firstOrNull { it.id == recipe.id } ?: recipe
+        val currentSavedVersion = savedRecipes.firstOrNull { it.id == recipe.id }
+            ?: allCatalog.firstOrNull { it.id == recipe.id }
+            ?: recipe
         RecipeDetailDialog(
             recipe = currentSavedVersion,
             isSavedInBook = isSaved && currentSavedVersion.isFavorite,
@@ -899,14 +921,12 @@ fun RecipeBookScreen(
                 } else {
                     persistSaved(RecipeBookEngine.addRecipeToBook(savedRecipes, favUpdated))
                 }
-                if (favUpdated.isCustom) {
-                    val updatedCustom = if (customCatalog.any { it.id == favUpdated.id }) {
-                        customCatalog.map { if (it.id == favUpdated.id) favUpdated else it }
-                    } else {
-                        customCatalog + favUpdated
-                    }
-                    persistCustomCatalog(updatedCustom)
+                val updatedCustom = if (customCatalog.any { it.id == favUpdated.id }) {
+                    customCatalog.map { if (it.id == favUpdated.id) favUpdated else it }
+                } else {
+                    customCatalog + favUpdated
                 }
+                persistCustomCatalog(updatedCustom)
                 editingRecipe = null
             }
         )
@@ -965,6 +985,25 @@ fun RecipeBookScreen(
                 Button(
                     onClick = {
                         val idsToRemove = targets.map { it.id }.toSet()
+                        val removedItems = savedRecipes.filter { it.id in idsToRemove }
+                        var nextCustom = customCatalog
+                        for (removed in removedItems) {
+                            val builtInMatch = RecipeBookEngine.BUILT_IN_RECIPES.firstOrNull { it.id == removed.id }
+                            val hasCustomEdits = removed.isCustom ||
+                                nextCustom.any { it.id == removed.id } ||
+                                (builtInMatch != null && removed.copy(isFavorite = false) != builtInMatch.copy(isFavorite = false))
+                            if (hasCustomEdits) {
+                                val preserved = removed.copy(isFavorite = false)
+                                nextCustom = if (nextCustom.any { it.id == preserved.id }) {
+                                    nextCustom.map { if (it.id == preserved.id) preserved else it }
+                                } else {
+                                    nextCustom + preserved
+                                }
+                            }
+                        }
+                        if (nextCustom != customCatalog) {
+                            persistCustomCatalog(nextCustom)
+                        }
                         persistSaved(savedRecipes.filterNot { it.id in idsToRemove })
                         pendingDeleteRecipes = null
                         exitSelectionMode()

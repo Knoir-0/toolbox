@@ -262,6 +262,17 @@ fun calculatePageTransitionTargetIndex(
   return candidateIndex.coerceIn(0, maxOf(0, maxAllowedIndex))
 }
 
+internal fun clampToolDragTargetIndex(
+  targetIndex: Int,
+  currentTools: List<Tool>,
+): Int? {
+  if (currentTools.isEmpty()) return null
+  val settingsIndex = currentTools.indexOf(Tool.SETTINGS)
+  val maxAllowedTargetIndex = if (settingsIndex >= 0) settingsIndex - 1 else currentTools.lastIndex
+  if (maxAllowedTargetIndex < 0) return null
+  return targetIndex.coerceIn(0, maxAllowedTargetIndex)
+}
+
 /**
  * Returns a new list with the tool at [fromIndex] moved to [toIndex].
  * [Tool.SETTINGS] cannot be re-arranged and is always maintained at the end.
@@ -1429,6 +1440,8 @@ fun ReorderableToolsGrid(
   val expandedPageCount = calculateExpandedPageCount(rowCount)
 
   val currentTools by rememberUpdatedState(tools)
+  val currentRowCount by rememberUpdatedState(rowCount)
+  val currentExpandedPageCount by rememberUpdatedState(expandedPageCount)
   val currentOnReorderTools by rememberUpdatedState(onReorderTools)
   val currentOnDraggingChanged by rememberUpdatedState(onDraggingChanged)
   val hapticFeedback = LocalHapticFeedback.current
@@ -1472,7 +1485,7 @@ fun ReorderableToolsGrid(
 
     while (isActive && draggedTool != null && edgeHoverDirection != 0) {
       val pagerState = if (isExpanded) expandedPagerState else collapsedPagerState
-      val pageCount = if (isExpanded) expandedPageCount else rowCount
+      val pageCount = if (isExpanded) currentExpandedPageCount else currentRowCount
       val currentPage = pagerState.currentPage
       val targetPage = currentPage + edgeHoverDirection
 
@@ -1586,7 +1599,7 @@ fun ReorderableToolsGrid(
             val desiredCenter = dragPointerOffset - grabOffsetFromCenter
 
             val pagerState = if (isExpanded) expandedPagerState else collapsedPagerState
-            val pageCount = if (isExpanded) expandedPageCount else rowCount
+            val pageCount = if (isExpanded) currentExpandedPageCount else currentRowCount
             val currentPage = pagerState.currentPage
 
             val gridWidth = gridCoordinates?.size?.width ?: 1
@@ -1622,9 +1635,9 @@ fun ReorderableToolsGrid(
               val settingsIndex = currentTools.indexOf(Tool.SETTINGS)
               val maxAllowedTargetIndex = if (settingsIndex >= 0) settingsIndex - 1 else currentTools.lastIndex
 
-              if (targetIndex != null && fromIndex != -1) {
-                val clampedTarget = targetIndex.coerceIn(0, maxAllowedTargetIndex)
-                if (clampedTarget != fromIndex) {
+              if (targetIndex != null && fromIndex != -1 && maxAllowedTargetIndex >= 0) {
+                val clampedTarget = clampToolDragTargetIndex(targetIndex, currentTools)
+                if (clampedTarget != null && clampedTarget != fromIndex) {
                   currentOnReorderTools(fromIndex, clampedTarget)
                   hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
@@ -1868,6 +1881,8 @@ fun CategoryToolsGrid(
   val expandedPageCount = calculateExpandedPageCount(rowCount)
 
   val currentTools by rememberUpdatedState(tools)
+  val currentRowCount by rememberUpdatedState(rowCount)
+  val currentExpandedPageCount by rememberUpdatedState(expandedPageCount)
   val currentActiveCategories by rememberUpdatedState(activeCategories)
   val currentCategoryRows by rememberUpdatedState(categoryRows)
   val currentOnReorderTools by rememberUpdatedState(onReorderTools)
@@ -1922,7 +1937,7 @@ fun CategoryToolsGrid(
 
     while (isActive && draggedTool != null && edgeHoverDirection != 0) {
       val pagerState = if (isExpanded) expandedPagerState else collapsedPagerState
-      val pageCount = if (isExpanded) expandedPageCount else rowCount
+      val pageCount = if (isExpanded) currentExpandedPageCount else currentRowCount
       val currentPage = pagerState.currentPage
       val targetPage = currentPage + edgeHoverDirection
 
@@ -2046,7 +2061,7 @@ fun CategoryToolsGrid(
             val desiredCenter = dragPointerOffset - grabOffsetFromCenter
 
             val pagerState = if (isExpanded) expandedPagerState else collapsedPagerState
-            val pageCount = if (isExpanded) expandedPageCount else rowCount
+            val pageCount = if (isExpanded) currentExpandedPageCount else currentRowCount
             val currentPage = pagerState.currentPage
 
             val gridWidth = gridCoordinates?.size?.width ?: 1
@@ -2623,10 +2638,18 @@ fun StandaloneToolScreen(
   modifier: Modifier = Modifier,
   preferencesRepository: NavigationPreferencesRepository = rememberNavigationPreferencesRepository(),
 ) {
+  val context = LocalContext.current
   SyncToolScreenOrientation(tool = tool)
 
   LaunchedEffect(tool) {
     preferencesRepository.incrementToolUsage(tool)
+  }
+
+  fun launchStandaloneTarget(targetTool: Tool) {
+    preferencesRepository.incrementToolUsage(targetTool)
+    runCatching {
+      context.startActivity(createStandaloneToolIntent(context, targetTool))
+    }
   }
 
   val bgColor = toolBackgroundColor(tool)
@@ -2647,6 +2670,18 @@ fun StandaloneToolScreen(
         initialFile = initialFile,
         initialDirectory = initialDirectory,
         initialExpandMusicPlayer = initialExpandMusicPlayer,
+        onOpenColorPicker = { _ ->
+          launchStandaloneTarget(Tool.COLOR_PICKER)
+        },
+        onOpenUnitConverter = { _, _ ->
+          launchStandaloneTarget(Tool.UNIT_CONVERTER)
+        },
+        onOpenCalculator = { _ ->
+          launchStandaloneTarget(Tool.CALCULATOR)
+        },
+        onSelectTool = { targetTool ->
+          launchStandaloneTarget(targetTool)
+        },
         preferencesRepository = preferencesRepository,
         modifier = Modifier.testTag("standalone_tool_screen_${tool.name}"),
       )

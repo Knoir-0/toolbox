@@ -301,4 +301,30 @@ class StarsEngineTest {
     assertTrue(match.snappedStarPositions.containsKey("betelgeuse"))
     assertTrue(match.snappedStarPositions.containsKey("rigel"))
   }
+
+  @Test
+  fun equatorialToHorizontal_computesExactHighLatitudeAzimuth_andPiscesUsesCircularRaMean() {
+    // At J2000.0 (JD = 2451545.0), GMST = 280.46061837°.
+    // Choose longitude so LST = 45.0°, and RA = 0h (0°) -> Hour Angle H = +45.0°, Dec = 0.0°, Lat = +60.0°.
+    // Exact spherical trig: tan(Az) = -sin(45°) / (sin(0°)*cos(60°) - cos(0°)*sin(60°)*cos(45°))
+    // = -0.70710678 / -0.61237244 -> Az = 229.1066° (previously buggy formula gave 246.5868°!)
+    val jd = 2451545.0
+    val gmst = 280.46061837
+    val lonForLst45 = 45.0 - gmst // -> LST = 45°
+    val pos = StarsEngine.equatorialToHorizontal(
+      raHours = 0.0,
+      decDegrees = 0.0,
+      jd = jd,
+      latitude = 60.0,
+      longitude = lonForLst45,
+    )
+    assertEquals(229.1066, pos.azimuthDegrees, 0.05)
+
+    // Pisces straddles 23h..2h across 0h vernal equinox; circular mean must stay near 0h/24h (never ~12.5h in Virgo!)
+    val pisces = SKY_CONSTELLATIONS.first { it.id == "pisces" }
+    assertTrue(
+      "Pisces centerRaHours (${pisces.centerRaHours}) must wrap near 0h/24h, not ~12h",
+      pisces.centerRaHours <= 3.0 || pisces.centerRaHours >= 22.0,
+    )
+  }
 }

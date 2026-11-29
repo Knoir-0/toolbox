@@ -54,15 +54,21 @@ import kotlin.math.roundToInt
  */
 class ToolboxFileProvider : FileProvider() {
 
+  override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+    val ctx = context
+    if (ctx != null && resolveFileFromUri(ctx, uri) == null) {
+      throw SecurityException("Access denied for $uri")
+    }
+    return super.openFile(uri, mode)
+  }
+
   override fun getType(uri: Uri): String {
     val ctx = context
     if (ctx != null) {
-      val file = resolveFileFromUri(ctx, uri)
-      if (file != null) {
-        val mime = FileManagerEngine.getMimeType(file)
-        if (mime != "application/octet-stream") {
-          return mime
-        }
+      val file = resolveFileFromUri(ctx, uri) ?: return "application/octet-stream"
+      val mime = FileManagerEngine.getMimeType(file)
+      if (mime != "application/octet-stream") {
+        return mime
       }
     }
     return super.getType(uri) ?: "application/octet-stream"
@@ -71,10 +77,8 @@ class ToolboxFileProvider : FileProvider() {
   override fun getStreamTypes(uri: Uri, mimeTypeFilter: String): Array<String>? {
     val ctx = context
     if (ctx != null) {
-      val file = resolveFileFromUri(ctx, uri)
-      if (file != null) {
-        return computeStreamTypesForFile(file, mimeTypeFilter)
-      }
+      val file = resolveFileFromUri(ctx, uri) ?: return null
+      return computeStreamTypesForFile(file, mimeTypeFilter)
     }
     val primaryMime = super.getType(uri) ?: return null
     return if (matchesMimeTypeFilter(primaryMime, mimeTypeFilter)) {
@@ -92,52 +96,53 @@ class ToolboxFileProvider : FileProvider() {
     sortOrder: String?,
   ): Cursor {
     val ctx = context
-    val file = if (ctx != null) resolveFileFromUri(ctx, uri) else null
-    if (file == null) {
-      return super.query(uri, projection, selection, selectionArgs, sortOrder)
-    }
+    if (ctx != null) {
+      val file = resolveFileFromUri(ctx, uri)
+        ?: throw SecurityException("Access denied for $uri")
+      val cols = projection ?: DEFAULT_QUERY_COLUMNS
+      val mime = FileManagerEngine.getMimeType(file)
+      val supportsThumb = isPreviewableMediaFile(file, mime)
+      val displayName = uri.getQueryParameter("displayName") ?: file.name
 
-    val cols = projection ?: DEFAULT_QUERY_COLUMNS
-    val mime = FileManagerEngine.getMimeType(file)
-    val supportsThumb = isPreviewableMediaFile(file, mime)
-    val displayName = uri.getQueryParameter("displayName") ?: file.name
-
-    val outNames = ArrayList<String>(cols.size)
-    val outValues = ArrayList<Any?>(cols.size)
-    for (col in cols) {
-      when (col) {
-        OpenableColumns.DISPLAY_NAME -> {
-          outNames.add(OpenableColumns.DISPLAY_NAME)
-          outValues.add(displayName)
-        }
-        OpenableColumns.SIZE -> {
-          outNames.add(OpenableColumns.SIZE)
-          outValues.add(file.length())
-        }
-        DocumentsContract.Document.COLUMN_MIME_TYPE -> {
-          outNames.add(DocumentsContract.Document.COLUMN_MIME_TYPE)
-          outValues.add(mime)
-        }
-        DocumentsContract.Document.COLUMN_FLAGS -> {
-          outNames.add(DocumentsContract.Document.COLUMN_FLAGS)
-          outValues.add(
-            if (supportsThumb) DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL else 0
-          )
-        }
-        DocumentsContract.Document.COLUMN_LAST_MODIFIED -> {
-          outNames.add(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-          outValues.add(file.lastModified())
-        }
-        "title" -> {
-          outNames.add("title")
-          outValues.add(displayName)
+      val outNames = ArrayList<String>(cols.size)
+      val outValues = ArrayList<Any?>(cols.size)
+      for (col in cols) {
+        when (col) {
+          OpenableColumns.DISPLAY_NAME -> {
+            outNames.add(OpenableColumns.DISPLAY_NAME)
+            outValues.add(displayName)
+          }
+          OpenableColumns.SIZE -> {
+            outNames.add(OpenableColumns.SIZE)
+            outValues.add(file.length())
+          }
+          DocumentsContract.Document.COLUMN_MIME_TYPE -> {
+            outNames.add(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            outValues.add(mime)
+          }
+          DocumentsContract.Document.COLUMN_FLAGS -> {
+            outNames.add(DocumentsContract.Document.COLUMN_FLAGS)
+            outValues.add(
+              if (supportsThumb) DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL else 0
+            )
+          }
+          DocumentsContract.Document.COLUMN_LAST_MODIFIED -> {
+            outNames.add(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            outValues.add(file.lastModified())
+          }
+          "title" -> {
+            outNames.add("title")
+            outValues.add(displayName)
+          }
         }
       }
+
+      val cursor = MatrixCursor(outNames.toTypedArray(), 1)
+      cursor.addRow(outValues)
+      return cursor
     }
 
-    val cursor = MatrixCursor(outNames.toTypedArray(), 1)
-    cursor.addRow(outValues)
-    return cursor
+    return super.query(uri, projection, selection, selectionArgs, sortOrder)
   }
 
   override fun openTypedAssetFile(
@@ -157,7 +162,8 @@ class ToolboxFileProvider : FileProvider() {
     val ctx = context
     if (ctx != null) {
       val file = resolveFileFromUri(ctx, uri)
-      if (file != null && file.exists() && file.isFile) {
+        ?: throw SecurityException("Access denied for $uri")
+      if (file.exists() && file.isFile) {
         val primaryMime = FileManagerEngine.getMimeType(file)
         val targetMaxDim = extractRequestedMaxDimension(opts)
 
@@ -302,11 +308,100 @@ class ToolboxFileProvider : FileProvider() {
         (matchesMimeTypeFilter("image/png", mimeTypeFilter) && !matchesMimeTypeFilter(primaryMime, mimeTypeFilter))
     }
 
+    private val SENSITIVE_APP_SUBDIRS = listOf(
+      "shared_prefs",
+      "databases",
+      "code_cache",
+      "no_backup",
+    )
+
+    /**
+     * Resolves [relativePath] under [baseDir], verifying canonical directory containment so `..`
+     * or sibling-prefix paths cannot escape [baseDir], and rejecting any candidate inside
+     * [blockedDirs].
+     */
+    fun resolveContainedFile(
+      baseDir: File,
+      relativePath: String,
+      blockedDirs: List<File> = emptyList(),
+    ): File? {
+      val canonicalBase = try {
+        baseDir.canonicalFile
+      } catch (_: Throwable) {
+        return null
+      }
+      val candidate = File(canonicalBase, relativePath)
+      val canonicalCandidate = try {
+        candidate.canonicalFile
+      } catch (_: Throwable) {
+        return null
+      }
+      val basePath = canonicalBase.path
+      val candidatePath = canonicalCandidate.path
+      val contained = candidatePath == basePath ||
+        candidatePath.startsWith(if (basePath == "/") "/" else basePath + File.separator)
+      if (!contained) return null
+
+      val normalizedCandidatePath = candidate.absoluteFile.normalize().path
+      for (blocked in blockedDirs) {
+        val canonicalBlocked = try {
+          blocked.canonicalFile
+        } catch (_: Throwable) {
+          blocked.absoluteFile.normalize()
+        }
+        val blockedPath = canonicalBlocked.path
+        if (
+          candidatePath == blockedPath ||
+          candidatePath.startsWith(if (blockedPath == "/") "/" else blockedPath + File.separator)
+        ) {
+          return null
+        }
+        val normalizedBlockedPath = blocked.absoluteFile.normalize().path
+        if (
+          normalizedCandidatePath == normalizedBlockedPath ||
+          normalizedCandidatePath.startsWith(
+            if (normalizedBlockedPath == "/") "/" else normalizedBlockedPath + File.separator
+          )
+        ) {
+          return null
+        }
+      }
+
+      return canonicalCandidate
+    }
+
+    internal fun resolveSensitiveAppBlockedDirs(context: Context): List<File> {
+      val appDataDirs = LinkedHashSet<File>()
+      try {
+        context.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { appDataDirs.add(File(it)) }
+      } catch (_: Throwable) {}
+      try {
+        context.filesDir?.parentFile?.let { appDataDirs.add(it) }
+      } catch (_: Throwable) {}
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          context.dataDir?.let { appDataDirs.add(it) }
+        }
+      } catch (_: Throwable) {}
+      return appDataDirs.flatMap { dataDir ->
+        SENSITIVE_APP_SUBDIRS.map { sub -> File(dataDir, sub) }
+      }
+    }
+
     /**
      * Resolves a `content://<authority>/<tag>/<relativePath>` URI created by [FileProvider]
      * back to its underlying [File] on disk, matching `res/xml/file_paths.xml`.
      */
     fun resolveFileFromUri(context: Context, uri: Uri): File? {
+      val authority = uri.authority
+      val expectedAuthority = try {
+        "${context.packageName}.fileprovider"
+      } catch (_: Throwable) {
+        null
+      }
+      if (!expectedAuthority.isNullOrBlank() && authority != null && authority != expectedAuthority) {
+        return null
+      }
       val encodedPath = uri.encodedPath ?: return null
       val splitIndex = encodedPath.indexOf('/', 1)
       if (splitIndex <= 1) return null
@@ -329,12 +424,11 @@ class ToolboxFileProvider : FileProvider() {
         "device_root" -> File("/")
         else -> return null
       }
-      val candidate = File(baseDir, relativePath)
-      return try {
-        candidate.canonicalFile
-      } catch (_: Throwable) {
-        candidate
-      }
+      return resolveContainedFile(
+        baseDir = baseDir,
+        relativePath = relativePath,
+        blockedDirs = resolveSensitiveAppBlockedDirs(context),
+      )
     }
 
     private fun extractRequestedMaxDimension(opts: Bundle?): Int {

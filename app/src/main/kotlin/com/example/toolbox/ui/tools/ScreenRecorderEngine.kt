@@ -155,6 +155,17 @@ enum class ScreenResolutionPreset(
   ),
   ;
 
+  /**
+   * Returns the capture `(width, height)` for this preset, swapping the portrait-oriented
+   * [widthPx]/[heightPx] when the display is in landscape orientation so recordings are not
+   * letterboxed/squashed. Dimensions are always even (required by most H.264 encoders).
+   */
+  fun dimensionsFor(landscape: Boolean): Pair<Int, Int> {
+    val shortSide = minOf(widthPx, heightPx).let { it - (it % 2) }
+    val longSide = maxOf(widthPx, heightPx).let { it - (it % 2) }
+    return if (landscape) longSide to shortSide else shortSide to longSide
+  }
+
   companion object {
     val DEFAULT: ScreenResolutionPreset = P1080
 
@@ -317,11 +328,21 @@ object ScreenRecorderEngine {
       .take(24)
   }
 
+  private const val PREFIX_BOTH = "Screen_Both_"
+  private const val PREFIX_DEVICE = "Screen_Device_"
+  private const val PREFIX_MUTED = "Screen_Muted_"
+  private const val PREFIX_MIC_ESCAPED = "Screen_Mic_"
+  private const val PREFIX_BASE = "Screen_"
+
+  /** Slug first-segments that would collide with an audio-source prefix for Mic recordings. */
+  private val RESERVED_SLUG_HEADS = setOf("both", "device", "muted", "mic")
+
   private fun filePrefixForSource(audioSource: ScreenAudioSource): String {
     return when (audioSource) {
       ScreenAudioSource.DEVICE_AUDIO -> "Screen_Device"
       ScreenAudioSource.DEVICE_AND_MIC -> "Screen_Both"
-      ScreenAudioSource.MICROPHONE, ScreenAudioSource.MUTE -> "Screen"
+      ScreenAudioSource.MUTE -> "Screen_Muted"
+      ScreenAudioSource.MICROPHONE -> "Screen"
     }
   }
 
@@ -331,7 +352,10 @@ object ScreenRecorderEngine {
    * - Full screen (Mic): `Screen_20261123_125431.mp4`
    * - Full screen (Device Audio): `Screen_Device_20261123_125431.mp4`
    * - Full screen (Device + Mic): `Screen_Both_20261123_125431.mp4`
+   * - Full screen (Muted): `Screen_Muted_20261123_125431.mp4`
    * - Single app ("Chrome"): `Screen_Chrome_20261123_125431.mp4` (or `Screen_Both_Chrome_20261123_125431.mp4`)
+   * - Mic + app whose slug starts with a reserved word ("Device Care"):
+   *   `Screen_Mic_Device_Care_20261123_125431.mp4` (escaped so it isn't mistaken for Device Audio)
    */
   fun generateTimestampedFileName(
     targetApp: RecordableAppTarget? = null,
@@ -339,8 +363,15 @@ object ScreenRecorderEngine {
     epochMs: Long = System.currentTimeMillis(),
   ): String {
     val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(epochMs))
-    val prefix = filePrefixForSource(audioSource)
     val slug = sanitizeAppSlug(targetApp?.label)
+    val slugHead = slug.substringBefore('_').lowercase(Locale.ROOT)
+    val prefix = if (
+      audioSource == ScreenAudioSource.MICROPHONE && slug.isNotEmpty() && slugHead in RESERVED_SLUG_HEADS
+    ) {
+      "Screen_Mic"
+    } else {
+      filePrefixForSource(audioSource)
+    }
     return if (slug.isNotEmpty()) {
       "${prefix}_${slug}_$stamp.mp4"
     } else {
@@ -378,10 +409,12 @@ object ScreenRecorderEngine {
    * Infers the [ScreenAudioSource] from a screen recording filename.
    */
   fun inferAudioSourceFromFileName(fileName: String): ScreenAudioSource {
-    val lower = fileName.lowercase(Locale.ROOT)
+    // Only the leading prefix is meaningful; app slugs containing "Device"/"Both" must not
+    // influence classification.
     return when {
-      lower.startsWith("screen_both_") || lower.contains("_both_") -> ScreenAudioSource.DEVICE_AND_MIC
-      lower.startsWith("screen_device_") || lower.contains("_device_") -> ScreenAudioSource.DEVICE_AUDIO
+      fileName.startsWith(PREFIX_BOTH, ignoreCase = true) -> ScreenAudioSource.DEVICE_AND_MIC
+      fileName.startsWith(PREFIX_DEVICE, ignoreCase = true) -> ScreenAudioSource.DEVICE_AUDIO
+      fileName.startsWith(PREFIX_MUTED, ignoreCase = true) -> ScreenAudioSource.MUTE
       else -> ScreenAudioSource.MICROPHONE
     }
   }
@@ -392,17 +425,11 @@ object ScreenRecorderEngine {
    */
   fun inferTargetAppLabelFromFileName(fileName: String): String? {
     val stem = fileName.substringBeforeLast('.')
-    val withoutPrefix = when {
-      stem.startsWith("Screen_Both_", ignoreCase = true) -> stem.substring("Screen_Both_".length)
-      stem.startsWith("Screen_Device_", ignoreCase = true) -> stem.substring("Screen_Device_".length)
-      stem.startsWith("Screen_", ignoreCase = true) -> stem.substring("Screen_".length)
-      else -> return null
-    }
+    val prefix = listOf(PREFIX_BOTH, PREFIX_DEVICE, PREFIX_MUTED, PREFIX_MIC_ESCAPED, PREFIX_BASE)
+      .firstOrNull { stem.startsWith(it, ignoreCase = true) } ?: return null
+    val withoutPrefix = stem.substring(prefix.length)
     val match = Regex("^([A-Za-z0-9_]+?)_\\d{8}_\\d{6}(?:_\\d+)?$").find(withoutPrefix) ?: return null
     val rawSlug = match.groupValues[1].replace('_', ' ').trim()
-    if (rawSlug.equals("Device", ignoreCase = true) || rawSlug.equals("Both", ignoreCase = true)) {
-      return null
-    }
     return rawSlug.takeIf { it.isNotEmpty() }
   }
 
@@ -566,7 +593,6 @@ object ScreenRecorderEngine {
       resultCode = resultCode,
       resultData = resultData,
     )
-    session.start()
     activeSession = session
     activeOutputFile = outputFile
     activeTargetApp = targetApp
@@ -575,11 +601,31 @@ object ScreenRecorderEngine {
     recordingStartEpochMs = now
     isRecording = true
 
+    // Android 10+ (and strictly enforced on Android 14+) requires the foreground service of type
+    // `mediaProjection` to be running BEFORE `MediaProjectionManager.getMediaProjection()` is called.
+    // For a real projection token we therefore defer `session.start()` until the service has called
+    // `startForeground(...)` (see [onForegroundServiceStarted]). The simulated/test path (no token)
+    // starts immediately.
+    val needsHardwareProjection = session.hasProjectionToken
+    var serviceStarted = false
     try {
       ScreenRecorderForegroundService.startService(context, targetApp?.label)
+      serviceStarted = true
     } catch (_: Throwable) {}
 
+    if (!needsHardwareProjection || !serviceStarted) {
+      session.start()
+    }
+
     return outputFile
+  }
+
+  /**
+   * Called by [ScreenRecorderForegroundService] right after `startForeground(...)` succeeds (or fails),
+   * so the pending [MediaProjection] session can be acquired safely.
+   */
+  internal fun onForegroundServiceStarted() {
+    activeSession?.takeIf { !it.isStarted }?.start()
   }
 
   /**
@@ -706,17 +752,133 @@ object ScreenRecorderEngine {
       .sortedByDescending { it.lastModified() }
       .map { file ->
         val estimatedDur = ((file.length() / (64 * 1024L)).coerceAtLeast(1L)) * 1000L
+        val probed = probeVideoMetadata(file)
         ScreenRecordingItem(
           file = file,
           name = file.name,
           path = file.absolutePath,
           sizeBytes = file.length(),
           lastModifiedMs = file.lastModified(),
-          durationMs = estimatedDur,
+          durationMs = probed?.durationMs?.takeIf { it > 0L } ?: estimatedDur,
+          width = probed?.width?.takeIf { it > 0 } ?: ScreenResolutionPreset.DEFAULT.widthPx,
+          height = probed?.height?.takeIf { it > 0 } ?: ScreenResolutionPreset.DEFAULT.heightPx,
           targetAppLabel = inferTargetAppLabelFromFileName(file.name),
           audioSource = inferAudioSourceFromFileName(file.name),
         )
       }
+  }
+
+  private data class ProbedVideoMetadata(val durationMs: Long, val width: Int, val height: Int)
+
+  /**
+   * Probes real duration/dimensions with [MediaMetadataRetriever]. Returns `null` when probing is
+   * unavailable (e.g. JVM unit tests with stubbed Android classes) or fails for a corrupt file.
+   */
+  private fun probeVideoMetadata(file: File): ProbedVideoMetadata? {
+    return try {
+      val retriever = MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(file.absolutePath)
+        ProbedVideoMetadata(
+          durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull() ?: 0L,
+          width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toIntOrNull() ?: 0,
+          height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toIntOrNull() ?: 0,
+        )
+      } finally {
+        try {
+          retriever.release()
+        } catch (_: Throwable) {}
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /**
+   * Returns the candidate [MediaRecorder.AudioSource] values to try, in order, for [source].
+   *
+   * - Never includes `REMOTE_SUBMIX` (requires the signature-level `CAPTURE_AUDIO_OUTPUT`
+   *   permission and silently mutes device playback on some builds).
+   * - [ScreenAudioSource.DEVICE_AUDIO] returns an empty list: [MediaRecorder] cannot capture
+   *   internal playback audio, and falling back to a microphone source would silently record the
+   *   room instead of the device. The video is recorded without an audio track.
+   * - [ScreenAudioSource.DEVICE_AND_MIC] returns only the microphone sources (the mic half that
+   *   MediaRecorder can capture).
+   */
+  fun candidateAudioSources(
+    source: ScreenAudioSource,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+  ): List<Int> {
+    return when (source) {
+      ScreenAudioSource.DEVICE_AUDIO -> emptyList()
+      ScreenAudioSource.DEVICE_AND_MIC -> buildList {
+        if (sdkInt >= Build.VERSION_CODES.Q) {
+          add(MediaRecorder.AudioSource.VOICE_PERFORMANCE)
+        }
+        add(MediaRecorder.AudioSource.CAMCORDER)
+        add(MediaRecorder.AudioSource.MIC)
+        add(MediaRecorder.AudioSource.DEFAULT)
+      }
+      ScreenAudioSource.MICROPHONE -> listOf(
+        MediaRecorder.AudioSource.MIC,
+        MediaRecorder.AudioSource.DEFAULT,
+      )
+      ScreenAudioSource.MUTE -> emptyList()
+    }
+  }
+
+  /**
+   * Returns the capture `(width, height)` for [resolution], swapping to landscape when [landscape].
+   */
+  fun resolveCaptureDimensions(
+    resolution: ScreenResolutionPreset,
+    landscape: Boolean = false,
+  ): Pair<Int, Int> = resolution.dimensionsFor(landscape)
+
+  /**
+   * Returns `true` when the device's current display is wider than it is tall.
+   */
+  fun isLandscape(context: Context?): Boolean {
+    return try {
+      val res = context?.resources ?: return false
+      val orientation = res.configuration?.orientation
+      if (orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) return true
+      if (orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) return false
+      val dm = res.displayMetrics ?: return false
+      dm.widthPixels > dm.heightPixels
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  /**
+   * Builds a minimal but structurally valid ISO-BMFF `moov` box (containing an `mvhd` box) for
+   * [durationMs] at a 1000 Hz timescale.
+   */
+  internal fun buildMinimalMoovBox(durationMs: Long): ByteArray {
+    val mvhdSize = 108
+    val moovSize = 8 + mvhdSize
+    val buf = java.nio.ByteBuffer.allocate(moovSize).order(java.nio.ByteOrder.BIG_ENDIAN)
+    buf.putInt(moovSize)
+    buf.put("moov".toByteArray(Charsets.US_ASCII))
+    buf.putInt(mvhdSize)
+    buf.put("mvhd".toByteArray(Charsets.US_ASCII))
+    buf.putInt(0) // version 0 + flags
+    buf.putInt(0) // creation_time
+    buf.putInt(0) // modification_time
+    buf.putInt(1000) // timescale
+    buf.putInt(durationMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()) // duration
+    buf.putInt(0x00010000) // rate 1.0
+    buf.putShort(0x0100.toShort()) // volume 1.0
+    buf.put(ByteArray(10)) // reserved
+    // Unity transformation matrix
+    intArrayOf(0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000).forEach { buf.putInt(it) }
+    buf.put(ByteArray(24)) // pre_defined
+    buf.putInt(1) // next_track_ID
+    return buf.array()
   }
 
   /**
@@ -768,6 +930,7 @@ object ScreenRecorderEngine {
     )
     FileOutputStream(outputFile).use { fos ->
       fos.write(ftypBox)
+      fos.write(buildMinimalMoovBox(durationMs.coerceAtLeast(0L)))
       fos.write(mdatHeader)
       fos.write(ByteArray(payloadSize))
       fos.flush()
@@ -795,7 +958,17 @@ class ActiveScreenRecordingSession(
   private var mediaRecorder: MediaRecorder? = null
   private var hardwareRecordingStarted = false
 
+  /** `true` once [start] has been invoked (hardware or simulated). */
+  var isStarted: Boolean = false
+    private set
+
+  /** `true` when a real `MediaProjection` consent token is available for this session. */
+  val hasProjectionToken: Boolean
+    get() = resultCode == Activity.RESULT_OK && resultData != null
+
   fun start(): Boolean {
+    if (isStarted) return true
+    isStarted = true
     outputFile.parentFile?.mkdirs()
     val data = resultData
     if (resultCode == Activity.RESULT_OK && data != null) {
@@ -808,31 +981,14 @@ class ActiveScreenRecordingSession(
     return true
   }
 
-  private fun candidateAudioSources(): List<Int> {
-    return when (audioSource) {
-      ScreenAudioSource.DEVICE_AUDIO -> buildList {
-        add(MediaRecorder.AudioSource.REMOTE_SUBMIX)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          add(MediaRecorder.AudioSource.VOICE_PERFORMANCE)
-        }
-        add(MediaRecorder.AudioSource.UNPROCESSED)
-        add(MediaRecorder.AudioSource.DEFAULT)
-      }
-      ScreenAudioSource.DEVICE_AND_MIC -> buildList {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          add(MediaRecorder.AudioSource.VOICE_PERFORMANCE)
-        }
-        add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-        add(MediaRecorder.AudioSource.CAMCORDER)
-        add(MediaRecorder.AudioSource.REMOTE_SUBMIX)
-        add(MediaRecorder.AudioSource.MIC)
-        add(MediaRecorder.AudioSource.DEFAULT)
-      }
-      ScreenAudioSource.MICROPHONE -> listOf(
-        MediaRecorder.AudioSource.MIC,
-        MediaRecorder.AudioSource.DEFAULT,
-      )
-      ScreenAudioSource.MUTE -> emptyList()
+  private fun hasRecordAudioPermission(): Boolean {
+    return try {
+      androidx.core.content.ContextCompat.checkSelfPermission(
+        context,
+        android.Manifest.permission.RECORD_AUDIO,
+      ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    } catch (_: Throwable) {
+      false
     }
   }
 
@@ -841,9 +997,13 @@ class ActiveScreenRecordingSession(
     return try {
       val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
         ?: return false
+      // NOTE: must only be called after ScreenRecorderForegroundService.startForeground(...,
+      // FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) — see ScreenRecorderEngine.startRecordingSession.
       val projection = manager.getMediaProjection(resultCode, data) ?: return false
       mediaProjection = projection
 
+      // Android 14+ (API 34) throws IllegalStateException from createVirtualDisplay unless a
+      // callback has been registered first.
       projection.registerCallback(
         object : MediaProjection.Callback() {
           override fun onStop() {
@@ -852,7 +1012,7 @@ class ActiveScreenRecordingSession(
             }
           }
         },
-        null,
+        android.os.Handler(android.os.Looper.getMainLooper()),
       )
 
       val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -862,8 +1022,10 @@ class ActiveScreenRecordingSession(
       }
 
       var audioConfigured = false
-      if (audioSource.includeAudio) {
-        for (src in candidateAudioSources()) {
+      // Microphone sources are only attempted when RECORD_AUDIO has been granted; DEVICE_AUDIO has no
+      // MediaRecorder-capturable source and never falls back to the room microphone.
+      if (audioSource.includeAudio && audioSource.includeMic && hasRecordAudioPermission()) {
+        for (src in ScreenRecorderEngine.candidateAudioSources(audioSource)) {
           try {
             recorder.setAudioSource(src)
             audioConfigured = true
@@ -881,7 +1043,11 @@ class ActiveScreenRecordingSession(
           recorder.setAudioSamplingRate(44_100)
         } catch (_: Throwable) {}
       }
-      recorder.setVideoSize(resolution.widthPx, resolution.heightPx)
+      val (captureWidth, captureHeight) = ScreenRecorderEngine.resolveCaptureDimensions(
+        resolution = resolution,
+        landscape = ScreenRecorderEngine.isLandscape(context),
+      )
+      recorder.setVideoSize(captureWidth, captureHeight)
       recorder.setVideoFrameRate(resolution.frameRate)
       recorder.setVideoEncodingBitRate(resolution.videoBitrateBps)
       recorder.setOutputFile(outputFile.absolutePath)
@@ -890,8 +1056,8 @@ class ActiveScreenRecordingSession(
       val densityDpi = context.resources.displayMetrics.densityDpi.coerceAtLeast(160)
       val vDisplay = projection.createVirtualDisplay(
         "ToolboxScreenRecorder",
-        resolution.widthPx,
-        resolution.heightPx,
+        captureWidth,
+        captureHeight,
         densityDpi,
         DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
         recorder.surface,
@@ -975,6 +1141,11 @@ class ScreenRecorderForegroundService : Service() {
         com.example.toolbox.ui.main.AppPermission.POST_NOTIFICATIONS,
         Tool.SCREEN_RECORDER,
       )
+    } catch (_: Throwable) {}
+    // Only now that the service is in the foreground with type MEDIA_PROJECTION is it legal to call
+    // MediaProjectionManager.getMediaProjection() (enforced on Android 14+).
+    try {
+      ScreenRecorderEngine.onForegroundServiceStarted()
     } catch (_: Throwable) {}
     return START_NOT_STICKY
   }

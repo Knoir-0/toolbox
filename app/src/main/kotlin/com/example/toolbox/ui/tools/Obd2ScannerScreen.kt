@@ -205,7 +205,7 @@ fun Obd2ScannerScreen(
 
   DisposableEffect(controller) {
     onDispose {
-      controller.stopBleScan()
+      controller.close()
     }
   }
 

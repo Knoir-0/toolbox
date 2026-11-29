@@ -701,7 +701,15 @@ data class MusicLyricLine(
   val startMs: Long,
   val endMs: Long,
   val text: String,
+  val hasExplicitEnd: Boolean = false,
 ) {
+  constructor(startMs: Long, endMs: Long, text: String) : this(
+    startMs = startMs,
+    endMs = endMs,
+    text = text,
+    hasExplicitEnd = false,
+  )
+
   val timestampFormatted: String = MusicPlayerEngine.formatLrcTimestamp(startMs)
 }
 
@@ -4923,7 +4931,10 @@ object MusicPlayerEngine {
   // SYNCHRONIZED LYRICS (.LRC & .SRT) + ON-DEVICE WHISPER BACKGROUND INDEXING
   // ============================================================================
 
-  private val lrcTimestampTagRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+  private val lrcTimestampTagRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d+))?]""")
+  private val lrcInlineAngleTimestampRegex = Regex("""<(\d{1,3}):(\d{2})(?:[.:](\d+))?>""")
+  private val srtAssTagRegex = Regex("""\{\\[^}]+\}""")
+  private val srtHtmlTagRegex = Regex("""<[^>]+>""")
   private val lrcOffsetTagRegex = Regex("""^\[offset:\s*([+-]?\d+)\s*]$""", RegexOption.IGNORE_CASE)
   private val lrcMetadataTagRegex = Regex(
     """^\[(ti|ar|al|au|length|by|offset|re|ve|id|la|tool):.*]$""",
@@ -5026,9 +5037,30 @@ object MusicPlayerEngine {
       t.equals("(No speech detected)", ignoreCase = true)
   }
 
+  private data class RawLrcEvent(
+    val startMs: Long,
+    val text: String?,
+    val explicitEndMs: Long? = null,
+  ) {
+    val isBreakMarker: Boolean get() = text == null
+  }
+
+  private fun parseLrcTagMillis(minutesStr: String, secondsStr: String, fracStr: String, offsetMs: Long): Long {
+    val minutes = minutesStr.toLongOrNull() ?: 0L
+    val seconds = secondsStr.toLongOrNull() ?: 0L
+    val millis = if (fracStr.isEmpty()) {
+      0L
+    } else {
+      fracStr.take(3).padEnd(3, '0').toLongOrNull() ?: 0L
+    }
+    return (minutes * 60_000L + seconds * 1_000L + millis + offsetMs).coerceAtLeast(0L)
+  }
+
   /**
    * Parses a `.lrc` synchronized lyrics string into a [MusicLyricsDocument].
-   * Supports `[mm:ss.xx]`, `[mm:ss.xxx]`, `[mm:ss:xx]`, `[mm:ss]`, multi-timestamp chorus lines,
+   * Supports `[mm:ss.xx]`, `[mm:ss.xxx]`, arbitrary fractional digits, `[mm:ss:xx]`, `[mm:ss]`,
+   * multi-timestamp chorus lines, inline word timestamps (`[mm:ss.xx]` / `<mm:ss.xx>`), trailing
+   * end-timestamps (`[00:10.00]Verse[00:14.50]`), empty break lines (`[00:20.00]`), UTF-8 BOM,
    * and `[offset:+/-ms]` timing adjustments.
    */
   fun parseLrcLyrics(
@@ -5037,57 +5069,207 @@ object MusicPlayerEngine {
     sourceFile: File? = null,
   ): MusicLyricsDocument {
     var offsetMs = 0L
-    val rawPairs = ArrayList<Pair<Long, String>>()
+    val rawEvents = ArrayList<RawLrcEvent>()
     val plainUntimedLines = ArrayList<String>()
 
-    for (rawLine in lrcContent.replace("\r\n", "\n").lineSequence()) {
-      val line = rawLine.trim()
+    val normalizedContent = lrcContent.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+    for (rawLine in normalizedContent.lineSequence()) {
+      val line = rawLine.trim().removePrefix("\uFEFF").trim()
       if (line.isEmpty()) continue
       val offsetMatch = lrcOffsetTagRegex.matchEntire(line)
       if (offsetMatch != null) {
         offsetMs = offsetMatch.groupValues[1].toLongOrNull() ?: 0L
         continue
       }
-      val matches = lrcTimestampTagRegex.findAll(line).toList()
-      if (matches.isEmpty()) {
+      val allBracketMatches = lrcTimestampTagRegex.findAll(line).toList()
+      if (allBracketMatches.isEmpty()) {
         if (!lrcMetadataTagRegex.matches(line)) {
-          plainUntimedLines.add(line)
+          val strippedAngle = lrcInlineAngleTimestampRegex.replace(line, "")
+            .replace(Regex(""" {2,}"""), " ")
+            .trim()
+          if (strippedAngle.isNotEmpty()) {
+            plainUntimedLines.add(strippedAngle)
+          }
         }
         continue
       }
-      val lyricText = line.substring(matches.last().range.last + 1).trim()
-      if (lyricText.isEmpty()) continue
-      for (match in matches) {
-        val minutes = match.groupValues[1].toLongOrNull() ?: 0L
-        val seconds = match.groupValues[2].toLongOrNull() ?: 0L
-        val fracStr = match.groupValues[3]
-        val millis = when (fracStr.length) {
-          0 -> 0L
-          1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
-          2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
-          else -> fracStr.take(3).toLongOrNull() ?: 0L
+
+      // Extract contiguous leading [mm:ss...] tags (allowing optional whitespace between tags)
+      val leadingMatches = ArrayList<MatchResult>()
+      var cursor = 0
+      for (match in allBracketMatches) {
+        val between = line.substring(cursor, match.range.first)
+        if (between.all { it.isWhitespace() }) {
+          leadingMatches.add(match)
+          cursor = match.range.last + 1
+        } else {
+          break
         }
-        val ts = (minutes * 60_000L + seconds * 1_000L + millis + offsetMs).coerceAtLeast(0L)
-        rawPairs.add(ts to lyricText)
+      }
+      if (leadingMatches.isEmpty()) {
+        if (!lrcMetadataTagRegex.matches(line)) {
+          val cleanedUntimed = lrcInlineAngleTimestampRegex.replace(
+            lrcTimestampTagRegex.replace(line, ""),
+            "",
+          ).replace(Regex(""" {2,}"""), " ").trim()
+          if (cleanedUntimed.isNotEmpty()) {
+            plainUntimedLines.add(cleanedUntimed)
+          }
+        }
+        continue
+      }
+
+      var remainder = line.substring(cursor).trim()
+      if (remainder.isEmpty()) {
+        // Empty timestamp line (e.g. "[00:25.00]") caps the preceding lyric line's endMs
+        for (match in leadingMatches) {
+          val ts = parseLrcTagMillis(
+            match.groupValues[1],
+            match.groupValues[2],
+            match.groupValues[3],
+            offsetMs,
+          )
+          rawEvents.add(RawLrcEvent(startMs = ts, text = null))
+        }
+        continue
+      }
+
+      // Check for an explicit trailing end-timestamp at the end of the line (e.g. "[00:10.00]Verse[00:14.50]")
+      var trailingEndMs: Long? = null
+      val trailingBracket = lrcTimestampTagRegex.findAll(remainder).lastOrNull()
+      val trailingAngle = lrcInlineAngleTimestampRegex.findAll(remainder).lastOrNull()
+      if (trailingBracket != null && trailingBracket.range.last == remainder.lastIndex) {
+        val candidateTextBefore = remainder.substring(0, trailingBracket.range.first).trim()
+        if (candidateTextBefore.isNotEmpty()) {
+          trailingEndMs = parseLrcTagMillis(
+            trailingBracket.groupValues[1],
+            trailingBracket.groupValues[2],
+            trailingBracket.groupValues[3],
+            offsetMs,
+          )
+          remainder = candidateTextBefore
+        }
+      } else if (trailingAngle != null && trailingAngle.range.last == remainder.lastIndex) {
+        val candidateTextBefore = remainder.substring(0, trailingAngle.range.first).trim()
+        if (candidateTextBefore.isNotEmpty()) {
+          trailingEndMs = parseLrcTagMillis(
+            trailingAngle.groupValues[1],
+            trailingAngle.groupValues[2],
+            trailingAngle.groupValues[3],
+            offsetMs,
+          )
+          remainder = candidateTextBefore
+        }
+      }
+
+      val lyricText = lrcInlineAngleTimestampRegex.replace(
+        lrcTimestampTagRegex.replace(remainder, ""),
+        "",
+      ).replace(Regex(""" {2,}"""), " ").trim()
+
+      if (lyricText.isEmpty()) {
+        for (match in leadingMatches) {
+          val ts = parseLrcTagMillis(
+            match.groupValues[1],
+            match.groupValues[2],
+            match.groupValues[3],
+            offsetMs,
+          )
+          rawEvents.add(RawLrcEvent(startMs = ts, text = null))
+        }
+        continue
+      }
+
+      val firstLeadingStartMs = parseLrcTagMillis(
+        leadingMatches.first().groupValues[1],
+        leadingMatches.first().groupValues[2],
+        leadingMatches.first().groupValues[3],
+        offsetMs,
+      )
+      val explicitDurationMs = if (trailingEndMs != null && trailingEndMs > firstLeadingStartMs) {
+        trailingEndMs - firstLeadingStartMs
+      } else {
+        null
+      }
+
+      for (match in leadingMatches) {
+        val ts = parseLrcTagMillis(
+          match.groupValues[1],
+          match.groupValues[2],
+          match.groupValues[3],
+          offsetMs,
+        )
+        val explicitEndForOccurrence = explicitDurationMs?.let { ts + it }
+        rawEvents.add(
+          RawLrcEvent(
+            startMs = ts,
+            text = lyricText,
+            explicitEndMs = explicitEndForOccurrence,
+          )
+        )
       }
     }
 
-    if (rawPairs.isEmpty() && plainUntimedLines.isNotEmpty()) {
+    val hasVocalEvents = rawEvents.any { !it.isBreakMarker }
+    if (!hasVocalEvents && plainUntimedLines.isNotEmpty()) {
+      rawEvents.clear()
       val stepMs = if (trackDurationMs > 0L) {
         (trackDurationMs / plainUntimedLines.size.coerceAtLeast(1)).coerceAtLeast(2_000L)
       } else {
         4_000L
       }
       plainUntimedLines.forEachIndexed { idx, txt ->
-        rawPairs.add((idx * stepMs) to txt)
+        rawEvents.add(RawLrcEvent(startMs = idx * stepMs, text = txt))
       }
     }
 
-    rawPairs.sortBy { it.first }
-    val isInstrumental = rawPairs.size == 1 && isInstrumentalPlaceholderLine(rawPairs.first().second)
-    val resolvedLines = rawPairs.mapIndexed { idx, (startMs, text) ->
-      val nextStart = rawPairs.getOrNull(idx + 1)?.first
+    rawEvents.sortWith(
+      compareBy<RawLrcEvent> { it.startMs }
+        .thenBy { if (it.isBreakMarker) 0 else 1 }
+    )
+
+    // Pair each non-break lyric event with its earliest cap from explicit end-tag or following event
+    data class PendingLyricItem(
+      val startMs: Long,
+      val text: String,
+      val explicitCapMs: Long?,
+    )
+    val lyricItems = ArrayList<PendingLyricItem>()
+    for (i in rawEvents.indices) {
+      val ev = rawEvents[i]
+      val txt = ev.text ?: continue
+      var breakCapMs: Long? = null
+      for (j in i + 1 until rawEvents.size) {
+        val nextEv = rawEvents[j]
+        if (nextEv.startMs <= ev.startMs) continue
+        if (nextEv.isBreakMarker) {
+          breakCapMs = nextEv.startMs
+        }
+        break
+      }
+      val combinedExplicitCap = when {
+        ev.explicitEndMs != null && breakCapMs != null -> minOf(ev.explicitEndMs, breakCapMs)
+        ev.explicitEndMs != null -> ev.explicitEndMs
+        else -> breakCapMs
+      }
+      lyricItems.add(
+        PendingLyricItem(
+          startMs = ev.startMs,
+          text = txt,
+          explicitCapMs = combinedExplicitCap,
+        )
+      )
+    }
+
+    val isInstrumental = lyricItems.size == 1 && isInstrumentalPlaceholderLine(lyricItems.first().text)
+    val resolvedLines = lyricItems.mapIndexed { idx, item ->
+      val startMs = item.startMs
+      val nextStart = lyricItems.getOrNull(idx + 1)?.startMs
+      val explicitCap = item.explicitCapMs?.takeIf { it > startMs }
+      val hasExplicitEnd = explicitCap != null
       val endMs = when {
+        explicitCap != null && nextStart != null && nextStart > startMs -> minOf(explicitCap, nextStart)
+        explicitCap != null -> explicitCap
         nextStart != null && nextStart > startMs -> nextStart
         trackDurationMs > startMs -> trackDurationMs
         else -> startMs + 4_000L
@@ -5095,7 +5277,8 @@ object MusicPlayerEngine {
       MusicLyricLine(
         startMs = startMs,
         endMs = endMs,
-        text = text,
+        text = item.text,
+        hasExplicitEnd = hasExplicitEnd,
       )
     }
 
@@ -5117,8 +5300,15 @@ object MusicPlayerEngine {
     trackDurationMs: Long = 0L,
     sourceFile: File? = null,
   ): MusicLyricsDocument {
-    val transcript = FileConverterEngine.parseSrtToSpeechTranscript(srtContent, "Lyrics")
-    val segments = transcript.segments.filter { it.text.isNotBlank() }
+    val cleanSrt = srtContent.removePrefix("\uFEFF")
+    val transcript = FileConverterEngine.parseSrtToSpeechTranscript(cleanSrt, "Lyrics")
+    val segments = transcript.segments.mapNotNull { seg ->
+      val stripped = srtHtmlTagRegex.replace(
+        srtAssTagRegex.replace(seg.text, ""),
+        "",
+      ).replace(Regex("""\s+"""), " ").trim()
+      if (stripped.isEmpty()) null else seg.copy(text = stripped)
+    }
     val isInstrumental = segments.size == 1 && isInstrumentalPlaceholderLine(segments.first().text)
     val lines = segments.mapIndexed { idx, seg ->
       val startMs = seg.startMs.coerceAtLeast(0L)
@@ -5126,13 +5316,13 @@ object MusicPlayerEngine {
       val rawEnd = max(seg.endMs, startMs + 500L)
       val endMs = when {
         nextStart != null && nextStart in (startMs + 1)..<rawEnd -> nextStart
-        idx == segments.lastIndex && trackDurationMs > rawEnd -> rawEnd
         else -> rawEnd
       }
       MusicLyricLine(
         startMs = startMs,
         endMs = endMs,
-        text = seg.text.trim(),
+        text = seg.text,
+        hasExplicitEnd = true,
       )
     }
     return MusicLyricsDocument(
@@ -5153,7 +5343,7 @@ object MusicPlayerEngine {
   ): MusicLyricsDocument? {
     if (!lyricsFile.exists() || !lyricsFile.isFile || lyricsFile.length() <= 0L) return null
     return try {
-      val content = lyricsFile.readText(Charsets.UTF_8)
+      val content = lyricsFile.readText(Charsets.UTF_8).removePrefix("\uFEFF")
       if (content.isBlank()) return null
       if (lyricsFile.extension.equals("srt", ignoreCase = true)) {
         parseSrtLyrics(content, trackDurationMs = trackDurationMs, sourceFile = lyricsFile)
@@ -5167,7 +5357,8 @@ object MusicPlayerEngine {
 
   /**
    * Resolves the index of the currently active [MusicLyricLine] in [lines] at playback [positionMs],
-   * or `-1` if [lines] is empty or [positionMs] precedes the first timestamped line.
+   * or `-1` if [lines] is empty, [positionMs] precedes the first timestamped line, or [positionMs]
+   * falls after a line's explicit bounded [MusicLyricLine.endMs] (e.g. during an instrumental gap).
    */
   fun resolveActiveLyricLineIndex(
     lines: List<MusicLyricLine>,
@@ -5187,6 +5378,12 @@ object MusicPlayerEngine {
       } else {
         hi = mid - 1
       }
+    }
+    val line = lines[best]
+    val nextLine = lines.getOrNull(best + 1)
+    val hasBoundedGapBeforeNext = nextLine != null && line.endMs in (line.startMs + 1)..<nextLine.startMs
+    if ((line.hasExplicitEnd || hasBoundedGapBeforeNext) && line.endMs > line.startMs && safePos >= line.endMs) {
+      return -1
     }
     return best
   }
@@ -5351,37 +5548,151 @@ object MusicPlayerEngine {
     }
   }
 
-  private fun decodeAudioToTempWavForWhisper(
-    audioFile: File,
-    tempWav: File,
-  ): Boolean {
-    val nativeDecoded = try {
-      FileConverterEngine.convertMediaToWavNative(audioFile, tempWav) &&
-        tempWav.exists() &&
-        tempWav.length() > 44L
+  /**
+   * Checks whether [file] is already a RIFF WAVE file encoded as 16,000 Hz mono 16-bit signed PCM,
+   * which is the exact format expected by on-device Whisper Speech-to-Text.
+   */
+  internal fun isWav16kHzMonoPcm16(file: File): Boolean {
+    if (!file.exists() || !file.isFile || file.length() <= 44L) return false
+    return try {
+      java.io.RandomAccessFile(file, "r").use { raf ->
+        val fileLen = raf.length()
+        val riffHeader = ByteArray(12)
+        raf.readFully(riffHeader)
+        val riff = String(riffHeader, 0, 4, Charsets.US_ASCII)
+        val wave = String(riffHeader, 8, 4, Charsets.US_ASCII)
+        if (riff != "RIFF" || wave != "WAVE") return false
+
+        var is16kMonoPcm = false
+        var hasData = false
+        while (raf.filePointer + 8L <= fileLen) {
+          val chunkHeader = ByteArray(8)
+          raf.readFully(chunkHeader)
+          val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+          val chunkSize = (
+            (chunkHeader[4].toInt() and 0xFF).toLong() or
+              ((chunkHeader[5].toInt() and 0xFF).toLong() shl 8) or
+              ((chunkHeader[6].toInt() and 0xFF).toLong() shl 16) or
+              ((chunkHeader[7].toInt() and 0xFF).toLong() shl 24)
+            )
+          val chunkStart = raf.filePointer
+          if (chunkId == "fmt " && chunkSize >= 16L && chunkStart + 16L <= fileLen) {
+            val fmtLen = minOf(chunkSize, 40L).toInt()
+            val fmt = ByteArray(fmtLen)
+            raf.readFully(fmt)
+            var audioFormat = (fmt[0].toInt() and 0xFF) or ((fmt[1].toInt() and 0xFF) shl 8)
+            if (audioFormat == 0xFFFE && fmtLen >= 26) {
+              audioFormat = (fmt[24].toInt() and 0xFF) or ((fmt[25].toInt() and 0xFF) shl 8)
+            }
+            val channels = (fmt[2].toInt() and 0xFF) or ((fmt[3].toInt() and 0xFF) shl 8)
+            val sampleRate = (fmt[4].toInt() and 0xFF) or
+              ((fmt[5].toInt() and 0xFF) shl 8) or
+              ((fmt[6].toInt() and 0xFF) shl 16) or
+              ((fmt[7].toInt() and 0xFF) shl 24)
+            val bitsPerSample = (fmt[14].toInt() and 0xFF) or ((fmt[15].toInt() and 0xFF) shl 8)
+            is16kMonoPcm = audioFormat == 1 && channels == 1 && sampleRate == 16_000 && bitsPerSample == 16
+          } else if (chunkId == "data") {
+            val available = fileLen - chunkStart
+            hasData = available > 0L && (chunkSize > 0L || available > 0L)
+            if (is16kMonoPcm && hasData) return true
+          }
+          val padded = chunkSize + (chunkSize and 1L)
+          val nextPos = chunkStart + padded
+          if (nextPos <= chunkStart || nextPos > fileLen) break
+          raf.seek(nextPos)
+        }
+        is16kMonoPcm && hasData
+      }
     } catch (_: Throwable) {
       false
     }
-    if (nativeDecoded) return true
+  }
 
-    return try {
+  private fun normalizeWavBufferTo16kHzMono(sourceWav: File, targetWav: File): Boolean {
+    val decoded = AudioEditorEngine.readWavFile(sourceWav) ?: return false
+    if (decoded.samples.isEmpty() || decoded.frameCount <= 0) return false
+    val monoSamples = if (decoded.safeChannels == 1) {
+      decoded.samples
+    } else {
+      val ch = decoded.safeChannels
+      ShortArray(decoded.frameCount) { frame ->
+        var acc = 0
+        for (c in 0 until ch) {
+          acc += decoded.samples[frame * ch + c].toInt()
+        }
+        (acc / ch).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+      }
+    }
+    val resampledMono = if (decoded.sampleRate == 16_000) {
+      monoSamples
+    } else {
+      val outLen = ((monoSamples.size.toLong() * 16_000L) / decoded.sampleRate.coerceAtLeast(1)).toInt()
+      if (outLen <= 0) return false
+      val ratio = (monoSamples.size - 1).coerceAtLeast(0).toDouble() / (outLen - 1).coerceAtLeast(1).toDouble()
+      ShortArray(outLen) { i ->
+        val srcPos = i * ratio
+        val idx0 = srcPos.toInt().coerceIn(0, monoSamples.lastIndex)
+        val idx1 = (idx0 + 1).coerceAtMost(monoSamples.lastIndex)
+        val frac = srcPos - idx0
+        val v = monoSamples[idx0] * (1.0 - frac) + monoSamples[idx1] * frac
+        v.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+      }
+    }
+    return AudioEditorEngine.writeWavFile(
+      AudioSampleBuffer(samples = resampledMono, sampleRate = 16_000, channels = 1),
+      targetWav,
+    ) && targetWav.exists() && targetWav.length() > 44L
+  }
+
+  internal fun decodeAudioToTempWavForWhisper(
+    audioFile: File,
+    tempWav: File,
+  ): Boolean {
+    val ffmpegDecoded = try {
       val args = arrayOf(
         "-y",
         "-i",
         audioFile.absolutePath,
         "-vn",
-        "-c:a",
-        "pcm_s16le",
         "-ar",
         "16000",
         "-ac",
         "1",
+        "-c:a",
+        "pcm_s16le",
         tempWav.absolutePath,
       )
       val session = FFmpegKit.executeWithArguments(args)
       ReturnCode.isSuccess(session.returnCode) && tempWav.exists() && tempWav.length() > 44L
     } catch (_: Throwable) {
       false
+    }
+    if (ffmpegDecoded) return true
+
+    if (audioFile.extension.equals("wav", ignoreCase = true) && normalizeWavBufferTo16kHzMono(audioFile, tempWav)) {
+      return true
+    }
+
+    val rawDecodedWav = File(tempWav.parentFile, ".raw_${tempWav.name}")
+    return try {
+      val nativeOk = FileConverterEngine.convertMediaToWavNative(audioFile, rawDecodedWav) &&
+        rawDecodedWav.exists() &&
+        rawDecodedWav.length() > 44L
+      if (!nativeOk) {
+        false
+      } else if (isWav16kHzMonoPcm16(rawDecodedWav)) {
+        rawDecodedWav.copyTo(tempWav, overwrite = true)
+        tempWav.exists() && tempWav.length() > 44L
+      } else if (normalizeWavBufferTo16kHzMono(rawDecodedWav, tempWav)) {
+        true
+      } else {
+        rawDecodedWav.copyTo(tempWav, overwrite = true)
+        tempWav.exists() && tempWav.length() > 44L
+      }
+    } catch (_: Throwable) {
+      false
+    } finally {
+      rawDecodedWav.delete()
     }
   }
 
@@ -5443,39 +5754,36 @@ object MusicPlayerEngine {
       speechToTextRunner(audioFile, track)
     } else {
       val appCtx = context?.applicationContext ?: context ?: return@withContext null
-      if (audioFile.extension.equals("wav", ignoreCase = true) && audioFile.length() > 44L) {
+      if (audioFile.extension.equals("wav", ignoreCase = true) && isWav16kHzMonoPcm16(audioFile)) {
         FileConverterEngine.transcribeWavWithWhisper(
           context = appCtx,
           wavFile = audioFile,
           defaultTitle = track.title,
           threadsOverride = backgroundThreads,
-        ) ?: run {
-          val tempDir = appCtx.cacheDir ?: audioFile.parentFile
-          val tempWav = File.createTempFile("music_whisper_", ".wav", tempDir)
-          try {
-            if (!decodeAudioToTempWavForWhisper(audioFile, tempWav)) return@run null
+        )
+      } else {
+        val tempDir = appCtx.cacheDir ?: audioFile.parentFile
+        val tempWav = File.createTempFile("music_whisper_", ".wav", tempDir)
+        try {
+          if (decodeAudioToTempWavForWhisper(audioFile, tempWav)) {
+            ensureActive()
             FileConverterEngine.transcribeWavWithWhisper(
               context = appCtx,
               wavFile = tempWav,
               defaultTitle = track.title,
               threadsOverride = backgroundThreads,
             )
-          } finally {
-            tempWav.delete()
+          } else if (audioFile.extension.equals("wav", ignoreCase = true) && audioFile.length() > 44L) {
+            ensureActive()
+            FileConverterEngine.transcribeWavWithWhisper(
+              context = appCtx,
+              wavFile = audioFile,
+              defaultTitle = track.title,
+              threadsOverride = backgroundThreads,
+            )
+          } else {
+            null
           }
-        }
-      } else {
-        val tempDir = appCtx.cacheDir ?: audioFile.parentFile
-        val tempWav = File.createTempFile("music_whisper_", ".wav", tempDir)
-        try {
-          if (!decodeAudioToTempWavForWhisper(audioFile, tempWav)) return@withContext null
-          ensureActive()
-          FileConverterEngine.transcribeWavWithWhisper(
-            context = appCtx,
-            wavFile = tempWav,
-            defaultTitle = track.title,
-            threadsOverride = backgroundThreads,
-          )
         } finally {
           tempWav.delete()
         }
@@ -10815,8 +11123,8 @@ class MusicPlaybackSession(
 
   private val scope = CoroutineScope(SupervisorJob() + coroutineContext)
   private var mediaPlayer: MediaPlayer? = null
-  private var preparedTrackId: String? = null
-  private var activePlayInstanceId: Long = 0L
+  internal var preparedTrackId: String? = null
+  internal var activePlayInstanceId: Long = 0L
   private var progressJob: Job? = null
   private var sleepTimerJob: Job? = null
   private var libraryLoadJob: Job? = null
@@ -12432,7 +12740,7 @@ class MusicPlaybackSession(
   var sleepRemainingMs by mutableLongStateOf(0L)
   var showQueueSheet by mutableStateOf(false)
 
-  private var lastCountedPlayTrackId: String? = null
+  internal var lastCountedPlayTrackId: String? = null
 
   var isLoadingLibrary by mutableStateOf(false)
     internal set
@@ -13367,9 +13675,12 @@ class MusicPlaybackSession(
       "${track.title} (Copy)"
     }
     val duplicatedTrack = track.copy(
-      id = dupFile?.absolutePath ?: "${track.id}_copy_${System.currentTimeMillis()}",
+      id = dupFile?.let { "file_${it.absolutePath}" } ?: "${track.id}_copy_${System.currentTimeMillis()}",
       title = newTitle,
       file = dupFile ?: track.file,
+      sizeBytes = dupFile?.length() ?: track.sizeBytes,
+      lastModifiedMs = dupFile?.lastModified() ?: track.lastModifiedMs,
+      isSampleTrack = if (dupFile != null) false else track.isSampleTrack,
     )
     if (dupFile != null) {
       MusicPlayerEngine.loadExistingLyricsForTrack(duplicatedTrack)?.let { dupLyrics ->
@@ -13486,19 +13797,82 @@ class MusicPlaybackSession(
     } else {
       trimmed.substringBeforeLast(".")
     }.ifEmpty { trimmed }
+    val oldId = track.id
+    val newId = renamedFile?.let { "file_${it.absolutePath}" } ?: oldId
     val updatedTrack = track.copy(
-      id = renamedFile?.absolutePath ?: track.id,
+      id = newId,
       title = newTitle,
       file = renamedFile,
+      sizeBytes = renamedFile?.length() ?: track.sizeBytes,
+      lastModifiedMs = renamedFile?.lastModified() ?: track.lastModifiedMs,
     )
-    if (track.id in trackLyricsMap || renamedFile != null) {
-      val updatedLyrics = MusicPlayerEngine.loadExistingLyricsForTrack(updatedTrack) ?: trackLyricsMap[track.id]
-      val nextLyricsMap = trackLyricsMap - track.id
-      trackLyricsMap = if (updatedLyrics != null) nextLyricsMap + (updatedTrack.id to updatedLyrics) else nextLyricsMap
+    if (oldId in trackLyricsMap || renamedFile != null) {
+      val updatedLyrics = MusicPlayerEngine.loadExistingLyricsForTrack(updatedTrack) ?: trackLyricsMap[oldId]
+      val nextLyricsMap = trackLyricsMap - oldId
+      trackLyricsMap = if (updatedLyrics != null) nextLyricsMap + (newId to updatedLyrics) else nextLyricsMap
     }
-    allTracks = allTracks.map { if (it.id == track.id) updatedTrack else it }
-    unshuffledQueue = unshuffledQueue.map { if (it.id == track.id) updatedTrack else it }
-    playbackQueue = playbackQueue.map { if (it.id == track.id) updatedTrack else it }
+    if (oldId != newId) {
+      if (oldId in favoriteIds) {
+        val nextFavs = (favoriteIds - oldId) + newId
+        favoriteIds = nextFavs
+        persistFavoritesInBackground(PREF_KEY_MUSIC_FAVORITES, nextFavs, separator = "|")
+      }
+      if (savedPlaylistEntries.any { oldId in it.trackIds }) {
+        val updatedEntries = savedPlaylistEntries.map { entry ->
+          if (oldId in entry.trackIds) {
+            entry.copy(trackIds = entry.trackIds.map { id -> if (id == oldId) newId else id }.distinct())
+          } else {
+            entry
+          }
+        }
+        savedPlaylistEntries = updatedEntries
+        if (!isReleased) {
+          prefs?.edit()?.putString(PREF_KEY_MUSIC_PLAYLISTS, MusicPlayerEngine.serializePlaylists(updatedEntries))?.apply()
+        }
+      }
+      fun migrateStatsMap(map: Map<String, TrackPlayStats>): Map<String, TrackPlayStats> {
+        val oldStat = map[oldId] ?: return map
+        val existingNew = map[newId]
+        val merged = if (existingNew != null) {
+          TrackPlayStats(
+            playCount = existingNew.playCount + oldStat.playCount,
+            totalPlayTimeMs = existingNew.totalPlayTimeMs + oldStat.totalPlayTimeMs,
+            lastPlayedAtMs = maxOf(existingNew.lastPlayedAtMs, oldStat.lastPlayedAtMs),
+            skipCount = existingNew.skipCount + oldStat.skipCount,
+          )
+        } else {
+          oldStat
+        }
+        return (map - oldId) + (newId to merged)
+      }
+      val wasSameView = viewPlayStats === playStats
+      val wasSameHome = homePlayStats === playStats
+      if (oldId in playStats) {
+        playStats = migrateStatsMap(playStats)
+        persistPlayStatsInBackground(playStats)
+      }
+      if (oldId in viewPlayStats) {
+        viewPlayStats = if (wasSameView) playStats else migrateStatsMap(viewPlayStats)
+      }
+      if (oldId in homePlayStats) {
+        homePlayStats = if (wasSameHome) playStats else migrateStatsMap(homePlayStats)
+      }
+      if (preparedTrackId == oldId) {
+        preparedTrackId = newId
+      }
+      if (lastCountedPlayTrackId == oldId) {
+        lastCountedPlayTrackId = newId
+      }
+      if (lastSyncedPaletteTrackId == oldId) {
+        lastSyncedPaletteTrackId = newId
+      }
+    }
+    allTracks = allTracks.map { if (it.id == oldId) updatedTrack else it }
+    unshuffledQueue = unshuffledQueue.map { if (it.id == oldId) updatedTrack else it }
+    playbackQueue = playbackQueue.map { if (it.id == oldId) updatedTrack else it }
+    if (currentTrack?.id == newId) {
+      syncSystemMediaControls(forceMetadataUpdate = true)
+    }
     val snapshot = allTracks
     MusicPlayerEngine.updateCachedLibrarySnapshot(snapshot)
     refreshLibraryDerivedStateAfterMutation(snapshot)
@@ -13697,7 +14071,11 @@ class MusicPlaybackSession(
       trackLyricsMap = trackLyricsMap - idsToDelete
     }
     val wasCurrentDeleted = currentTrack?.id in idsToDelete
-    val oldQueueIdx = currentQueueIndex
+    val oldQueueIdx = if (playbackQueue.isEmpty()) {
+      0
+    } else {
+      currentQueueIndex.coerceIn(0, playbackQueue.lastIndex)
+    }
     val removedBeforeCurrent = playbackQueue.take(oldQueueIdx).count { it.id in idsToDelete }
     val beforeCount = allTracks.size
     allTracks = allTracks.filterNot { it.id in idsToDelete }
@@ -13711,15 +14089,18 @@ class MusicPlaybackSession(
       persistFavoritesInBackground(PREF_KEY_MUSIC_FAVORITES, nextFavs, separator = "|")
     }
     if (newPlaybackQueue.isEmpty()) {
+      activePlayInstanceId++
       currentQueueIndex = 0
       isPlaying = false
       currentPositionMs = 0L
       abandonSystemAudioFocus()
       releaseMediaPlayer()
+      syncProgressTicker()
       syncSystemMediaControls(forceMetadataUpdate = true)
     } else {
       currentQueueIndex = (oldQueueIdx - removedBeforeCurrent).coerceIn(0, newPlaybackQueue.lastIndex)
       if (wasCurrentDeleted) {
+        activePlayInstanceId++
         currentPositionMs = 0L
         prepareAndSyncMediaPlayer(forceRestart = true)
       }
@@ -13829,6 +14210,7 @@ class MusicPlaybackSession(
   }
 
   fun setPlaybackSpeedValue(speed: Float) {
+    if (!speed.isFinite()) return
     val clamped = speed.coerceIn(0.5f, 2.0f)
     playbackSpeed = clamped
     applyPlaybackSpeed(mediaPlayer)

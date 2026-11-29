@@ -178,4 +178,44 @@ class SearchToolTest {
       assertEquals(tool.category.title, filter.label)
     }
   }
+
+  @Test
+  fun search_liveUnitConversions_handlesCaseSensitiveDataUnitsFluidOuncesAndIncompatibleCategories() {
+    // 1. Case-sensitive B (Byte) vs b (Bit) and KB / KiB
+    val bytesToKbResults = SearchEngine.search("1024 B to KB")
+    val bytesToKb = bytesToKbResults.firstOrNull { it.resultType == SearchResultType.LIVE_CONVERSION }
+    assertNotNull(bytesToKb)
+    assertTrue(bytesToKb!!.title.startsWith("1024 B = "))
+    assertEquals("1.024 KB", bytesToKb.copyableValue)
+
+    val thousandBytesToKb = SearchEngine.search("1000 B to KB")
+      .firstOrNull { it.resultType == SearchResultType.LIVE_CONVERSION }
+    assertNotNull(thousandBytesToKb)
+    assertEquals("1 KB", thousandBytesToKb!!.copyableValue)
+
+    val bytesToKib = SearchEngine.search("1024 B to KiB")
+      .firstOrNull { it.resultType == SearchResultType.LIVE_CONVERSION }
+    assertNotNull(bytesToKib)
+    assertEquals("1 KiB", bytesToKib!!.copyableValue)
+
+    // 2. Case-sensitive Mb (Megabit) vs MB (Megabyte) without 8x error
+    val mbitsToMbytes = SearchEngine.search("80 Mb to MB")
+      .firstOrNull { it.resultType == SearchResultType.LIVE_CONVERSION }
+    assertNotNull(mbitsToMbytes)
+    assertEquals("80 Mb = 10 MB", mbitsToMbytes!!.title)
+    assertEquals("10 MB", mbitsToMbytes.copyableValue)
+
+    // 3. Multi-word "fl oz" support
+    val flOzToMl = SearchEngine.search("1 fl oz to mL")
+      .firstOrNull { it.resultType == SearchResultType.LIVE_CONVERSION }
+    assertNotNull(flOzToMl)
+    assertEquals("1 fl oz = 29.5735 mL", flOzToMl!!.title)
+    assertEquals("29.5735 mL", flOzToMl.copyableValue)
+
+    // 4. Incompatible unit categories ("100 km to kg") return emptyList() without falling through to unit table
+    assertEquals(emptyList<SearchResultItem>(), SearchEngine.evaluateLiveUnitConversion("100 km to kg"))
+    assertFalse(
+      SearchEngine.search("100 km to kg").any { it.resultType == SearchResultType.LIVE_CONVERSION }
+    )
+  }
 }

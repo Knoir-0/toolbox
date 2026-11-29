@@ -1734,4 +1734,201 @@ class CameraEngineTest {
     assertEquals(CameraCaptureMode.VISION, pending?.mode)
     assertEquals(null, CameraEngine.consumePendingCaptureModeRequest())
   }
+
+  @Test
+  fun wifiAndMecardEscapes_unescapeDelimitersAndPreserveSsidAndPasswordSpaces() {
+    val wifiRaw = """WIFI:S: My\;Cafe\:5G\\Guest ;T:WPA;P: s3cr3t\;p\:ss\\99\"ok\,! ;H:true;;"""
+    val analyzedWifi = CameraEngine.analyzeScannedPayload(
+      rawValue = wifiRaw,
+      format = CameraBarcodeFormat.QR_CODE,
+      scannedAtMs = 1000L,
+    )
+    assertEquals(CameraScanPayloadType.WIFI, analyzedWifi.payloadType)
+    assertEquals(" My;Cafe:5G\\Guest ", analyzedWifi.fields["SSID"])
+    assertEquals(" s3cr3t;p:ss\\99\"ok,! ", analyzedWifi.fields["Password"])
+    assertEquals(" s3cr3t;p:ss\\99\"ok,! ", analyzedWifi.primaryCopyValue)
+    assertEquals("WPA", analyzedWifi.fields["Security"])
+
+    val mecardRaw = """MECARD:N:Doe\, Jane;ORG:Toolbox\; Labs\: R&D;TEL:tel:+1-555-0142;EMAIL:mailto:jane@toolbox.example.com;;"""
+    val analyzedMecard = CameraEngine.analyzeScannedPayload(
+      rawValue = mecardRaw,
+      format = CameraBarcodeFormat.QR_CODE,
+      scannedAtMs = 1100L,
+    )
+    assertEquals(CameraScanPayloadType.CONTACT, analyzedMecard.payloadType)
+    assertEquals("Doe, Jane", analyzedMecard.fields["Name"])
+    assertEquals("Toolbox; Labs: R&D", analyzedMecard.fields["Organization"])
+    assertEquals("+1-555-0142", analyzedMecard.fields["Phone"])
+    assertEquals("jane@toolbox.example.com", analyzedMecard.fields["Email"])
+  }
+
+  @Test
+  fun parameterizedVcardAndVevent_unfoldContinuationLinesAndStripUriPrefixes() {
+    val vcard = "BEGIN:VCARD\r\n" +
+      "VERSION:3.0\r\n" +
+      "FN;CHARSET=UTF-8:Dr. Elena\r\n" +
+      "  Rostova\r\n" +
+      "ORG;CHARSET=UTF-8:DeepMind;Applied Science\r\n" +
+      "item1.TEL;TYPE=CELL;VALUE=uri:tel:+1-555-0199\r\n" +
+      "EMAIL;TYPE=WORK:mailto:elena@example.com\r\n" +
+      "END:VCARD"
+    val contact = CameraEngine.analyzeScannedPayload(
+      rawValue = vcard,
+      format = CameraBarcodeFormat.QR_CODE,
+      scannedAtMs = 2000L,
+    )
+    assertEquals(CameraScanPayloadType.CONTACT, contact.payloadType)
+    assertEquals("Contact: Dr. Elena Rostova", contact.title)
+    assertEquals("Dr. Elena Rostova", contact.fields["Name"])
+    assertEquals("+1-555-0199", contact.fields["Phone"])
+    assertEquals("elena@example.com", contact.fields["Email"])
+
+    val vevent = "BEGIN:VCALENDAR\r\n" +
+      "BEGIN:VEVENT\r\n" +
+      "SUMMARY;LANGUAGE=en-US:Quarterly Design\r\n" +
+      " \tReview\r\n" +
+      "LOCATION;ALTREP=\"https://maps.example.com:8443/room\":Building 4\\, Room 201\r\n" +
+      "END:VEVENT\r\n" +
+      "END:VCALENDAR"
+    val event = CameraEngine.analyzeScannedPayload(
+      rawValue = vevent,
+      format = CameraBarcodeFormat.QR_CODE,
+      scannedAtMs = 2100L,
+    )
+    assertEquals(CameraScanPayloadType.CALENDAR, event.payloadType)
+    assertEquals("Quarterly Design\tReview".replace("\t", "\t"), event.fields["Event"])
+    assertEquals("Building 4, Room 201", event.fields["Location"])
+  }
+
+  @Test
+  fun upcEChecksum_codabarGuards_andValidateBarcodeInput_enforceSpecsAndPreventBlankPng() {
+    // 1. UPC-E "04252614" expands to UPC-A stem "04210000526" with GS1 check digit 4
+    assertTrue(CameraEngine.verifyLinearBarcodeChecksum("04252614"))
+    assertTrue(CameraEngine.verifyLinearBarcodeChecksum("04252614", CameraBarcodeFormat.UPC_E))
+    assertFalse(CameraEngine.verifyLinearBarcodeChecksum("04252610", CameraBarcodeFormat.UPC_E))
+    assertEquals("04252614", CameraEngine.normalizeBarcodeInputForEncoding("425261", CameraBarcodeFormat.UPC_E))
+    assertEquals("04252614", CameraEngine.normalizeBarcodeInputForEncoding("0425261", CameraBarcodeFormat.UPC_E))
+    assertEquals("04252614", CameraEngine.normalizeBarcodeInputForEncoding("04252619", CameraBarcodeFormat.UPC_E))
+
+    // 2. Codabar preserves valid A-D and T/N/*/E start/stop guards
+    assertEquals("C12345D", CameraEngine.normalizeBarcodeInputForEncoding("C12345D", CameraBarcodeFormat.CODABAR))
+    assertEquals("T9876*", CameraEngine.normalizeBarcodeInputForEncoding("t9876*", CameraBarcodeFormat.CODABAR))
+    assertEquals("A40156B", CameraEngine.normalizeBarcodeInputForEncoding("40156", CameraBarcodeFormat.CODABAR))
+
+    // 3. validateBarcodeInput accepts valid inputs and rejects invalid ones
+    assertEquals(null, CameraEngine.validateBarcodeInput("04252614", CameraBarcodeFormat.UPC_E))
+    assertEquals(null, CameraEngine.validateBarcodeInput("C12345D", CameraBarcodeFormat.CODABAR))
+    assertNotNull(CameraEngine.validateBarcodeInput("   ", CameraBarcodeFormat.QR_CODE))
+    assertNotNull(CameraEngine.validateBarcodeInput("🚀✨", CameraBarcodeFormat.DATA_MATRIX))
+    assertNotNull(CameraEngine.validateBarcodeInput("Café-128", CameraBarcodeFormat.CODE_128))
+    assertNotNull(CameraEngine.validateBarcodeInput("A".repeat(85), CameraBarcodeFormat.CODE_128))
+    assertNotNull(CameraEngine.validateBarcodeInput("9780201379629", CameraBarcodeFormat.EAN_13))
+    assertNotNull(CameraEngine.validateBarcodeInput("24252614", CameraBarcodeFormat.UPC_E))
+    assertNotNull(CameraEngine.validateBarcodeInput("04252610", CameraBarcodeFormat.UPC_E))
+    assertNotNull(CameraEngine.validateBarcodeInput("A12345E", CameraBarcodeFormat.CODABAR))
+
+    // 4. saveBarcodeImageFile never writes a blank white PNG when encoding fails
+    val invalidOut = File(tempDir, "should_not_exist.png")
+    CameraEngine.saveBarcodeImageFile(
+      outputFile = invalidOut,
+      content = "🚀✨",
+      format = CameraBarcodeFormat.DATA_MATRIX,
+    )
+    assertFalse(invalidOut.exists())
+  }
+
+  @Test
+  fun autofocusNanAndZeroDtSafety_andFront270MeteringAndFallbackMoovAtom() {
+    // 1. NaN / 0f safety in createManualFocusTarget, stepStickyAutofocusTrajectory, and computeSensorMeteringRegion
+    val nanManual = CameraEngine.createManualFocusTarget(Float.NaN, Float.POSITIVE_INFINITY, timestampMs = 500L)
+    assertTrue(nanManual.normX.isFinite() && nanManual.normY.isFinite())
+    assertEquals(0.5f, nanManual.normX, 0.001f)
+    assertEquals(0.5f, nanManual.normY, 0.001f)
+
+    val corruptedTarget = CameraSmartFocusTarget(
+      normX = Float.NaN,
+      normY = Float.NaN,
+      targetNormX = Float.NaN,
+      targetNormY = Float.NaN,
+      velocityX = Float.NaN,
+      velocityY = Float.POSITIVE_INFINITY,
+      timestampMs = 1000L,
+    )
+    val steppedZeroDt = CameraEngine.stepStickyAutofocusTrajectory(
+      currentTarget = corruptedTarget,
+      desiredX = 0.75f,
+      desiredY = 0.25f,
+      dtSeconds = 0f,
+    )
+    assertTrue(steppedZeroDt.normX.isFinite() && steppedZeroDt.normY.isFinite())
+    assertTrue(steppedZeroDt.velocityX.isFinite() && steppedZeroDt.velocityY.isFinite())
+
+    val steppedNanDt = CameraEngine.stepStickyAutofocusTrajectory(
+      currentTarget = corruptedTarget,
+      desiredX = Float.NaN,
+      desiredY = Float.NaN,
+      dtSeconds = Float.NaN,
+      maxSpeedNormPerSec = 0f,
+      maxVelocityAddNormPerSec = Float.NaN,
+      maxAccelerationNormPerSecSq = 0f,
+    )
+    assertTrue(steppedNanDt.normX.isFinite() && steppedNanDt.normY.isFinite())
+    assertTrue(steppedNanDt.velocityX.isFinite() && steppedNanDt.velocityY.isFinite())
+
+    assertEquals(
+      null,
+      CameraEngine.computeSensorMeteringRegion(
+        sensorWidth = 4000,
+        sensorHeight = 3000,
+        target = corruptedTarget,
+      ),
+    )
+
+    // 2. Front camera 270° metering region does not double-flip when mirrorFront = true
+    val leftTapTarget = CameraEngine.createManualFocusTarget(normX = 0.25f, normY = 0.20f, timestampMs = 1200L)
+    val frontUnmirrored = CameraEngine.computeSensorMeteringRegion(
+      sensorWidth = 4000,
+      sensorHeight = 3000,
+      target = leftTapTarget,
+      sensorOrientationDegrees = 270,
+      lensFacing = CameraLensFacing.FRONT,
+      mirrorFront = false,
+      zoom = 1.0f,
+    )
+    val frontMirroredPref = CameraEngine.computeSensorMeteringRegion(
+      sensorWidth = 4000,
+      sensorHeight = 3000,
+      target = leftTapTarget,
+      sensorOrientationDegrees = 270,
+      lensFacing = CameraLensFacing.FRONT,
+      mirrorFront = true,
+      zoom = 1.0f,
+    )
+    assertNotNull(frontUnmirrored)
+    assertNotNull(frontMirroredPref)
+    assertEquals(frontUnmirrored, frontMirroredPref)
+    // normX = 0.25 -> un-mirrored front = 0.75 -> sy = 0.75 * 3000 = 2250; normY = 0.20 -> sx = 0.80 * 4000 = 3200
+    val centerX = (frontMirroredPref!!.left + frontMirroredPref.right) / 2
+    val centerY = (frontMirroredPref.top + frontMirroredPref.bottom) / 2
+    assertTrue(kotlin.math.abs(3200 - centerX) <= 20)
+    assertTrue(kotlin.math.abs(2250 - centerY) <= 20)
+
+    // 3. Fallback MP4 video file contains valid ISO-BMFF ftyp, moov (with mvhd & trak), and mdat boxes
+    val fallbackMp4 = File(tempDir, "fallback_valid.mp4")
+    CameraEngine.writeFallbackVideoFile(outputFile = fallbackMp4, durationMs = 3000L)
+    val mp4Bytes = fallbackMp4.readBytes()
+    val topLevelTypes = mutableListOf<String>()
+    var offset = 0
+    while (offset + 8 <= mp4Bytes.size) {
+      val boxSize = java.nio.ByteBuffer.wrap(mp4Bytes, offset, 4).int
+      val boxType = String(mp4Bytes, offset + 4, 4, Charsets.US_ASCII)
+      assertTrue("Valid box size at offset $offset", boxSize >= 8 && offset + boxSize <= mp4Bytes.size)
+      topLevelTypes.add(boxType)
+      offset += boxSize
+    }
+    assertEquals(mp4Bytes.size, offset)
+    assertTrue(topLevelTypes.containsAll(listOf("ftyp", "moov", "mdat")))
+    val ascii = String(mp4Bytes, Charsets.ISO_8859_1)
+    assertTrue(ascii.contains("mvhd") && ascii.contains("trak"))
+  }
 }

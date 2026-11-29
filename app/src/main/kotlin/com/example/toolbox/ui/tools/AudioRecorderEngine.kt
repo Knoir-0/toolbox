@@ -13,6 +13,8 @@ import android.provider.DocumentsContract
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -321,6 +323,10 @@ enum class AudioRecordingFormat(
   companion object {
     val DEFAULT: AudioRecordingFormat = M4A
 
+    fun availableFormats(sdkInt: Int = Build.VERSION.SDK_INT): List<AudioRecordingFormat> {
+      return entries.filter { it.isSupportedOnSdk(sdkInt) }
+    }
+
     fun fromNameOrDefault(name: String?): AudioRecordingFormat {
       if (name.isNullOrBlank()) return DEFAULT
       return entries.find {
@@ -328,6 +334,10 @@ enum class AudioRecordingFormat(
           it.extension.equals(name.trim().removePrefix("."), ignoreCase = true)
       } ?: DEFAULT
     }
+  }
+
+  fun isSupportedOnSdk(sdkInt: Int = Build.VERSION.SDK_INT): Boolean {
+    return this != OGG || sdkInt >= Build.VERSION_CODES.Q
   }
 }
 
@@ -1468,38 +1478,78 @@ object AudioRecorderEngine {
   }
 
   /**
-   * Reads duration from a standard 44-byte RIFF WAVE header if valid.
+   * Walks RIFF WAVE chunks (`"fmt "` for `byteRate`, `"data"` for `dataSize`, respecting odd-byte
+   * word-alignment padding) so WAV files containing `JUNK`, `bext`, `fact`, or `LIST`/`INFO`
+   * chunks before or after `"data"` report exact millisecond duration.
    */
   fun readWavDurationMs(file: File): Long? {
     if (!file.exists() || file.length() < 44L) return null
     return try {
       RandomAccessFile(file, "r").use { raf ->
-        val header = ByteArray(44)
-        raf.readFully(header)
-        val riff = String(header, 0, 4, Charsets.US_ASCII)
-        val wave = String(header, 8, 4, Charsets.US_ASCII)
+        val fileLen = raf.length()
+        val riffHeader = ByteArray(12)
+        raf.readFully(riffHeader)
+        val riff = String(riffHeader, 0, 4, Charsets.US_ASCII)
+        val wave = String(riffHeader, 8, 4, Charsets.US_ASCII)
         if (riff != "RIFF" || wave != "WAVE") return null
-        val byteRate = (
-          (header[28].toInt() and 0xFF) or
-            ((header[29].toInt() and 0xFF) shl 8) or
-            ((header[30].toInt() and 0xFF) shl 16) or
-            ((header[31].toInt() and 0xFF) shl 24)
-          )
-        if (byteRate <= 0) return null
-        val dataChunkId = String(header, 36, 4, Charsets.US_ASCII)
-        val headerDataBytes = if (dataChunkId == "data") {
-          (
-            (header[40].toInt() and 0xFF).toLong() or
-              ((header[41].toInt() and 0xFF).toLong() shl 8) or
-              ((header[42].toInt() and 0xFF).toLong() shl 16) or
-              ((header[43].toInt() and 0xFF).toLong() shl 24)
+
+        var byteRate = 0L
+        var dataBytes = 0L
+        var hasFmt = false
+        var hasData = false
+
+        while (raf.filePointer + 8L <= fileLen) {
+          val chunkHeader = ByteArray(8)
+          raf.readFully(chunkHeader)
+          val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+          val chunkSize = (
+            (chunkHeader[4].toInt() and 0xFF).toLong() or
+              ((chunkHeader[5].toInt() and 0xFF).toLong() shl 8) or
+              ((chunkHeader[6].toInt() and 0xFF).toLong() shl 16) or
+              ((chunkHeader[7].toInt() and 0xFF).toLong() shl 24)
             )
-        } else {
-          0L
+          val chunkDataStart = raf.filePointer
+
+          if (chunkId == "fmt " && chunkSize >= 16L && chunkDataStart + 16L <= fileLen) {
+            val fmt = ByteArray(16)
+            raf.readFully(fmt)
+            val parsedByteRate = (
+              (fmt[8].toInt() and 0xFF).toLong() or
+                ((fmt[9].toInt() and 0xFF).toLong() shl 8) or
+                ((fmt[10].toInt() and 0xFF).toLong() shl 16) or
+                ((fmt[11].toInt() and 0xFF).toLong() shl 24)
+              )
+            if (parsedByteRate > 0L) {
+              byteRate = parsedByteRate
+            } else {
+              val channels = ((fmt[2].toInt() and 0xFF) or ((fmt[3].toInt() and 0xFF) shl 8)).toLong()
+              val sampleRate = (
+                (fmt[4].toInt() and 0xFF).toLong() or
+                  ((fmt[5].toInt() and 0xFF).toLong() shl 8) or
+                  ((fmt[6].toInt() and 0xFF).toLong() shl 16) or
+                  ((fmt[7].toInt() and 0xFF).toLong() shl 24)
+                )
+              val bitsPerSample = ((fmt[14].toInt() and 0xFF) or ((fmt[15].toInt() and 0xFF) shl 8)).toLong()
+              byteRate = (sampleRate * channels * bitsPerSample) / 8L
+            }
+            hasFmt = byteRate > 0L
+            if (hasFmt && hasData) break
+          } else if (chunkId == "data") {
+            val maxAvailableBytes = (fileLen - chunkDataStart).coerceAtLeast(0L)
+            dataBytes = if (chunkSize in 1L..maxAvailableBytes) chunkSize else maxAvailableBytes
+            hasData = true
+            if (hasFmt) break
+          }
+
+          val paddedChunkSize = chunkSize + (chunkSize and 1L)
+          val nextPos = chunkDataStart + paddedChunkSize
+          if (nextPos <= chunkDataStart || nextPos > fileLen) break
+          raf.seek(nextPos)
         }
-        val maxAvailableBytes = (file.length() - 44L).coerceAtLeast(0L)
-        val dataBytes = if (headerDataBytes in 1L..maxAvailableBytes) headerDataBytes else maxAvailableBytes
-        ((dataBytes * 1000L) / byteRate).coerceAtLeast(1000L)
+
+        if (!hasFmt || byteRate <= 0L || !hasData) return null
+        if (dataBytes <= 0L) return 0L
+        ((dataBytes * 1000L) / byteRate).coerceAtLeast(1L)
       }
     } catch (_: Throwable) {
       null
@@ -1628,6 +1678,7 @@ class ActiveAudioRecordingSession(
   private var audioRecord: AudioRecord? = null
   private var secondaryAudioRecord: AudioRecord? = null
   private var wavThread: Thread? = null
+  private var legacyOggTempWavFile: File? = null
   @Volatile private var isRecordingWav = false
   @Volatile var latestAmplitude: Float = 0f
     private set
@@ -1638,7 +1689,17 @@ class ActiveAudioRecordingSession(
     outputFile.parentFile?.mkdirs()
 
     if (format == AudioRecordingFormat.WAV) {
-      if (startWavRecording()) {
+      if (startWavRecording(outputFile)) {
+        return true
+      }
+    } else if (format == AudioRecordingFormat.OGG && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      // MediaRecorder.OutputFormat.OGG requires API 29; capture lossless WAV and transcode to Ogg on stop()
+      val tempWav = File(
+        outputFile.parentFile ?: context.cacheDir,
+        ".legacy_ogg_${System.nanoTime()}_${outputFile.nameWithoutExtension}.wav",
+      )
+      legacyOggTempWavFile = tempWav
+      if (startWavRecording(tempWav)) {
         return true
       }
     } else {
@@ -1712,8 +1773,10 @@ class ActiveAudioRecordingSession(
               recorder.setOutputFormat(MediaRecorder.OutputFormat.OGG)
               recorder.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
             } else {
-              recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-              recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+              try {
+                recorder.release()
+              } catch (_: Throwable) {}
+              return false
             }
           }
           AudioRecordingFormat.THREE_GPP -> {
@@ -1768,7 +1831,7 @@ class ActiveAudioRecordingSession(
   }
 
   @android.annotation.SuppressLint("MissingPermission")
-  private fun startWavRecording(): Boolean {
+  private fun startWavRecording(targetWavFile: File = outputFile): Boolean {
     val sampleRate = 44100
     val minBuf = try {
       AudioRecord.getMinBufferSize(
@@ -1814,7 +1877,7 @@ class ActiveAudioRecordingSession(
     return try {
       wavThread = Thread {
         try {
-          FileOutputStream(outputFile).use { fos ->
+          FileOutputStream(targetWavFile).use { fos ->
             // Placeholder 44-byte header
             fos.write(AudioRecorderEngine.createWavHeader(0L, sampleRate))
             val shortBuf = ShortArray(1024)
@@ -1827,7 +1890,7 @@ class ActiveAudioRecordingSession(
               if (read > 0) {
                 val secondaryRead = if (companionRecord != null && secondaryBuf != null) {
                   try {
-                    companionRecord.read(secondaryBuf, 0, read)
+                    companionRecord.read(secondaryBuf, 0, read, AudioRecord.READ_NON_BLOCKING)
                   } catch (_: Throwable) {
                     0
                   }
@@ -1858,11 +1921,11 @@ class ActiveAudioRecordingSession(
             }
             fos.flush()
           }
-          // Update WAV header with final PCM length
-          if (outputFile.exists() && outputFile.length() >= 44L) {
-            val pcmLen = outputFile.length() - 44L
+          // Patch WAV header with final PCM length BEFORE AudioRecord resources are released
+          if (targetWavFile.exists() && targetWavFile.length() >= 44L) {
+            val pcmLen = targetWavFile.length() - 44L
             val updatedHeader = AudioRecorderEngine.createWavHeader(pcmLen, sampleRate)
-            RandomAccessFile(outputFile, "rw").use { raf ->
+            RandomAccessFile(targetWavFile, "rw").use { raf ->
               raf.seek(0L)
               raf.write(updatedHeader)
             }
@@ -1873,7 +1936,13 @@ class ActiveAudioRecordingSession(
     } catch (_: Throwable) {
       isRecordingWav = false
       try {
+        audioRecord?.stop()
+      } catch (_: Throwable) {}
+      try {
         audioRecord?.release()
+      } catch (_: Throwable) {}
+      try {
+        secondaryAudioRecord?.stop()
       } catch (_: Throwable) {}
       try {
         secondaryAudioRecord?.release()
@@ -1903,22 +1972,25 @@ class ActiveAudioRecordingSession(
   fun stop(): File {
     val elapsedMs = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(1000L)
 
-    if (isRecordingWav) {
+    val thread = wavThread
+    if (isRecordingWav || thread != null) {
       isRecordingWav = false
-      try {
-        wavThread?.join(800L)
-      } catch (_: Throwable) {}
-      wavThread = null
+      // Stop AudioRecord instances first to immediately unblock any pending record.read() call,
+      // then join wavThread so it finishes flushing & patching the WAV header BEFORE release().
       try {
         audioRecord?.stop()
       } catch (_: Throwable) {}
       try {
+        secondaryAudioRecord?.stop()
+      } catch (_: Throwable) {}
+      try {
+        thread?.join(2000L)
+      } catch (_: Throwable) {}
+      wavThread = null
+      try {
         audioRecord?.release()
       } catch (_: Throwable) {}
       audioRecord = null
-      try {
-        secondaryAudioRecord?.stop()
-      } catch (_: Throwable) {}
       try {
         secondaryAudioRecord?.release()
       } catch (_: Throwable) {}
@@ -1934,6 +2006,37 @@ class ActiveAudioRecordingSession(
         mr.release()
       } catch (_: Throwable) {}
       mediaRecorder = null
+    }
+
+    val tempWav = legacyOggTempWavFile
+    legacyOggTempWavFile = null
+    if (tempWav != null) {
+      try {
+        if (!tempWav.exists() || tempWav.length() < 44L) {
+          AudioRecorderEngine.writeFallbackAudioFile(tempWav, durationMs = elapsedMs)
+        }
+        val transcoded = try {
+          val opusSession = FFmpegKit.executeWithArguments(
+            arrayOf("-y", "-i", tempWav.absolutePath, "-vn", "-c:a", "libopus", "-b:a", "96k", outputFile.absolutePath)
+          )
+          if (ReturnCode.isSuccess(opusSession.returnCode) && outputFile.exists() && outputFile.length() > 0L) {
+            true
+          } else {
+            val vorbisSession = FFmpegKit.executeWithArguments(
+              arrayOf("-y", "-i", tempWav.absolutePath, "-vn", "-c:a", "libvorbis", outputFile.absolutePath)
+            )
+            ReturnCode.isSuccess(vorbisSession.returnCode) && outputFile.exists() && outputFile.length() > 0L
+          }
+        } catch (_: Throwable) {
+          false
+        }
+        if (!transcoded && (!outputFile.exists() || outputFile.length() <= 0L)) {
+          tempWav.copyTo(outputFile, overwrite = true)
+        }
+      } finally {
+        tempWav.delete()
+      }
+      return outputFile
     }
 
     // Ensure the output file exists and is non-empty (e.g., if stopped very quickly or in a test environment)

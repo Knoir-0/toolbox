@@ -80,6 +80,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -101,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.toolbox.ui.theme.ToolboxTheme
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -294,7 +296,7 @@ object ColorMath {
   }
 
   fun toHex(r: Int, g: Int, b: Int): String =
-    String.format("#%02X%02X%02X", r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
+    String.format(Locale.US, "#%02X%02X%02X", r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
 
   fun parseHex(input: String): Triple<Int, Int, Int>? {
     val cleaned = input.trim().removePrefix("#")
@@ -885,7 +887,7 @@ private fun ContrastBadgePill(
     color = bgColor,
   ) {
     Text(
-      text = String.format("%s %.1f:1 (%s)", sampleLabel, ratio, rating),
+      text = String.format(Locale.US, "%s %.1f:1 (%s)", sampleLabel, ratio, rating),
       modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
       style = MaterialTheme.typography.labelSmall,
       fontWeight = FontWeight.Bold,
@@ -902,6 +904,8 @@ private fun InteractiveCanvasPickerCard(
   onSaturationValueChange: (Float, Float) -> Unit,
   onHueChange: (Float) -> Unit,
 ) {
+  val currentOnSaturationValueChange by rememberUpdatedState(onSaturationValueChange)
+  val currentOnHueChange by rememberUpdatedState(onHueChange)
   val pureHueColor = remember(hue) {
     val (hr, hg, hb) = ColorMath.hsvToRgb(hue, 1f, 1f)
     Color(hr, hg, hb)
@@ -946,20 +950,23 @@ private fun InteractiveCanvasPickerCard(
           .clip(RoundedCornerShape(18.dp))
           .pointerInput(Unit) {
             detectTapGestures { offset ->
+              if (size.width <= 0 || size.height <= 0) return@detectTapGestures
               val s = (offset.x / size.width).coerceIn(0f, 1f)
               val v = (1f - (offset.y / size.height)).coerceIn(0f, 1f)
-              onSaturationValueChange(s, v)
+              currentOnSaturationValueChange(s, v)
             }
           }
           .pointerInput(Unit) {
             detectDragGestures { change, _ ->
               change.consume()
+              if (size.width <= 0 || size.height <= 0) return@detectDragGestures
               val s = (change.position.x / size.width).coerceIn(0f, 1f)
               val v = (1f - (change.position.y / size.height)).coerceIn(0f, 1f)
-              onSaturationValueChange(s, v)
+              currentOnSaturationValueChange(s, v)
             }
           },
       ) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         // Horizontal gradient: White -> Pure Hue
         drawRoundRect(
           brush = Brush.horizontalGradient(
@@ -1038,18 +1045,21 @@ private fun InteractiveCanvasPickerCard(
             .clip(RoundedCornerShape(50))
             .pointerInput(Unit) {
               detectTapGestures { offset ->
+                if (size.width <= 0 || size.height <= 0) return@detectTapGestures
                 val newH = (offset.x / size.width).coerceIn(0f, 1f) * 360f
-                onHueChange(newH)
+                currentOnHueChange(newH)
               }
             }
             .pointerInput(Unit) {
               detectDragGestures { change, _ ->
                 change.consume()
+                if (size.width <= 0 || size.height <= 0) return@detectDragGestures
                 val newH = (change.position.x / size.width).coerceIn(0f, 1f) * 360f
-                onHueChange(newH)
+                currentOnHueChange(newH)
               }
             },
         ) {
+          if (size.width <= 0f || size.height <= 0f) return@Canvas
           drawRoundRect(
             brush = Brush.horizontalGradient(rainbowColors),
             cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),

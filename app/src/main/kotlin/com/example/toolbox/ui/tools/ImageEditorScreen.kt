@@ -8,9 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
 import android.graphics.RectF
-import android.media.ExifInterface
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -105,6 +103,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.example.toolbox.ui.theme.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -203,6 +203,7 @@ fun ImageEditorScreen(
   }
 
   val history = remember { ImageEditorHistory<ImageEditSnapshot>() }
+  val pendingEdits = remember { ImageEditorPendingEditsController() }
   var historyVersion by remember { mutableIntStateOf(0) }
   var activeMode by rememberSaveable { mutableStateOf(ImageEditorMode.CROP) }
 
@@ -217,7 +218,7 @@ fun ImageEditorScreen(
   var pendingDiscardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
   fun performActionWithDiscardCheck(action: () -> Unit) {
-    if (canUndo || hasMetadataChanges) {
+    if (canUndo || hasMetadataChanges || pendingEdits.hasPendingEdits) {
       pendingDiscardAction = action
       showDiscardDialog = true
     } else {
@@ -381,7 +382,10 @@ fun ImageEditorScreen(
         }
       },
       onSave = {
-        currentBitmap?.let { bmp ->
+        currentBitmap?.let { current ->
+          // Auto-commit the active mode's unapplied edits (crop/rotate/tilt/adjust/draw)
+          // so Save always writes what the user sees in the preview.
+          val bmp = pendingEdits.commitPending() ?: current
           val effectiveMeta = draftMetadata.sanitized()
           currentMetadata = effectiveMeta
           draftMetadata = effectiveMeta
@@ -454,6 +458,7 @@ fun ImageEditorScreen(
           activeMode = it
           haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         },
+        pendingEditsController = pendingEdits,
         onApplyBitmapChange = { newBmp ->
           history.push(ImageEditSnapshot(bmp, currentMetadata))
           currentBitmap = newBmp
@@ -661,6 +666,7 @@ fun ImageEditorContent(
   committedMetadata: ImageMetadata = ImageMetadata(),
   onMetadataChange: (ImageMetadata) -> Unit = {},
   onApplyMetadataChange: (ImageMetadata) -> Unit = {},
+  pendingEditsController: ImageEditorPendingEditsController? = null,
 ) {
   val haptic = LocalHapticFeedback.current
 
@@ -697,6 +703,80 @@ fun ImageEditorContent(
   // Pinch-to-zoom & Pan state
   var zoomScale by remember { mutableFloatStateOf(1f) }
   var panOffset by remember { mutableStateOf(Offset.Zero) }
+
+  // Pending (previewed but not yet applied) edits for the active mode
+  fun activeModeHasPendingEdits(): Boolean = when (activeMode) {
+    ImageEditorMode.CROP -> cropRect != NormalizedRect(0f, 0f, 1f, 1f)
+    ImageEditorMode.ROTATE -> rotateDegrees % 360f != 0f || flipHorizontal || flipVertical
+    ImageEditorMode.TILT -> tiltAngle != 0f || horizontalTilt != 0f || verticalTilt != 0f
+    ImageEditorMode.ADJUST -> adjustments != ColorAdjustments()
+    ImageEditorMode.DRAW -> strokes.isNotEmpty() || textAnnotations.isNotEmpty()
+    ImageEditorMode.DATA -> false // Metadata drafts are tracked separately by the host screen
+  }
+
+  fun commitActiveModeEdits(): Bitmap? {
+    if (!activeModeHasPendingEdits()) return null
+    val result: Bitmap = when (activeMode) {
+      ImageEditorMode.CROP -> BitmapOperations.crop(bitmap, cropRect).also {
+        cropRect = NormalizedRect(0f, 0f, 1f, 1f)
+        selectedAspect = AspectRatioPreset.FREE
+        squareOrientationVertical = false
+      }
+      ImageEditorMode.ROTATE -> BitmapOperations.rotate(
+        source = bitmap,
+        degrees = rotateDegrees,
+        flipHorizontal = flipHorizontal,
+        flipVertical = flipVertical,
+      ).also {
+        rotateDegrees = 0f
+        flipHorizontal = false
+        flipVertical = false
+      }
+      ImageEditorMode.TILT -> BitmapOperations.tilt(
+        source = bitmap,
+        tiltAngle = tiltAngle,
+        horizontalTilt = horizontalTilt,
+        verticalTilt = verticalTilt,
+        cropBorders = autoCropBorders,
+      ).also {
+        tiltAngle = 0f
+        horizontalTilt = 0f
+        verticalTilt = 0f
+      }
+      ImageEditorMode.ADJUST -> BitmapOperations.applyColorAdjustments(bitmap, adjustments).also {
+        adjustments = ColorAdjustments()
+      }
+      ImageEditorMode.DRAW -> {
+        var composited = bitmap
+        if (strokes.isNotEmpty()) {
+          composited = BitmapOperations.renderStrokes(composited, strokes)
+          strokes.clear()
+        }
+        if (textAnnotations.isNotEmpty()) {
+          composited = BitmapOperations.renderAnnotations(composited, textAnnotations)
+          textAnnotations.clear()
+        }
+        composited
+      }
+      ImageEditorMode.DATA -> return null
+    }
+    onApplyBitmapChange(result)
+    return result
+  }
+
+  val hasPendingEdits = activeModeHasPendingEdits()
+  if (pendingEditsController != null) {
+    SideEffect {
+      pendingEditsController.hasPendingEdits = hasPendingEdits
+      pendingEditsController.commitAction = { commitActiveModeEdits() }
+    }
+    DisposableEffect(pendingEditsController) {
+      onDispose {
+        pendingEditsController.hasPendingEdits = false
+        pendingEditsController.commitAction = null
+      }
+    }
+  }
 
   Column(
     modifier = modifier
@@ -764,7 +844,15 @@ fun ImageEditorContent(
           val composeBitmap = remember(bitmap) { bitmap.asImageBitmap() }
 
           // Transformation preview for Rotate & Tilt modes
-          val previewRotation = if (activeMode == ImageEditorMode.ROTATE) rotateDegrees else 0f
+          // BitmapOperations.rotate flips in the rotated (visual) frame: F·R(θ). graphicsLayer
+          // applies scale before rotation (R·F), and F·R(θ) == R(-θ)·F for a single-axis flip,
+          // so negate the preview angle when exactly one flip is active to match the export.
+          val singleAxisFlip = flipHorizontal != flipVertical
+          val previewRotation = if (activeMode == ImageEditorMode.ROTATE) {
+            if (singleAxisFlip) -rotateDegrees else rotateDegrees
+          } else {
+            0f
+          }
           val previewTiltAngle = if (activeMode == ImageEditorMode.TILT) tiltAngle else 0f
           val previewHorizTilt = if (activeMode == ImageEditorMode.TILT) horizontalTilt else 0f
           val previewVertTilt = if (activeMode == ImageEditorMode.TILT) verticalTilt else 0f
@@ -2398,7 +2486,7 @@ fun DrawingCanvasOverlay(
         val textPaint = android.graphics.Paint().apply {
           isAntiAlias = true
           color = ann.color.toArgb()
-          textSize = ann.fontSizeSp * (size.height / 600f)
+          textSize = annotationTextSizePx(ann.fontSizeSp, size.height)
           textAlign = android.graphics.Paint.Align.CENTER
           isFakeBoldText = true
         }
@@ -2409,7 +2497,7 @@ fun DrawingCanvasOverlay(
         if (ann.hasBackground) {
           val bounds = android.graphics.Rect()
           textPaint.getTextBounds(ann.text, 0, ann.text.length, bounds)
-          val pad = 12f * (size.height / 600f)
+          val pad = ANNOTATION_PADDING_UNITS * annotationScaleForHeight(size.height)
           val bgPaint = android.graphics.Paint().apply {
             isAntiAlias = true
             color = android.graphics.Color.argb(160, 0, 0, 0)
@@ -2639,28 +2727,10 @@ fun decodeBitmapFromFile(file: File, maxDimension: Int = 2048): Bitmap? {
 
     val original = BitmapFactory.decodeFile(file.absolutePath, decodeOptions) ?: return null
 
-    var orientation = ExifInterface.ORIENTATION_NORMAL
-    try {
-      val exif = ExifInterface(file.absolutePath)
-      orientation = exif.getAttributeInt(
-        ExifInterface.TAG_ORIENTATION,
-        ExifInterface.ORIENTATION_NORMAL,
-      )
-    } catch (_: Exception) {}
-
-    val rotation = when (orientation) {
-      ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-      ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-      ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-      else -> 0f
-    }
-
-    if (rotation != 0f) {
-      val matrix = Matrix().apply { postRotate(rotation) }
-      Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
-    } else {
-      original
-    }
+    // Apply the full EXIF orientation set (rotations, mirrors, transpose/transverse).
+    val oriented = GalleryEngine.applyExifOrientationIfNeeded(file, original)
+    if (oriented !== original && !original.isRecycled) original.recycle()
+    oriented
   } catch (_: Exception) {
     null
   }
@@ -2690,31 +2760,16 @@ fun decodeBitmapFromUri(context: Context, uri: Uri, maxDimension: Int = 2048): B
       BitmapFactory.decodeStream(stream, null, decodeOptions)
     } ?: return null
 
-    // 3. Determine and correct orientation from EXIF
-    var orientation = ExifInterface.ORIENTATION_NORMAL
-    try {
+    // 3. Apply the full EXIF orientation set (rotations, mirrors, transpose/transverse)
+    val oriented = try {
       context.contentResolver.openInputStream(uri)?.use { stream ->
-        val exif = ExifInterface(stream)
-        orientation = exif.getAttributeInt(
-          ExifInterface.TAG_ORIENTATION,
-          ExifInterface.ORIENTATION_NORMAL,
-        )
-      }
-    } catch (_: Exception) {}
-
-    val rotation = when (orientation) {
-      ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-      ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-      ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-      else -> 0f
-    }
-
-    if (rotation != 0f) {
-      val matrix = Matrix().apply { postRotate(rotation) }
-      Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
-    } else {
+        GalleryEngine.applyExifOrientationIfNeeded(stream, original)
+      } ?: original
+    } catch (_: Exception) {
       original
     }
+    if (oriented !== original && !original.isRecycled) original.recycle()
+    oriented
   } catch (e: Exception) {
     e.printStackTrace()
     null
@@ -2911,4 +2966,23 @@ fun CropControlsVerticalPreview() {
       }
     }
   }
+}
+
+/**
+ * Bridges previewed-but-unapplied edits (crop rect, rotation, tilt, adjustments, strokes) from
+ * [ImageEditorContent] to the host screen so Save can auto-commit them and the discard-on-back
+ * check can account for them.
+ */
+class ImageEditorPendingEditsController {
+  /** True when the active mode has edits visible in the preview that are not yet applied. */
+  var hasPendingEdits by mutableStateOf(false)
+    internal set
+
+  internal var commitAction: (() -> Bitmap?)? = null
+
+  /**
+   * Applies the active mode's pending edits (pushing an undo snapshot) and returns the resulting
+   * bitmap, or null when nothing was pending.
+   */
+  fun commitPending(): Bitmap? = commitAction?.invoke()
 }

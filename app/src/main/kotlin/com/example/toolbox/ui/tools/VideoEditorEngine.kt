@@ -532,6 +532,35 @@ object VideoEditorEngine {
   }
 
   /**
+   * Returns `true` when an MP4 re-encode must force even output dimensions because the source
+   * dimensions are unknown ([metadata] is `null` / non-positive) or odd (e.g. 853×480).
+   */
+  fun needsEvenDimensionScale(metadata: VideoMetadata?): Boolean {
+    if (metadata == null) return true
+    val w = metadata.displayWidth
+    val h = metadata.displayHeight
+    return w <= 0 || h <= 0 || w % 2 != 0 || h % 2 != 0
+  }
+
+  /**
+   * Returns a user-facing reason why an Audio Only (M4A) export is impossible, or `null` when allowed.
+   */
+  fun m4aExportBlockReason(
+    metadata: VideoMetadata?,
+    editState: VideoEditState,
+    options: VideoExportOptions,
+  ): String? {
+    if (options.format != VideoExportFormat.M4A) return null
+    if (metadata != null && !metadata.hasAudio) {
+      return "This video has no audio track, so Audio Only (M4A) export is unavailable."
+    }
+    if (editState.isMuted) {
+      return "Cannot export Audio Only (M4A) while Mute Audio is enabled. Unmute audio in the Speed tab."
+    }
+    return null
+  }
+
+  /**
    * Computes post-rotation dimensions (`width` to `height`) before cropping/scaling.
    */
   fun computePostRotationDimensions(
@@ -714,8 +743,9 @@ object VideoEditorEngine {
         filters.add("crop=${px.width}:${px.height}:${px.x}:${px.y}")
       } else {
         val c = editState.cropRect.coerceNormalized()
-        val wExpr = String.format(Locale.US, "max(2,trunc(iw*%.4f/2)*2)", c.width)
-        val hExpr = String.format(Locale.US, "max(2,trunc(ih*%.4f/2)*2)", c.height)
+        // Single-quote comma-bearing expressions so FFmpeg never splits them into separate filter stages
+        val wExpr = String.format(Locale.US, "'max(2,trunc(iw*%.4f/2)*2)'", c.width)
+        val hExpr = String.format(Locale.US, "'max(2,trunc(ih*%.4f/2)*2)'", c.height)
         val xExpr = String.format(Locale.US, "trunc(iw*%.4f/2)*2", c.left)
         val yExpr = String.format(Locale.US, "trunc(ih*%.4f/2)*2", c.top)
         filters.add("crop=$wExpr:$hExpr:$xExpr:$yExpr")
@@ -735,7 +765,11 @@ object VideoEditorEngine {
         filters.add(
           "scale='max(2,trunc(min(1,min($maxDim/iw,$maxDim/ih))*iw/2)*2)':'max(2,trunc(min(1,min($maxDim/iw,$maxDim/ih))*ih/2)*2)'"
         )
-      } else if (filters.isNotEmpty() || editState.hasVisualReencodeChanges) {
+      } else if (
+        filters.isNotEmpty() ||
+        editState.hasVisualReencodeChanges ||
+        (options.format == VideoExportFormat.MP4 && needsEvenDimensionScale(metadata))
+      ) {
         // Guarantee even dimensions for hardware H.264 / YUV420p encoders
         filters.add("scale=trunc(iw/2)*2:trunc(ih/2)*2")
       }
@@ -787,6 +821,10 @@ object VideoEditorEngine {
       val outSec = editState.estimatedOutputDurationMs / 1000.0
       val fadeDur = min(0.5, outSec / 3.0)
       if (fadeDur >= 0.1) {
+        if (!editState.hasSpeedChanges) {
+          // Reset timestamps to 0 so fades align with output time even after -ss seeking at 1.0x
+          filters.add("setpts=PTS-STARTPTS")
+        }
         val fadeStr = String.format(Locale.US, "%.2f", fadeDur)
         val outStartStr = String.format(Locale.US, "%.2f", (outSec - fadeDur).coerceAtLeast(0.0))
         filters.add("fade=t=in:st=0:d=$fadeStr")
@@ -804,6 +842,12 @@ object VideoEditorEngine {
   fun buildAudioFilterStages(editState: VideoEditState): List<String> {
     if (editState.isMuted) return emptyList()
     val filters = mutableListOf<String>()
+
+    val outSecForFade = editState.estimatedOutputDurationMs / 1000.0
+    if (editState.fadeInOut && min(0.5, outSecForFade / 3.0) >= 0.1) {
+      // Reset audio timestamps to 0 so afade st=0 aligns with the trimmed output start
+      filters.add("asetpts=PTS-STARTPTS")
+    }
 
     if (editState.hasSpeedChanges) {
       var remaining = editState.playbackSpeed.coerceIn(0.25f, 4.0f).toDouble()
@@ -1146,32 +1190,63 @@ object VideoEditorEngine {
     }
   }
 
-  private fun stripVideoTrailerMetadata(file: File) {
+  private val ISO_BMFF_TRAILER_EXTENSIONS = setOf("mp4", "m4a", "m4v", "mov", "3gp")
+  private val FREE_BOX_TYPE = "free".toByteArray(Charsets.US_ASCII)
+
+  /** Location of a trailer block: [start] is where truncation should begin, [payloadOffset]/[payloadSize] the payload. */
+  private data class VideoTrailerLocation(val start: Long, val payloadOffset: Long, val payloadSize: Int)
+
+  /**
+   * Locates either a legacy raw trailer (`MAGIC + payload + size + MAGIC`) or the ISO-BMFF-safe
+   * variant wrapped in a top-level `free` box (`size(4, BE) + "free" + MAGIC + payload + size + MAGIC`).
+   */
+  private fun locateVideoTrailer(raf: RandomAccessFile): VideoTrailerLocation? {
     val magicBytes = VIDEO_METADATA_TRAILER_MAGIC.toByteArray(Charsets.US_ASCII)
     val footerLen = 4 + magicBytes.size
-    if (file.length() < footerLen + magicBytes.size) return
-    RandomAccessFile(file, "rw").use { raf ->
-      val len = raf.length()
-      raf.seek(len - footerLen)
-      val sizeBytes = ByteArray(4)
-      val tailMagic = ByteArray(magicBytes.size)
-      raf.readFully(sizeBytes)
-      raf.readFully(tailMagic)
-      if (!tailMagic.contentEquals(magicBytes)) return
-      val payloadSize = ByteBuffer.wrap(sizeBytes).order(ByteOrder.BIG_ENDIAN).int
-      val blockStart = len - footerLen - payloadSize - magicBytes.size
-      if (payloadSize in 0..65536 && blockStart >= 0L) {
-        raf.seek(blockStart)
-        val headMagic = ByteArray(magicBytes.size)
-        raf.readFully(headMagic)
-        if (headMagic.contentEquals(magicBytes)) {
-          raf.setLength(blockStart)
-        }
+    val len = raf.length()
+    if (len < footerLen + magicBytes.size) return null
+    raf.seek(len - footerLen)
+    val sizeBytes = ByteArray(4)
+    val tailMagic = ByteArray(magicBytes.size)
+    raf.readFully(sizeBytes)
+    raf.readFully(tailMagic)
+    if (!tailMagic.contentEquals(magicBytes)) return null
+    val payloadSize = ByteBuffer.wrap(sizeBytes).order(ByteOrder.BIG_ENDIAN).int
+    if (payloadSize !in 0..65536) return null
+    val blockStart = len - footerLen - payloadSize - magicBytes.size
+    if (blockStart < 0L) return null
+    raf.seek(blockStart)
+    val headMagic = ByteArray(magicBytes.size)
+    raf.readFully(headMagic)
+    if (!headMagic.contentEquals(magicBytes)) return null
+
+    var start = blockStart
+    if (blockStart >= 8L) {
+      raf.seek(blockStart - 8L)
+      val boxSizeBytes = ByteArray(4)
+      val boxType = ByteArray(4)
+      raf.readFully(boxSizeBytes)
+      raf.readFully(boxType)
+      val boxSize = ByteBuffer.wrap(boxSizeBytes).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xFFFFFFFFL
+      if (boxType.contentEquals(FREE_BOX_TYPE) && boxSize == len - (blockStart - 8L)) {
+        start = blockStart - 8L
       }
+    }
+    return VideoTrailerLocation(start = start, payloadOffset = blockStart + magicBytes.size, payloadSize = payloadSize)
+  }
+
+  private fun stripVideoTrailerMetadata(file: File) {
+    RandomAccessFile(file, "rw").use { raf ->
+      val loc = locateVideoTrailer(raf) ?: return
+      raf.setLength(loc.start)
     }
   }
 
-  private fun appendVideoTrailerMetadata(file: File, tags: VideoMetadataTags) {
+  /**
+   * Encodes the trailer bytes for [tags]. For ISO-BMFF containers ([wrapInFreeBox]) the block is
+   * wrapped in a valid top-level `free` box so strict MP4 parsers skip it instead of failing.
+   */
+  internal fun encodeVideoTrailer(tags: VideoMetadataTags, wrapInFreeBox: Boolean): ByteArray {
     val magicBytes = VIDEO_METADATA_TRAILER_MAGIC.toByteArray(Charsets.US_ASCII)
     val payloadBos = ByteArrayOutputStream()
     DataOutputStream(payloadBos).use { dos ->
@@ -1184,37 +1259,36 @@ object VideoEditorEngine {
       dos.writeUTF(tags.location)
     }
     val payload = payloadBos.toByteArray()
+    val block = ByteArrayOutputStream()
+    block.write(magicBytes)
+    block.write(payload)
+    block.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(payload.size).array())
+    block.write(magicBytes)
+    val raw = block.toByteArray()
+    if (!wrapInFreeBox) return raw
+    val boxed = ByteArrayOutputStream()
+    boxed.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(8 + raw.size).array())
+    boxed.write(FREE_BOX_TYPE)
+    boxed.write(raw)
+    return boxed.toByteArray()
+  }
+
+  private fun appendVideoTrailerMetadata(file: File, tags: VideoMetadataTags) {
+    val ext = file.extension.lowercase(Locale.ROOT)
+    val bytes = encodeVideoTrailer(tags, wrapInFreeBox = ext in ISO_BMFF_TRAILER_EXTENSIONS)
     RandomAccessFile(file, "rw").use { raf ->
       raf.seek(raf.length())
-      raf.write(magicBytes)
-      raf.write(payload)
-      val sizeBytes = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(payload.size).array()
-      raf.write(sizeBytes)
-      raf.write(magicBytes)
+      raf.write(bytes)
     }
   }
 
   private fun readVideoTrailerMetadata(file: File): VideoMetadataTags? {
-    val magicBytes = VIDEO_METADATA_TRAILER_MAGIC.toByteArray(Charsets.US_ASCII)
-    val footerLen = 4 + magicBytes.size
-    if (file.length() < footerLen + magicBytes.size) return null
     return try {
       RandomAccessFile(file, "r").use { raf ->
-        val len = raf.length()
-        raf.seek(len - footerLen)
-        val sizeBytes = ByteArray(4)
-        val tailMagic = ByteArray(magicBytes.size)
-        raf.readFully(sizeBytes)
-        raf.readFully(tailMagic)
-        if (!tailMagic.contentEquals(magicBytes)) return null
-        val payloadSize = ByteBuffer.wrap(sizeBytes).order(ByteOrder.BIG_ENDIAN).int
-        val blockStart = len - footerLen - payloadSize - magicBytes.size
-        if (payloadSize !in 1..65536 || blockStart < 0L) return null
-        raf.seek(blockStart)
-        val headMagic = ByteArray(magicBytes.size)
-        raf.readFully(headMagic)
-        if (!headMagic.contentEquals(magicBytes)) return null
-        val payload = ByteArray(payloadSize)
+        val loc = locateVideoTrailer(raf) ?: return null
+        if (loc.payloadSize <= 0) return null
+        raf.seek(loc.payloadOffset)
+        val payload = ByteArray(loc.payloadSize)
         raf.readFully(payload)
         DataInputStream(ByteArrayInputStream(payload)).use { dis ->
           VideoMetadataTags(
@@ -1273,7 +1347,7 @@ object VideoEditorEngine {
       } catch (_: Throwable) {}
     }
 
-    if (durationMs <= 0L || (width <= 0 && height <= 0)) {
+    if (durationMs <= 0L || width <= 0 || height <= 0) {
       try {
         val infoSession = FFprobeKit.getMediaInformation(file.absolutePath)
         val info = infoSession.mediaInformation
@@ -1306,7 +1380,8 @@ object VideoEditorEngine {
       } catch (_: Throwable) {}
     }
 
-    if (durationMs <= 0L && width <= 0 && height <= 0) {
+    if (width <= 0 || height <= 0) {
+      // No decodable video stream dimensions -> not an editable video
       return@withContext null
     }
 
@@ -1477,7 +1552,8 @@ object VideoEditorEngine {
       )
     }
 
-    if (editState.isMuted && options.format == VideoExportFormat.M4A) {
+    val m4aBlockReason = m4aExportBlockReason(metadata, editState, options)
+    if (m4aBlockReason != null) {
       return@withContext VideoExportResult(
         success = false,
         outputFile = null,
@@ -1485,7 +1561,7 @@ object VideoEditorEngine {
         usedFallback = false,
         elapsedMs = 0L,
         outputSizeBytes = 0L,
-        message = "Cannot export Audio Only (M4A) while Mute Audio is enabled.",
+        message = m4aBlockReason,
       )
     }
 

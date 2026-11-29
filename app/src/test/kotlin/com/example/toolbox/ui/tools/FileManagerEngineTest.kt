@@ -816,4 +816,46 @@ class FileManagerEngineTest {
     assertEquals("WAV", recordingItem.formatBadge)
     assertTrue(recordingItem.durationMs >= 1000L)
   }
+
+  @Test
+  fun symlinks_sameDirMoves_caseOnlyRenames_andDotfiles_behaveSafely() {
+    val realFolder = File(tempFolder.root, "RealWork").apply { mkdirs() }
+    val subFolder = File(realFolder, "Sub").apply { mkdirs() }
+    val protectedDoc = File(realFolder, "keep.txt").apply { writeText("do not delete") }
+
+    // 1. Symlink ancestor detection & symlink-safe delete (unlinks link without deleting target!)
+    val aliasLink = File(tempFolder.root, "AliasToWork")
+    java.nio.file.Files.createSymbolicLink(aliasLink.toPath(), realFolder.toPath())
+    assertTrue(FileManagerEngine.isSameOrDescendant(File(aliasLink, "Sub"), realFolder))
+    assertEquals(0, FileManagerEngine.copyMultipleFiles(listOf(realFolder), File(aliasLink, "Sub")))
+
+    val victimHolder = File(tempFolder.root, "VictimDir").apply { mkdirs() }
+    java.nio.file.Files.createSymbolicLink(File(victimHolder, "ext_link").toPath(), realFolder.toPath())
+    assertTrue(FileManagerEngine.deleteFileOrDirectory(victimHolder))
+    assertFalse(victimHolder.exists())
+    assertTrue("Deleting directory containing symlink must NOT delete external target files", protectedDoc.exists())
+
+    // Broken symlink deletion
+    val brokenLink = File(tempFolder.root, "broken_symlink")
+    java.nio.file.Files.createSymbolicLink(brokenLink.toPath(), File(tempFolder.root, "missing_target").toPath())
+    assertTrue(FileManagerEngine.deleteFileOrDirectory(brokenLink))
+    assertFalse(java.nio.file.Files.exists(brokenLink.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+
+    // 2. Moving a file into its own current directory must NOT rename it to "(moved 1)"
+    val sameDirFile = File(subFolder, "notes.txt").apply { writeText("hello") }
+    FileManagerEngine.moveMultipleFiles(listOf(sameDirFile), subFolder)
+    assertTrue(sameDirFile.exists())
+    assertFalse(File(subFolder, "notes (moved 1).txt").exists())
+
+    // 3. Case-only rename ("readme.txt" -> "README.txt")
+    val lowerFile = File(subFolder, "readme.txt").apply { writeText("case test") }
+    val renameRes = FileManagerEngine.renameFile(lowerFile, "README.txt")
+    assertTrue("Expected case-only rename to succeed", renameRes.isSuccess)
+    assertEquals("README.txt", renameRes.getOrThrow().name)
+
+    // 4. Hidden dotfile duplication keeps leading dot (".gitignore (copy)")
+    val dotFile = File(subFolder, ".gitignore").apply { writeText("build/\n") }
+    val dupDot = FileManagerEngine.duplicateFile(dotFile).getOrThrow()
+    assertTrue("Expected dotfile duplicate to start with .gitignore, got ${dupDot.name}", dupDot.name.startsWith(".gitignore"))
+  }
 }

@@ -378,7 +378,8 @@ fun TodoListScreen(
   // Schedule / Reschedule panel state
   var showSchedulePanel by remember { mutableStateOf(false) }
   var schedulingTaskId by remember { mutableStateOf<String?>(null) }
-  var scheduleStartMillis by remember { mutableLongStateOf(System.currentTimeMillis() + 3_600_000L) }
+  var scheduleStartMillis by remember { mutableStateOf<Long?>(null) }
+  var fallbackScheduleStartMillis by remember { mutableLongStateOf(System.currentTimeMillis() + 3_600_000L) }
   var scheduleRecurrenceRule by remember { mutableStateOf<TodoRecurrenceRule?>(null) }
   var selectedSchedulePreset by remember {
     mutableStateOf(TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr"))
@@ -479,7 +480,8 @@ fun TodoListScreen(
         schedulingTaskId = null
         isSchedulingBulk = false
         if (!hasPendingSchedule) {
-          scheduleStartMillis = System.currentTimeMillis() + 3_600_000L
+          fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
+          scheduleStartMillis = null
           scheduleRecurrenceRule = null
           selectedSchedulePreset = TodoRecurrenceRule(
             interval = 1,
@@ -565,6 +567,7 @@ fun TodoListScreen(
     syncAlarmsForTaskUpdate(previousTasks, updatedTasks)
     TodoListWidgets.saveUndoRedoHistory(context, undoStack, redoStack)
     TodoListWidgets.updateAllWidgets(context)
+    CalendarWidgets.updateAllWidgets(context)
   }
 
   fun applySnapshot(nextSnapshot: TodoHistorySnapshot) {
@@ -595,6 +598,7 @@ fun TodoListScreen(
     syncAlarmsForTaskUpdate(previousTasks, previousState.tasks)
     TodoListWidgets.saveUndoRedoHistory(context, undoStack, redoStack)
     TodoListWidgets.updateAllWidgets(context)
+    CalendarWidgets.updateAllWidgets(context)
   }
 
   fun redo() {
@@ -617,6 +621,7 @@ fun TodoListScreen(
     syncAlarmsForTaskUpdate(previousTasks, nextState.tasks)
     TodoListWidgets.saveUndoRedoHistory(context, undoStack, redoStack)
     TodoListWidgets.updateAllWidgets(context)
+    CalendarWidgets.updateAllWidgets(context)
   }
 
   fun completeTask(task: TodoItem) {
@@ -671,8 +676,8 @@ fun TodoListScreen(
   }
 
   fun openScheduleForTask(task: TodoItem) {
-    val defaultStart = task.scheduledAtMillis ?: (System.currentTimeMillis() + 3_600_000L)
-    scheduleStartMillis = defaultStart
+    fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
+    scheduleStartMillis = task.scheduledAtMillis
     scheduleRecurrenceRule = task.recurrenceRule
     selectedSchedulePreset = task.recurrenceRule?.takeIf { !it.isCustomConfigured }
       ?: TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr")
@@ -691,7 +696,7 @@ fun TodoListScreen(
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
       }
       haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-      val startMillis = scheduleStartMillis
+      val startMillis = scheduleStartMillis ?: fallbackScheduleStartMillis
       val recurrence = scheduleRecurrenceRule
       val newItem = TodoItem(
         title = trimmed,
@@ -706,6 +711,7 @@ fun TodoListScreen(
       Toast.makeText(context, "Scheduled for $label$repeatSuffix", Toast.LENGTH_SHORT).show()
       newTaskTitle = ""
       scheduleRecurrenceRule = null
+      scheduleStartMillis = null
       hasPendingSchedule = false
       showSchedulePanel = false
     } else {
@@ -724,7 +730,7 @@ fun TodoListScreen(
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
       }
       haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-      val startMillis = scheduleStartMillis
+      val startMillis = scheduleStartMillis ?: fallbackScheduleStartMillis
       val recurrence = scheduleRecurrenceRule
       val freshItem = TodoListEngine.instantiateSavedTask(
         savedTask = savedTask,
@@ -738,6 +744,7 @@ fun TodoListScreen(
       val repeatSuffix = recurrence?.let { " (${it.formatLabel()})" } ?: ""
       Toast.makeText(context, "Scheduled for $label$repeatSuffix", Toast.LENGTH_SHORT).show()
       scheduleRecurrenceRule = null
+      scheduleStartMillis = null
       hasPendingSchedule = false
       showSchedulePanel = false
     } else {
@@ -999,6 +1006,7 @@ fun TodoListScreen(
       repo.saveTasks(tasks)
       TodoListWidgets.saveUndoRedoHistory(context, undoStack, redoStack)
       TodoListWidgets.updateAllWidgets(context)
+      CalendarWidgets.updateAllWidgets(context)
     }
   }
 
@@ -1072,6 +1080,7 @@ fun TodoListScreen(
       repo.saveTasks(tasks)
       TodoListWidgets.saveUndoRedoHistory(context, undoStack, redoStack)
       TodoListWidgets.updateAllWidgets(context)
+      CalendarWidgets.updateAllWidgets(context)
     }
   }
 
@@ -1146,7 +1155,9 @@ fun TodoListScreen(
           onDragDelta(activeTaskId, consumed, pointerRootY = null)
         } else if (activeSubtaskId != null) {
           val parentTaskId = draggedSubtaskParentTaskId
-            ?: tasks.firstOrNull { task -> task.subtasks.any { it.id == activeSubtaskId } }?.id
+            ?: tasks.firstOrNull { task ->
+              flattenTodoSubTasks(task.subtasks).any { it.subtask.id == activeSubtaskId }
+            }?.id
           if (parentTaskId != null) {
             onDragSubTaskDelta(parentTaskId, activeSubtaskId, consumed, pointerRootY = null)
           } else {
@@ -1366,7 +1377,8 @@ fun TodoListScreen(
                   IconButton(
                     onClick = {
                       val firstScheduledTask = selectedItemsList.firstOrNull { it.scheduledAtMillis != null }
-                      scheduleStartMillis = firstScheduledTask?.scheduledAtMillis ?: (System.currentTimeMillis() + 3_600_000L)
+                      fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
+                      scheduleStartMillis = firstScheduledTask?.scheduledAtMillis
                       scheduleRecurrenceRule = firstScheduledTask?.recurrenceRule
                       selectedSchedulePreset = firstScheduledTask?.recurrenceRule?.takeIf { !it.isCustomConfigured }
                         ?: TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr")
@@ -1515,7 +1527,8 @@ fun TodoListScreen(
                         onClick = {
                           showOverflowMenu = false
                           val firstScheduledTask = selectedItemsList.firstOrNull { it.scheduledAtMillis != null }
-                          scheduleStartMillis = firstScheduledTask?.scheduledAtMillis ?: (System.currentTimeMillis() + 3_600_000L)
+                          fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
+                          scheduleStartMillis = firstScheduledTask?.scheduledAtMillis
                           scheduleRecurrenceRule = firstScheduledTask?.recurrenceRule
                           selectedSchedulePreset = firstScheduledTask?.recurrenceRule?.takeIf { !it.isCustomConfigured }
                             ?: TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr")
@@ -2011,8 +2024,8 @@ fun TodoListScreen(
                       schedulingTaskId = null
                       isSchedulingBulk = false
                       if (!hasPendingSchedule) {
-                        val defaultStart = System.currentTimeMillis() + 3_600_000L
-                        scheduleStartMillis = defaultStart
+                        fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
+                        scheduleStartMillis = null
                         scheduleRecurrenceRule = null
                         selectedSchedulePreset = TodoRecurrenceRule(
                           interval = 1,
@@ -2059,6 +2072,7 @@ fun TodoListScreen(
                 taskTitle = previewTitle,
                 isExistingScheduled = isExistingSched,
                 startMillis = scheduleStartMillis,
+                defaultStartMillis = fallbackScheduleStartMillis,
                 onStartMillisChange = { newStart ->
                   scheduleStartMillis = newStart
                 },
@@ -2076,11 +2090,12 @@ fun TodoListScreen(
                   }
                 },
                 onConfirmSchedule = {
+                  val resolvedStartMillis = scheduleStartMillis ?: fallbackScheduleStartMillis
                   when {
                     isSchedulingBulk -> {
                       scheduleSelectedTasks(
                         taskIds = selectedTaskIds,
-                        scheduledAtMillis = scheduleStartMillis,
+                        scheduledAtMillis = resolvedStartMillis,
                         scheduledEndMillis = null,
                         recurrenceRule = scheduleRecurrenceRule,
                       )
@@ -2090,7 +2105,7 @@ fun TodoListScreen(
                     taskToSchedule != null -> {
                       scheduleTask(
                         taskId = taskToSchedule.id,
-                        scheduledAtMillis = scheduleStartMillis,
+                        scheduledAtMillis = resolvedStartMillis,
                         scheduledEndMillis = null,
                         recurrenceRule = scheduleRecurrenceRule,
                       )
@@ -2100,6 +2115,9 @@ fun TodoListScreen(
                     else -> {
                       val trimmed = newTaskTitle.trim()
                       if (trimmed.isNotEmpty()) {
+                        if (scheduleStartMillis == null) {
+                          scheduleStartMillis = resolvedStartMillis
+                        }
                         hasPendingSchedule = true
                         addTask()
                       } else {
@@ -2107,9 +2125,10 @@ fun TodoListScreen(
                           notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scheduleStartMillis = resolvedStartMillis
                         hasPendingSchedule = true
                         showSchedulePanel = false
-                        val label = TodoListEngine.formatScheduleLabel(scheduleStartMillis, null)
+                        val label = TodoListEngine.formatScheduleLabel(resolvedStartMillis, null)
                         val repeatSuffix = scheduleRecurrenceRule?.let { " (${it.formatLabel()})" } ?: ""
                         Toast.makeText(context, "Scheduled for $label$repeatSuffix", Toast.LENGTH_SHORT).show()
                       }
@@ -2230,7 +2249,8 @@ private fun SwipeableTaskItem(
   onItemHeightMeasured: (Float) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val isSubtaskBeingDragged = draggedSubtaskId != null && task.subtasks.any { it.id == draggedSubtaskId }
+  val flattenedForDragCheck = remember(task.subtasks) { flattenTodoSubTasks(task.subtasks) }
+  val isSubtaskBeingDragged = draggedSubtaskId != null && flattenedForDragCheck.any { it.subtask.id == draggedSubtaskId }
   var isDragHandlePressed by remember { mutableStateOf(false) }
   val isSwipeEnabled = !isBeingDragged && !isSubtaskBeingDragged && !isEditingInline && !isDragHandlePressed && !isSelectionMode
 
@@ -2470,8 +2490,9 @@ private fun TaskCardContent(
     }
   }
 
-  val subtasksCount = task.subtasks.size
-  val completedSubtasksCount = task.subtasks.count { it.isCompleted }
+  val allFlattenedSubtasks = remember(task.subtasks) { flattenTodoSubTasks(task.subtasks) }
+  val subtasksCount = allFlattenedSubtasks.size
+  val completedSubtasksCount = allFlattenedSubtasks.count { it.subtask.isCompleted }
 
   Card(
     modifier = modifier
@@ -3617,9 +3638,10 @@ private fun SavedTaskSuggestionsList(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
           )
-          if (savedTask.subtasks.isNotEmpty()) {
+          val savedSubtaskCount = flattenTodoSubTasks(savedTask.subtasks).size
+          if (savedSubtaskCount > 0) {
             Text(
-              text = "${savedTask.subtasks.size} ${if (savedTask.subtasks.size == 1) "subtask" else "subtasks"}",
+              text = "$savedSubtaskCount ${if (savedSubtaskCount == 1) "subtask" else "subtasks"}",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -3634,25 +3656,6 @@ private fun SavedTaskSuggestionsList(
       }
     }
   }
-}
-
-private data class FlattenedTodoSubTask(
-  val subtask: TodoSubTask,
-  val depth: Int,
-)
-
-private fun flattenTodoSubTasks(
-  subtasks: List<TodoSubTask>,
-  depth: Int = 0,
-): List<FlattenedTodoSubTask> {
-  val result = mutableListOf<FlattenedTodoSubTask>()
-  for (sub in subtasks) {
-    result.add(FlattenedTodoSubTask(sub, depth))
-    if (sub.subtasks.isNotEmpty()) {
-      result.addAll(flattenTodoSubTasks(sub.subtasks, depth + 1))
-    }
-  }
-  return result
 }
 
 /**
@@ -4307,6 +4310,7 @@ private fun CompletedTaskCard(
   val haptic = LocalHapticFeedback.current
   var completedMenuExpanded by remember { mutableStateOf(false) }
   val completedActions = LocalTodoItemActions.current
+  val flattenedSubtasks = remember(task.subtasks) { flattenTodoSubTasks(task.subtasks) }
 
   Card(
     modifier = modifier
@@ -4316,7 +4320,7 @@ private fun CompletedTaskCard(
         onClick = {
           if (isSelectionMode) {
             onToggleSelect()
-          } else if (task.subtasks.isNotEmpty()) {
+          } else if (flattenedSubtasks.isNotEmpty()) {
             onToggleUncollapsed()
           }
         },
@@ -4393,7 +4397,7 @@ private fun CompletedTaskCard(
           modifier = Modifier.weight(1f),
         )
 
-        if (task.subtasks.isNotEmpty()) {
+        if (flattenedSubtasks.isNotEmpty()) {
           val caretRotation by animateFloatAsState(
             targetValue = if (isUncollapsed) 180f else 0f,
             animationSpec = tween(durationMillis = 250),
@@ -4419,7 +4423,7 @@ private fun CompletedTaskCard(
               horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
               Text(
-                text = "${task.subtasks.count { it.isCompleted }}/${task.subtasks.size}",
+                text = "${flattenedSubtasks.count { it.subtask.isCompleted }}/${flattenedSubtasks.size}",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -4500,7 +4504,7 @@ private fun CompletedTaskCard(
       }
 
       AnimatedVisibility(
-        visible = isUncollapsed && task.subtasks.isNotEmpty(),
+        visible = isUncollapsed && flattenedSubtasks.isNotEmpty(),
         enter = fadeIn(animationSpec = tween(250)) +
           slideInVertically(animationSpec = tween(250), initialOffsetY = { -it / 3 }) +
           expandVertically(animationSpec = tween(250)),
@@ -4514,13 +4518,19 @@ private fun CompletedTaskCard(
             .padding(start = 32.dp, bottom = 10.dp),
           verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          task.subtasks.forEach { subtask ->
+          flattenedSubtasks.forEach { (subtask, depth) ->
             Row(
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = (depth * 16).dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Icon(
-                imageVector = Icons.Default.CheckCircle,
+                imageVector = if (subtask.isCompleted) {
+                  Icons.Default.CheckCircle
+                } else {
+                  Icons.Default.RadioButtonUnchecked
+                },
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
                 modifier = Modifier.size(16.dp),
@@ -4529,7 +4539,7 @@ private fun CompletedTaskCard(
               Text(
                 text = subtask.title,
                 style = MaterialTheme.typography.bodySmall,
-                textDecoration = TextDecoration.LineThrough,
+                textDecoration = if (subtask.isCompleted) TextDecoration.LineThrough else null,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
               )
             }
@@ -5117,9 +5127,10 @@ private fun SavedTasksSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                   )
-                  if (savedTask.subtasks.isNotEmpty()) {
+                  val savedSubtaskCount = flattenTodoSubTasks(savedTask.subtasks).size
+                  if (savedSubtaskCount > 0) {
                     Text(
-                      text = "${savedTask.subtasks.size} subtasks",
+                      text = "$savedSubtaskCount ${if (savedSubtaskCount == 1) "subtask" else "subtasks"}",
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -5318,7 +5329,8 @@ private fun addCalendarOffset(baseMillis: Long, field: Int, amount: Int): Long {
 private fun ScheduleTaskPanel(
   taskTitle: String,
   isExistingScheduled: Boolean,
-  startMillis: Long,
+  startMillis: Long?,
+  defaultStartMillis: Long = System.currentTimeMillis() + 3_600_000L,
   onStartMillisChange: (Long) -> Unit,
   recurrenceRule: TodoRecurrenceRule? = null,
   onRecurrenceRuleChange: (TodoRecurrenceRule?) -> Unit = {},
@@ -5333,6 +5345,7 @@ private fun ScheduleTaskPanel(
   onUnschedule: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val displayStartMillis = startMillis ?: defaultStartMillis
   var showStartDatePicker by remember { mutableStateOf(false) }
   var showStartTimePicker by remember { mutableStateOf(false) }
   var showCustomRecurrenceDialog by remember { mutableStateOf(false) }
@@ -5379,9 +5392,9 @@ private fun ScheduleTaskPanel(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          val scheduleAnchorDay = CalendarDay.fromMillis(startMillis)
+          val scheduleAnchorDay = CalendarDay.fromMillis(displayStartMillis)
           val scheduleLabelText = TodoListEngine.formatScheduleLabel(
-            scheduledAtMillis = startMillis,
+            scheduledAtMillis = displayStartMillis,
             scheduledEndMillis = null,
           )
           val recurrenceSummary = recurrenceRule?.let { " • ${it.formatLabel(scheduleAnchorDay)}" } ?: ""
@@ -5506,7 +5519,7 @@ private fun ScheduleTaskPanel(
       }
 
       // Google Calendar-style Recurrence / Repeat Section
-      val activeAnchorDay = CalendarDay.fromMillis(startMillis)
+      val activeAnchorDay = CalendarDay.fromMillis(displayStartMillis)
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -5617,7 +5630,9 @@ private fun ScheduleTaskPanel(
             onClick = {
               onSelectedPresetChange(rule)
               onRecurrenceRuleChange(rule)
-              onStartMillisChange(rule.nextScheduledAtMillis(System.currentTimeMillis()))
+              if (startMillis == null) {
+                onStartMillisChange(rule.nextScheduledAtMillis(System.currentTimeMillis()))
+              }
             },
             shape = RoundedCornerShape(20.dp),
             label = {
@@ -5699,7 +5714,7 @@ private fun ScheduleTaskPanel(
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text = dateFormatter.format(Date(startMillis)),
+            text = dateFormatter.format(Date(displayStartMillis)),
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -5721,7 +5736,7 @@ private fun ScheduleTaskPanel(
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text = timeFormatter.format(Date(startMillis)),
+            text = timeFormatter.format(Date(displayStartMillis)),
             style = MaterialTheme.typography.labelMedium,
           )
         }
@@ -5793,7 +5808,7 @@ private fun ScheduleTaskPanel(
 
   if (showStartDatePicker) {
     val datePickerState = rememberDatePickerState(
-      initialSelectedDateMillis = localMillisToUtcDateMillis(startMillis),
+      initialSelectedDateMillis = localMillisToUtcDateMillis(displayStartMillis),
     )
     DatePickerDialog(
       onDismissRequest = { showStartDatePicker = false },
@@ -5802,7 +5817,7 @@ private fun ScheduleTaskPanel(
         TextButton(
           onClick = {
             datePickerState.selectedDateMillis?.let { utcMillis ->
-              onStartMillisChange(applyUtcDateToLocalMillis(utcMillis, startMillis))
+              onStartMillisChange(applyUtcDateToLocalMillis(utcMillis, displayStartMillis))
             }
             showStartDatePicker = false
           },
@@ -5825,7 +5840,7 @@ private fun ScheduleTaskPanel(
   }
 
   if (showStartTimePicker) {
-    val cal = remember(startMillis) { Calendar.getInstance().apply { timeInMillis = startMillis } }
+    val cal = remember(displayStartMillis) { Calendar.getInstance().apply { timeInMillis = displayStartMillis } }
     val timePickerState = rememberTimePickerState(
       initialHour = cal.get(Calendar.HOUR_OF_DAY),
       initialMinute = cal.get(Calendar.MINUTE),
@@ -5878,7 +5893,7 @@ private fun ScheduleTaskPanel(
       confirmButton = {
         Button(
           onClick = {
-            onStartMillisChange(applyHourMinuteToLocalMillis(timePickerState.hour, timePickerState.minute, startMillis))
+            onStartMillisChange(applyHourMinuteToLocalMillis(timePickerState.hour, timePickerState.minute, displayStartMillis))
             showStartTimePicker = false
           },
           shape = CircleShape,
@@ -5900,7 +5915,7 @@ private fun ScheduleTaskPanel(
   }
 
   if (showCustomRecurrenceDialog) {
-    val anchorDay = remember(startMillis) { CalendarDay.fromMillis(startMillis) }
+    val anchorDay = remember(displayStartMillis) { CalendarDay.fromMillis(displayStartMillis) }
     val initialCustomRule = remember(recurrenceRule, anchorDay) {
       recurrenceRule?.toCustomRecurrenceRule(anchorDay) ?: CustomRecurrenceRule.defaultForDay(anchorDay)
     }
@@ -5914,7 +5929,7 @@ private fun ScheduleTaskPanel(
       onConfirm = { customRule ->
         val todoRule = TodoRecurrenceRule.fromCustomRecurrenceRule(customRule)
         onRecurrenceRuleChange(todoRule)
-        onStartMillisChange(todoRule.alignStartMillisForSchedule(startMillis))
+        onStartMillisChange(todoRule.alignStartMillisForSchedule(displayStartMillis))
         showCustomRecurrenceDialog = false
       },
     )

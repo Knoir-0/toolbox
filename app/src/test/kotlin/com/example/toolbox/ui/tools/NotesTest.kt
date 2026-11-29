@@ -991,4 +991,89 @@ class NotesTest {
       assertEquals(0xFF000000.toInt(), borderDark and 0xFF000000.toInt())
     }
   }
+
+  @Test
+  fun directoryRoundTrip_preservesTrailingHashBodyLines_markdownBullets_andChecklistDuplicateIds() {
+    val tempDir = java.nio.file.Files.createTempDirectory("notes_audit_test").toFile()
+    try {
+      // 1. Unlabeled note ending in #pragma / #FF5733 must NOT lose its final body line
+      val codeNote = NoteItem(
+        id = "note_code",
+        title = "C Header Tips",
+        content = "Always guard headers\n#pragma",
+        labels = emptyList(),
+        isChecklist = false,
+      )
+      // 2. Plain-text Markdown bullet list note must stay isChecklist = false on reload
+      val markdownNote = NoteItem(
+        id = "note_md",
+        title = "Sprint Notes",
+        content = "- Ship audit fixes\n- Add regression tests",
+        labels = listOf("Work"),
+        isChecklist = false,
+      )
+      val notes = listOf(codeNote, markdownNote)
+      val assigned = NotesEngine.assignTextFileNames(notes)
+      NotesEngine.saveNotesToDirectory(notes, tempDir, assigned)
+
+      val reloaded = NotesEngine.loadNotesFromDirectory(
+        directory = tempDir,
+        metadataNotes = notes,
+        fileNameByNoteId = assigned,
+      )
+      val reloadedCode = reloaded.first { it.id == "note_code" }
+      assertEquals("Always guard headers\n#pragma", reloadedCode.content)
+      assertTrue(reloadedCode.labels.isEmpty())
+
+      val reloadedMd = reloaded.first { it.id == "note_md" }
+      assertFalse("Plain-text Markdown bullets must not mutate into checklist", reloadedMd.isChecklist)
+      assertEquals("- Ship audit fixes\n- Add regression tests", reloadedMd.content)
+
+      // 3. duplicateNote generates distinct checklist item UUIDs
+      val checklistOriginal = NoteItem(
+        id = "chk_orig",
+        title = "Packing",
+        isChecklist = true,
+        checklistItems = listOf(
+          NoteChecklistItem(id = "item_1", text = "Tent"),
+          NoteChecklistItem(id = "item_2", text = "Stakes", indentLevel = 1),
+        ),
+      )
+      val duplicatedList = NotesEngine.duplicateNote(listOf(checklistOriginal), "chk_orig", nowMs = 5000L)
+      val duplicated = duplicatedList.first { it.id != "chk_orig" }
+      assertEquals(2, duplicated.checklistItems.size)
+      assertTrue(duplicated.checklistItems[0].id != "item_1")
+      assertTrue(duplicated.checklistItems[1].id != "item_2")
+
+      // 4. applyChecklistSectionReorder in checked section preserves parent attachment of checked nested items
+      val mixedChecklist = NoteItem(
+        id = "chk_mixed",
+        title = "Tasks",
+        isChecklist = true,
+        checklistItems = listOf(
+          NoteChecklistItem(id = "pA", text = "Parent A", isChecked = false, indentLevel = 0),
+          NoteChecklistItem(id = "cA1", text = "Child A1", isChecked = true, indentLevel = 1),
+          NoteChecklistItem(id = "pB", text = "Parent B", isChecked = false, indentLevel = 0),
+          NoteChecklistItem(id = "d1", text = "Done 1", isChecked = true, indentLevel = 0),
+          NoteChecklistItem(id = "d2", text = "Done 2", isChecked = true, indentLevel = 0),
+        ),
+      )
+      val reorderedChecked = listOf(
+        mixedChecklist.checklistItems[1], // cA1 stays before top-level checked items while d2 and d1 swap
+        mixedChecklist.checklistItems[4], // d2
+        mixedChecklist.checklistItems[3], // d1
+      )
+      val afterReorder = NotesEngine.applyChecklistSectionReorder(
+        note = mixedChecklist,
+        reorderedSectionItems = reorderedChecked,
+        isCheckedSection = true,
+      )
+      val idxPA = afterReorder.checklistItems.indexOfFirst { it.id == "pA" }
+      val idxCA1 = afterReorder.checklistItems.indexOfFirst { it.id == "cA1" }
+      val idxPB = afterReorder.checklistItems.indexOfFirst { it.id == "pB" }
+      assertTrue("Checked child cA1 must stay attached under Parent A before Parent B", idxCA1 == idxPA + 1 && idxCA1 < idxPB)
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
 }

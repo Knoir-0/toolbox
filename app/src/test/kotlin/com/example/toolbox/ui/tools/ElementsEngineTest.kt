@@ -341,4 +341,21 @@ class ElementsEngineTest {
 
     ElementsWidgets.clearInMemoryStateForTesting()
   }
+
+  @Test
+  fun calculateMolarMass_preventsIntegerOverflowAndRejectsInvalidDecimalHydrateSplit() {
+    val overflow1 = PeriodicTableEngine.calculateMolarMass("(H50000)50000")
+    assertTrue("Expected integer overflow formula (H50000)50000 to return Error", overflow1 is MolarMassResult.Error)
+
+    val overflowZero = PeriodicTableEngine.calculateMolarMass("(H65536)65536")
+    assertTrue("Expected 2^32 wraparound formula (H65536)65536 to return Error", overflowZero is MolarMassResult.Error)
+
+    // Decimal stoichiometry Fe0.95O must either return Error or ~69.15 g/mol — never mis-split as Fe0 + 95O (~1520 g/mol)
+    val decimalRes = PeriodicTableEngine.calculateMolarMass("Fe0.95O")
+    if (decimalRes is MolarMassResult.Success) {
+      assertEquals(55.845 * 0.95 + 15.999, decimalRes.totalMolarMass, 0.2)
+    } else {
+      assertTrue(decimalRes is MolarMassResult.Error)
+    }
+  }
 }

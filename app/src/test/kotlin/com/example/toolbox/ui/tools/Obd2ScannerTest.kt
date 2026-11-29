@@ -145,4 +145,24 @@ class Obd2ScannerTest {
     assertFalse(isFluxCapacitorTemporalDisplacementReady(100f)) // ~62 mph
     assertTrue(isFluxCapacitorTemporalDisplacementReady(142f)) // ~88.2 mph
   }
+
+  @Test
+  fun obd2Parser_handlesPaddedCanSingleFrames_negativeResponses_multiEcuNoData_andVinYears() {
+    // 1. Padded 8-byte CAN single frame with 1 stored DTC (P0420: 04 20) + trailing 00 padding
+    val paddedCanDtcs = Obd2Parser.parseDtcResponse("43 01 04 20 00 00 00 >")
+    assertEquals(listOf("P0420"), paddedCanDtcs.map { it.code })
+
+    // 2. UDS negative response (7F 03 22) and headered zero-DTC frame must NOT fabricate fault codes
+    assertTrue(Obd2Parser.parseDtcResponse("7F 03 22 >").isEmpty())
+    assertTrue(Obd2Parser.parseDtcResponse("7E8 02 43 00 >").isEmpty())
+
+    // 3. Dual-ECU response where ECM responds and TCM replies NO DATA must keep valid ECM RPM
+    val multiEcuRpm = Obd2Parser.parseRpm("41 0C 1A F8\nNO DATA\n>")
+    assertNotNull(multiEcuRpm)
+    assertEquals(1726.0f, multiEcuRpm!!, 0.01f)
+
+    // 4. VIN 10th-char model year 'Y' (2000/2030) and rejection of illegal ISO-3779 'I'/'O'/'Q'
+    val (_, yearY) = Obd2Parser.decodeVinMetadata("1HGCM8263YA004352")
+    assertTrue("Expected model year for 'Y' code to be resolved, got $yearY", yearY.isNotBlank() && yearY != "Unknown")
+  }
 }

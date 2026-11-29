@@ -1704,6 +1704,25 @@ object PeriodicTableEngine {
     )
   }
 
+  private const val MAX_FORMULA_ATOM_COUNT = 1_000_000L
+
+  private val DIGIT_DOT_DIGIT_REGEX = Regex("""(\d+)\.(\d+)""")
+
+  /**
+   * Distinguishes non-stoichiometric decimal subscripts (e.g. `Fe0.95O`, `C6H12O6.5`) from ASCII
+   * hydrate separators (e.g. `CuSO4.5H2O`). A `digits.digits` run is treated as a decimal when the
+   * whole part is zero or when the fractional digits are not followed by a new formula term.
+   */
+  private fun looksLikeDecimalStoichiometry(formula: String): Boolean {
+    return DIGIT_DOT_DIGIT_REGEX.findAll(formula).any { match ->
+      val wholePart = match.groupValues[1]
+      val nextChar = formula.getOrNull(match.range.last + 1)
+      wholePart.all { it == '0' } ||
+        nextChar == null ||
+        !(nextChar.isUpperCase() || nextChar == '(' || nextChar == '[')
+    }
+  }
+
   /**
    * Parses a chemical formula (supporting nested parentheses/brackets, subscript digits `₀–₉`,
    * and hydrate middle dots `·` / `*`, e.g., `"H2O"`, `"C6H12O6"`, `"Ca(OH)2"`, `"CuSO4·5H2O"`)
@@ -1715,25 +1734,41 @@ object PeriodicTableEngine {
       return MolarMassResult.Error("Enter a chemical formula (e.g. H2O, C6H12O6, Ca(OH)2)")
     }
 
-    // Support hydrates separated by '.' or '·' (e.g., CuSO4.5H2O)
-    val parts = normalized.split('.', '·', '*')
-      .map { it.trim() }
-      .filter { it.isNotEmpty() }
+    if (
+      normalized.startsWith('.') ||
+      normalized.endsWith('.') ||
+      normalized.contains("..") ||
+      looksLikeDecimalStoichiometry(normalized)
+    ) {
+      return MolarMassResult.Error(
+        "Decimal stoichiometry is not supported; use whole-number subscripts or '·' for hydrates"
+      )
+    }
+
+    // Support hydrates separated by '·', '*', or unambiguous '.'
+    val rawParts = normalized.split('.', '·', '*')
+    if (rawParts.any { it.trim().isEmpty() }) {
+      return MolarMassResult.Error("Invalid chemical formula")
+    }
+    val parts = rawParts.map { it.trim() }
     if (parts.isEmpty()) {
       return MolarMassResult.Error("Invalid chemical formula")
     }
 
-    val totalCounts = linkedMapOf<ChemicalElement, Int>()
+    val totalCounts = linkedMapOf<ChemicalElement, Long>()
     for (part in parts) {
       var idx = 0
-      var leadingMultiplier = 1
+      var leadingMultiplier = 1L
       if (idx < part.length && part[idx].isDigit()) {
         val start = idx
         while (idx < part.length && part[idx].isDigit()) idx++
-        leadingMultiplier = part.substring(start, idx).toIntOrNull()
+        leadingMultiplier = part.substring(start, idx).toLongOrNull()
           ?: return MolarMassResult.Error("Multiplier too large in '$part'")
-        if (leadingMultiplier <= 0) {
+        if (leadingMultiplier <= 0L) {
           return MolarMassResult.Error("Formula multiplier must be positive")
+        }
+        if (leadingMultiplier > MAX_FORMULA_ATOM_COUNT) {
+          return MolarMassResult.Error("Multiplier too large in '$part'")
         }
       }
       val subFormula = part.substring(idx)
@@ -1745,7 +1780,15 @@ object PeriodicTableEngine {
         is FormulaTermParseResult.Error -> return MolarMassResult.Error(subResult.message)
         is FormulaTermParseResult.Success -> {
           for ((el, count) in subResult.counts) {
-            totalCounts[el] = (totalCounts[el] ?: 0) + count * leadingMultiplier
+            val scaled = count * leadingMultiplier
+            if (scaled > MAX_FORMULA_ATOM_COUNT) {
+              return MolarMassResult.Error("Atom count exceeds maximum limit ($MAX_FORMULA_ATOM_COUNT)")
+            }
+            val updated = (totalCounts[el] ?: 0L) + scaled
+            if (updated > MAX_FORMULA_ATOM_COUNT) {
+              return MolarMassResult.Error("Atom count exceeds maximum limit ($MAX_FORMULA_ATOM_COUNT)")
+            }
+            totalCounts[el] = updated
           }
         }
       }
@@ -1755,16 +1798,22 @@ object PeriodicTableEngine {
       return MolarMassResult.Error("No valid chemical elements found in '$rawFormula'")
     }
 
-    val totalMass = totalCounts.entries.sumOf { (el, count) -> el.atomicMass * count }
-    val totalAtoms = totalCounts.values.sum()
+    val totalAtomsLong = totalCounts.values.sum()
+    if (totalAtomsLong <= 0L || totalAtomsLong > MAX_FORMULA_ATOM_COUNT) {
+      return MolarMassResult.Error("Total atom count exceeds maximum limit ($MAX_FORMULA_ATOM_COUNT)")
+    }
+
+    val totalMass = totalCounts.entries.sumOf { (el, count) -> el.atomicMass * count.toDouble() }
+    val totalAtoms = totalAtomsLong.toInt()
     val components = totalCounts.entries
       .sortedBy { it.key.atomicNumber }
       .map { (el, count) ->
-        val sub = el.atomicMass * count
+        val countInt = count.toInt()
+        val sub = el.atomicMass * count.toDouble()
         val pct = if (totalMass > 0.0) (sub / totalMass) * 100.0 else 0.0
         MolarMassElementComponent(
           element = el,
-          count = count,
+          count = countInt,
           subtotalMass = sub,
           massPercentage = pct,
         )
@@ -1802,12 +1851,12 @@ object PeriodicTableEngine {
   }
 
   private sealed class FormulaTermParseResult {
-    data class Success(val counts: Map<ChemicalElement, Int>) : FormulaTermParseResult()
+    data class Success(val counts: Map<ChemicalElement, Long>) : FormulaTermParseResult()
     data class Error(val message: String) : FormulaTermParseResult()
   }
 
   private fun parseSingleFormulaTerm(formula: String): FormulaTermParseResult {
-    val stack = ArrayDeque<MutableMap<ChemicalElement, Int>>()
+    val stack = ArrayDeque<MutableMap<ChemicalElement, Long>>()
     stack.addLast(linkedMapOf())
     var i = 0
 
@@ -1826,13 +1875,16 @@ object PeriodicTableEngine {
           val numStart = i
           while (i < formula.length && formula[i].isDigit()) i++
           val groupMultiplier = if (i > numStart) {
-            formula.substring(numStart, i).toIntOrNull()
+            formula.substring(numStart, i).toLongOrNull()
               ?: return FormulaTermParseResult.Error("Subscript number too large")
           } else {
-            1
+            1L
           }
-          if (groupMultiplier <= 0) {
+          if (groupMultiplier <= 0L) {
             return FormulaTermParseResult.Error("Subscript must be at least 1")
+          }
+          if (groupMultiplier > MAX_FORMULA_ATOM_COUNT) {
+            return FormulaTermParseResult.Error("Subscript number too large")
           }
           val popped = stack.removeLast()
           if (popped.isEmpty()) {
@@ -1840,7 +1892,15 @@ object PeriodicTableEngine {
           }
           val top = stack.last()
           for ((el, count) in popped) {
-            top[el] = (top[el] ?: 0) + count * groupMultiplier
+            val scaled = count * groupMultiplier
+            if (scaled > MAX_FORMULA_ATOM_COUNT) {
+              return FormulaTermResultTooLarge()
+            }
+            val updated = (top[el] ?: 0L) + scaled
+            if (updated > MAX_FORMULA_ATOM_COUNT) {
+              return FormulaTermResultTooLarge()
+            }
+            top[el] = updated
           }
         }
         ch.isUpperCase() -> {
@@ -1854,16 +1914,23 @@ object PeriodicTableEngine {
           val numStart = i
           while (i < formula.length && formula[i].isDigit()) i++
           val count = if (i > numStart) {
-            formula.substring(numStart, i).toIntOrNull()
+            formula.substring(numStart, i).toLongOrNull()
               ?: return FormulaTermResultTooLarge()
           } else {
-            1
+            1L
           }
-          if (count <= 0) {
+          if (count <= 0L) {
             return FormulaTermParseResult.Error("Element count must be at least 1")
           }
+          if (count > MAX_FORMULA_ATOM_COUNT) {
+            return FormulaTermResultTooLarge()
+          }
           val top = stack.last()
-          top[element] = (top[element] ?: 0) + count
+          val updated = (top[element] ?: 0L) + count
+          if (updated > MAX_FORMULA_ATOM_COUNT) {
+            return FormulaTermResultTooLarge()
+          }
+          top[element] = updated
         }
         else -> {
           return FormulaTermParseResult.Error("Unexpected character '$ch' in formula")

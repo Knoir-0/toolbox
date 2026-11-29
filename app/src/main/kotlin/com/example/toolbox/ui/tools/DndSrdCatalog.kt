@@ -31,6 +31,7 @@ data class DndSpell(
 
   val notation: String
     get() {
+      if (diceCount <= 0) return modifier.toString()
       val base = "${diceCount}${dieType.label}"
       val modSuffix = when {
         modifier > 0 -> " + $modifier"
@@ -4551,8 +4552,8 @@ object DndSpellCatalog {
       school = "Martial Ranged",
       category = DndSpellCategory.WEAPONS,
       dieType = DieType.D4,
-      diceCount = 1,
-      modifier = 0,
+      diceCount = 0,
+      modifier = 1,
       damageType = "Piercing",
       description = "Damage: 1 Piercing • Properties: Ammunition (Range 25/100; Needle), Loading • Mastery: Vex • Weight: 1 lb. • Cost: 10 GP\nMastery (Vex): If you hit a creature with this weapon and deal damage to the creature, you have Advantage on your next attack roll against that creature before the end of your next turn.",
     ),

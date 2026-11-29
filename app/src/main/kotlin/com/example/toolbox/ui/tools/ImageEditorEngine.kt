@@ -260,8 +260,10 @@ fun updateCropWithHandle(
   if (handle == CropHandle.INSIDE) {
     val w = r - l
     val h = b - t
-    val newL = (l + deltaX).coerceIn(0f, 1f - w)
-    val newT = (t + deltaY).coerceIn(0f, 1f - h)
+    // Float spans can drift marginally above 1f (e.g. 1.00001f); clamp the upper bound so
+    // coerceIn never receives an empty range (which throws IllegalArgumentException).
+    val newL = (l + deltaX).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+    val newT = (t + deltaY).coerceIn(0f, (1f - h).coerceAtLeast(0f))
     return NormalizedRect(newL, newT, newL + w, newT + h)
   }
 
@@ -608,6 +610,24 @@ fun calculateTiltScaleFactor(
 }
 
 /**
+ * Reference canvas height (in px) against which annotation font sizes are expressed. Both the
+ * live [DrawingCanvasOverlay] preview and [BitmapOperations.renderAnnotations] scale text by
+ * `height / ANNOTATION_REFERENCE_HEIGHT` so exported text matches the on-screen proportions.
+ */
+const val ANNOTATION_REFERENCE_HEIGHT = 600f
+
+/** Background padding (in reference units) around annotation text. */
+const val ANNOTATION_PADDING_UNITS = 12f
+
+/** Height-relative annotation scale shared by preview and export. */
+fun annotationScaleForHeight(height: Float): Float =
+  if (height > 0f) height / ANNOTATION_REFERENCE_HEIGHT else 0f
+
+/** Annotation text size in px for a canvas/bitmap of [height] px. */
+fun annotationTextSizePx(fontSizeSp: Float, height: Float): Float =
+  fontSizeSp * annotationScaleForHeight(height)
+
+/**
  * Bitmap image manipulation operations: Cropping, Rotating, Tilting, Drawing, and Filters.
  */
 object BitmapOperations {
@@ -636,16 +656,16 @@ object BitmapOperations {
     flipVertical: Boolean = false,
   ): Bitmap {
     val matrix = Matrix()
+    // Rotate first, then flip in the rotated (on-screen) frame so "Flip H" always mirrors
+    // the image horizontally as the user sees it, even after a 90° rotation.
+    if (degrees != 0f) {
+      matrix.postRotate(degrees)
+    }
     if (flipHorizontal || flipVertical) {
       matrix.postScale(
         if (flipHorizontal) -1f else 1f,
         if (flipVertical) -1f else 1f,
-        source.width / 2f,
-        source.height / 2f,
       )
-    }
-    if (degrees != 0f) {
-      matrix.postRotate(degrees)
     }
     return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
   }
@@ -684,7 +704,8 @@ object BitmapOperations {
       val maxDim = maxOf(w, h)
       val cameraDist = -(maxDim / 72f) * 8f
       camera.setLocation(0f, 0f, cameraDist)
-      camera.rotateX(-verticalTilt)
+      // Matches the sign of Compose graphicsLayer.rotationX used by the live preview.
+      camera.rotateX(verticalTilt)
       camera.rotateY(horizontalTilt)
       if (tiltAngle != 0f) {
         camera.rotateZ(-tiltAngle)
@@ -744,13 +765,13 @@ object BitmapOperations {
     if (annotations.isEmpty()) return source
     val output = source.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = Canvas(output)
-    val scale = max(source.width, source.height) / 1000f
+    val scale = annotationScaleForHeight(source.height.toFloat())
 
     annotations.forEach { ann ->
       val textPaint = Paint().apply {
         isAntiAlias = true
         color = ann.color.toArgb()
-        textSize = ann.fontSizeSp * scale * 1.8f
+        textSize = annotationTextSizePx(ann.fontSizeSp, source.height.toFloat())
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
       }
@@ -761,7 +782,7 @@ object BitmapOperations {
       if (ann.hasBackground) {
         val bounds = AndroidRect()
         textPaint.getTextBounds(ann.text, 0, ann.text.length, bounds)
-        val pad = 14f * scale
+        val pad = ANNOTATION_PADDING_UNITS * scale
         val bgPaint = Paint().apply {
           isAntiAlias = true
           color = AndroidColor.argb(160, 0, 0, 0)
@@ -994,7 +1015,7 @@ data class ImageEditSnapshot(
 )
 
 /**
- * Reads and writes image metadata (EXIF attributes + lossless binary metadata trailer for PNG/WebP/JVM).
+ * Reads and writes image metadata (EXIF attributes + lossless binary metadata trailer for JPEG/PNG/JVM; WebP uses EXIF only).
  */
 object ImageMetadataOperations {
 
@@ -1208,7 +1229,7 @@ object ImageMetadataOperations {
         // ExifInterface may throw on unsupported container formats or in JVM unit tests
       }
 
-      if (!clean.isEmpty) {
+      if (!clean.isEmpty && supportsRawTrailer(file)) {
         appendTrailerMetadata(file, clean)
       }
       true
@@ -1216,6 +1237,14 @@ object ImageMetadataOperations {
       false
     }
   }
+
+  /**
+   * Whether raw trailer bytes may be appended after the image payload. WebP is a RIFF container
+   * whose header declares the total file size, so appended bytes make strict decoders reject the
+   * file; its metadata is stored via EXIF only.
+   */
+  fun supportsRawTrailer(file: File): Boolean =
+    !file.extension.equals("webp", ignoreCase = true)
 
   private fun stripTrailerMetadata(file: File) {
     val magicBytes = TRAILER_MAGIC.toByteArray(Charsets.US_ASCII)

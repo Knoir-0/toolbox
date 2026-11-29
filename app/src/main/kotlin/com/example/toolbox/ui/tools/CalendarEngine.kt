@@ -375,6 +375,8 @@ data class CalendarDay(
     return cal.timeInMillis
   }
 
+  fun toUtcMidnightMillis(): Long = CalendarEngine.calendarDayToUtcMidnightMillis(this)
+
   fun withTime(hourOfDay: Int, minute: Int): Long {
     val cal = Calendar.getInstance()
     cal.set(Calendar.YEAR, year)
@@ -543,19 +545,36 @@ data class CalendarEvent(
     if (!isRecurring) {
       return startMillis - leadMillis
     }
-    val initialTrigger = startMillis - leadMillis
-    if (
-      notifiedTriggerMillis != initialTrigger &&
-      initialTrigger >= nowMillis - 60_000L &&
-      CalendarEngine.occurrenceForDay(this, startDay) != null
-    ) {
-      return initialTrigger
+    val initialOccStart = CalendarEngine.occurrenceStartMillisForDay(this, startDay)
+    if (initialOccStart != null) {
+      val initialTrigger = initialOccStart - leadMillis
+      if (notifiedTriggerMillis != initialTrigger && initialTrigger >= nowMillis - 60_000L) {
+        return initialTrigger
+      }
     }
+
+    val isYearlyPattern = customRecurrence?.frequency == CustomRecurrenceFrequency.YEAR ||
+      (customRecurrence == null && recurrence == CalendarRecurrence.YEARLY)
+    if (isYearlyPattern) {
+      val minSearchYear = maxOf(startDay.year, CalendarDay.fromMillis(nowMillis).year - 1)
+      for (yearOffset in 0..16) {
+        val candidateYear = minSearchYear + yearOffset
+        if (startDay.dayOfMonth > CalendarEngine.daysInMonth(candidateYear, startDay.month)) continue
+        val candidateDay = CalendarDay(candidateYear, startDay.month, startDay.dayOfMonth)
+        val occStart = CalendarEngine.occurrenceStartMillisForDay(this, candidateDay) ?: continue
+        val candidateTrigger = occStart - leadMillis
+        if (notifiedTriggerMillis != candidateTrigger && candidateTrigger >= nowMillis - 60_000L) {
+          return candidateTrigger
+        }
+      }
+      return null
+    }
+
     val searchStartDay = maxOf(startDay, CalendarDay.fromMillis(nowMillis).plusDays(-1))
-    for (offset in 0..730) {
+    for (offset in 0..2928) {
       val candidateDay = searchStartDay.plusDays(offset)
-      val occ = CalendarEngine.occurrenceForDay(this, candidateDay) ?: continue
-      val candidateTrigger = occ.instanceStartMillis - leadMillis
+      val occStart = CalendarEngine.occurrenceStartMillisForDay(this, candidateDay) ?: continue
+      val candidateTrigger = occStart - leadMillis
       if (notifiedTriggerMillis != candidateTrigger && candidateTrigger >= nowMillis - 60_000L) {
         return candidateTrigger
       }
@@ -1159,6 +1178,55 @@ object CalendarEngine {
     return activeProjected + completedProjected
   }
 
+  private fun matchesPresetOccurrenceStartDay(
+    eventStartDay: CalendarDay,
+    candStartDay: CalendarDay,
+    recurrence: CalendarRecurrence,
+  ): Boolean {
+    if (candStartDay < eventStartDay) return false
+    if (candStartDay == eventStartDay) return true
+    val diffDays = daysBetween(eventStartDay, candStartDay)
+    if (diffDays <= 0) return false
+    return when (recurrence) {
+      CalendarRecurrence.NONE -> false
+      CalendarRecurrence.DAILY -> true
+      CalendarRecurrence.WEEKLY -> diffDays % 7 == 0
+      CalendarRecurrence.BIWEEKLY -> diffDays % 14 == 0
+      CalendarRecurrence.WEEKDAYS -> !candStartDay.isWeekend
+      CalendarRecurrence.MONTHLY -> candStartDay.dayOfMonth == eventStartDay.dayOfMonth
+      CalendarRecurrence.YEARLY ->
+        candStartDay.month == eventStartDay.month && candStartDay.dayOfMonth == eventStartDay.dayOfMonth
+    }
+  }
+
+  /**
+   * If [candidateStartDay] is the start day of a concrete occurrence of [event] (ignoring Day 2+
+   * continuation days of multi-day spans), returns that occurrence's start timestamp in millis;
+   * otherwise returns `null`.
+   */
+  fun occurrenceStartMillisForDay(
+    event: CalendarEvent,
+    candidateStartDay: CalendarDay,
+  ): Long? {
+    val eventStartDay = event.startDay
+    if (candidateStartDay < eventStartDay) return null
+    val isMatch = when {
+      event.isPreExpandedInstance -> candidateStartDay == eventStartDay
+      event.customRecurrence != null ->
+        CustomRecurrenceEngine.matchesOccurrenceStartDay(eventStartDay, candidateStartDay, event.customRecurrence)
+      event.recurrence != CalendarRecurrence.NONE ->
+        matchesPresetOccurrenceStartDay(eventStartDay, candidateStartDay, event.recurrence)
+      else -> candidateStartDay == eventStartDay
+    }
+    if (!isMatch) return null
+    if (event.isAllDay) return candidateStartDay.toStartOfDayMillis()
+    val startCal = Calendar.getInstance().apply { timeInMillis = event.startMillis }
+    return candidateStartDay.withTime(
+      startCal.get(Calendar.HOUR_OF_DAY),
+      startCal.get(Calendar.MINUTE),
+    )
+  }
+
   /**
    * Determines whether [event] occurs on [day] (taking into account multi-day spans and [CalendarRecurrence]).
    * If it occurs, returns its [CalendarEventOccurrence] for [day]; otherwise `null`.
@@ -1176,17 +1244,18 @@ object CalendarEngine {
     // Pre-expanded device calendar instances match only their concrete [eventStartDay..eventEndDay]
     if (event.isPreExpandedInstance) {
       if (day !in eventStartDay..eventEndDay) return null
+      val occAnchorStart = eventStartDay.withTime(startHour, startMinute)
       val instStart = if (event.isAllDay || day > eventStartDay) {
         day.toStartOfDayMillis()
       } else {
-        day.withTime(startHour, startMinute)
+        occAnchorStart
       }
       val instEnd = if (event.isAllDay) {
         day.toEndOfDayMillis()
       } else if (day < eventEndDay) {
         day.toEndOfDayMillis()
       } else {
-        (instStart + duration).coerceAtMost(day.toEndOfDayMillis())
+        (occAnchorStart + duration).coerceIn(instStart, day.toEndOfDayMillis())
       }
       return CalendarEventOccurrence(
         event = event,
@@ -1196,10 +1265,11 @@ object CalendarEngine {
       )
     }
 
+    val daySpan = daysBetween(eventStartDay, eventEndDay).coerceIn(0, 14)
+
     // Custom recurrence rule evaluation (intervals, weekday selection, monthly patterns, UNTIL & COUNT)
     val customRule = event.customRecurrence
     if (customRule != null) {
-      val daySpan = daysBetween(eventStartDay, eventEndDay).coerceIn(0, 14)
       var matchedOccStartDay: CalendarDay? = null
       for (offset in 0..daySpan) {
         val candStartDay = day.plusDays(-offset)
@@ -1211,17 +1281,18 @@ object CalendarEngine {
       }
       val occStartDay = matchedOccStartDay ?: return null
       val occEndDay = occStartDay.plusDays(daySpan)
+      val occAnchorStart = occStartDay.withTime(startHour, startMinute)
       val instStart = if (event.isAllDay || day > occStartDay) {
         day.toStartOfDayMillis()
       } else {
-        day.withTime(startHour, startMinute)
+        occAnchorStart
       }
       val instEnd = if (event.isAllDay) {
         day.toEndOfDayMillis()
       } else if (day < occEndDay) {
         day.toEndOfDayMillis()
       } else {
-        (instStart + duration).coerceAtMost(day.toEndOfDayMillis())
+        (occAnchorStart + duration).coerceIn(instStart, day.toEndOfDayMillis())
       }
       return CalendarEventOccurrence(
         event = event,
@@ -1233,17 +1304,18 @@ object CalendarEngine {
 
     // Direct match within initial [eventStartDay..eventEndDay]
     if (day in eventStartDay..eventEndDay) {
+      val occAnchorStart = eventStartDay.withTime(startHour, startMinute)
       val instStart = if (event.isAllDay || day > eventStartDay) {
         day.toStartOfDayMillis()
       } else {
-        day.withTime(startHour, startMinute)
+        occAnchorStart
       }
       val instEnd = if (event.isAllDay) {
         day.toEndOfDayMillis()
       } else if (day < eventEndDay) {
         day.toEndOfDayMillis()
       } else {
-        (instStart + duration).coerceAtMost(day.toEndOfDayMillis())
+        (occAnchorStart + duration).coerceIn(instStart, day.toEndOfDayMillis())
       }
       return CalendarEventOccurrence(
         event = event,
@@ -1253,33 +1325,33 @@ object CalendarEngine {
       )
     }
 
-    // Check recurrence rules for days after eventStartDay
+    // Check preset recurrence rules (including multi-day 0..daySpan spans) for days after eventStartDay
     if (event.recurrence == CalendarRecurrence.NONE) return null
 
-    val daysBetween = daysBetween(eventStartDay, day)
-    if (daysBetween <= 0) return null
-
-    val matchesRecurrence = when (event.recurrence) {
-      CalendarRecurrence.NONE -> false
-      CalendarRecurrence.DAILY -> true
-      CalendarRecurrence.WEEKLY -> daysBetween % 7 == 0
-      CalendarRecurrence.BIWEEKLY -> daysBetween % 14 == 0
-      CalendarRecurrence.WEEKDAYS -> !day.isWeekend
-      CalendarRecurrence.MONTHLY -> day.dayOfMonth == eventStartDay.dayOfMonth
-      CalendarRecurrence.YEARLY -> day.month == eventStartDay.month && day.dayOfMonth == eventStartDay.dayOfMonth
+    var matchedOccStartDay: CalendarDay? = null
+    for (offset in 0..daySpan) {
+      val candStartDay = day.plusDays(-offset)
+      if (candStartDay < eventStartDay) break
+      if (matchesPresetOccurrenceStartDay(eventStartDay, candStartDay, event.recurrence)) {
+        matchedOccStartDay = candStartDay
+        break
+      }
     }
+    val occStartDay = matchedOccStartDay ?: return null
+    val occEndDay = occStartDay.plusDays(daySpan)
+    val occAnchorStart = occStartDay.withTime(startHour, startMinute)
 
-    if (!matchesRecurrence) return null
-
-    val instStart = if (event.isAllDay) {
+    val instStart = if (event.isAllDay || day > occStartDay) {
       day.toStartOfDayMillis()
     } else {
-      day.withTime(startHour, startMinute)
+      occAnchorStart
     }
     val instEnd = if (event.isAllDay) {
       day.toEndOfDayMillis()
+    } else if (day < occEndDay) {
+      day.toEndOfDayMillis()
     } else {
-      (instStart + duration).coerceAtMost(day.toEndOfDayMillis())
+      (occAnchorStart + duration).coerceIn(instStart, day.toEndOfDayMillis())
     }
 
     return CalendarEventOccurrence(
@@ -1627,6 +1699,50 @@ object CalendarEngine {
     return startUtc to endUtc
   }
 
+  /**
+   * Converts a local [CalendarDay] to `00:00:00.000` UTC milliseconds for Material 3 `DatePicker` state,
+   * avoiding the 1-day-earlier shift in `UTC+` timezones when passing local start-of-day millis.
+   */
+  fun calendarDayToUtcMidnightMillis(day: CalendarDay): Long {
+    return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+      clear()
+      set(day.year, (day.month - 1).coerceIn(0, 11), day.dayOfMonth, 0, 0, 0)
+    }.timeInMillis
+  }
+
+  /**
+   * Converts a Material 3 `DatePicker` UTC midnight timestamp back to a [CalendarDay].
+   */
+  fun utcMidnightMillisToCalendarDay(utcMillis: Long): CalendarDay {
+    val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+      timeInMillis = utcMillis
+    }
+    return CalendarDay(
+      year = utcCal.get(Calendar.YEAR),
+      month = utcCal.get(Calendar.MONTH) + 1,
+      dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH),
+    )
+  }
+
+  /** Alias of [calendarDayToUtcMidnightMillis] named for its Material 3 `DatePicker` use site. */
+  fun calendarDayToDatePickerUtcMillis(day: CalendarDay): Long = calendarDayToUtcMidnightMillis(day)
+
+  /** Alias of [utcMidnightMillisToCalendarDay] named for its Material 3 `DatePicker` use site. */
+  fun datePickerUtcMillisToCalendarDay(utcMillis: Long): CalendarDay = utcMidnightMillisToCalendarDay(utcMillis)
+
+  /**
+   * Moves a multi-day event's end day when its start day changes from [previousStartDay] to
+   * [newStartDay], preserving the original span in days (never earlier than [newStartDay]).
+   */
+  fun shiftEndDayPreservingSpan(
+    previousStartDay: CalendarDay,
+    previousEndDay: CalendarDay,
+    newStartDay: CalendarDay,
+  ): CalendarDay {
+    val spanDays = daysBetween(previousStartDay, previousEndDay).coerceAtLeast(0)
+    return if (spanDays == 0) newStartDay else newStartDay.plusDays(spanDays)
+  }
+
   fun toRruleString(event: CalendarEvent): String? {
     val custom = event.customRecurrence
     if (custom != null) {
@@ -1702,8 +1818,7 @@ object CalendarEngine {
    * Exports a list of [CalendarEvent]s into a standard RFC 5545 iCalendar (`.ics`) string.
    */
   fun exportEventsToIcs(events: List<CalendarEvent>): String {
-    val utcFormat = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US)
-    val dateOnlyFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
+    val localDateTimeFormat = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US)
     return buildString {
       appendLine("BEGIN:VCALENDAR")
       appendLine("VERSION:2.0")
@@ -1714,12 +1829,29 @@ object CalendarEngine {
         appendLine("UID:${event.id}@toolbox.local")
         appendLine("SUMMARY:${escapeIcsText(event.title)}")
         if (event.isAllDay) {
-          appendLine("DTSTART;VALUE=DATE:${dateOnlyFormat.format(Date(event.startMillis))}")
-          val nextDayMillis = event.startDay.plusDays(1).toStartOfDayMillis()
-          appendLine("DTEND;VALUE=DATE:${dateOnlyFormat.format(Date(nextDayMillis))}")
+          val startDay = event.startDay
+          val exclusiveEndDay = maxOf(startDay, event.endDay).plusDays(1)
+          appendLine(
+            "DTSTART;VALUE=DATE:${
+              String.format(Locale.US, "%04d%02d%02d", startDay.year, startDay.month, startDay.dayOfMonth)
+            }"
+          )
+          appendLine(
+            "DTEND;VALUE=DATE:${
+              String.format(
+                Locale.US,
+                "%04d%02d%02d",
+                exclusiveEndDay.year,
+                exclusiveEndDay.month,
+                exclusiveEndDay.dayOfMonth,
+              )
+            }"
+          )
         } else {
-          appendLine("DTSTART:${utcFormat.format(Date(event.startMillis))}")
-          appendLine("DTEND:${utcFormat.format(Date(maxOf(event.startMillis + 900_000L, event.endMillis)))}")
+          appendLine("DTSTART:${localDateTimeFormat.format(Date(event.startMillis))}")
+          appendLine(
+            "DTEND:${localDateTimeFormat.format(Date(maxOf(event.startMillis + 900_000L, event.endMillis)))}"
+          )
         }
         if (event.description.isNotBlank()) {
           appendLine("DESCRIPTION:${escapeIcsText(event.description)}")
@@ -1745,7 +1877,8 @@ object CalendarEngine {
   fun importEventsFromIcs(icsContent: String): List<CalendarEvent> {
     if (icsContent.isBlank()) return emptyList()
     val results = mutableListOf<CalendarEvent>()
-    val lines = icsContent.lines().map { it.trim() }
+    val unfolded = icsContent.replace(Regex("\\r?\\n[ \\t]"), "")
+    val lines = unfolded.lines().map { it.trim() }
 
     var inEvent = false
     var uid = ""
@@ -1754,6 +1887,7 @@ object CalendarEngine {
     var location = ""
     var startMillis: Long? = null
     var endMillis: Long? = null
+    var endIsDateOnly = false
     var isAllDay = false
     var category = CalendarCategory.PERSONAL
     var color: CalendarEventColor? = null
@@ -1769,6 +1903,7 @@ object CalendarEngine {
           location = ""
           startMillis = null
           endMillis = null
+          endIsDateOnly = false
           isAllDay = false
           category = CalendarCategory.PERSONAL
           color = null
@@ -1777,8 +1912,23 @@ object CalendarEngine {
         line.equals("END:VEVENT", ignoreCase = true) -> {
           if (inEvent && summary.isNotBlank() && startMillis != null) {
             val resolvedStart = startMillis!!
-            val resolvedEnd = endMillis?.takeIf { it >= resolvedStart }
-              ?: (resolvedStart + if (isAllDay) 86_400_000L else 3_600_000L)
+            val resolvedEnd = if (isAllDay) {
+              val startDay = CalendarDay.fromMillis(resolvedStart)
+              when {
+                endMillis != null && endIsDateOnly -> {
+                  val exclusiveEndDay = CalendarDay.fromMillis(endMillis!!)
+                  maxOf(startDay, exclusiveEndDay.plusDays(-1)).toEndOfDayMillis()
+                }
+                endMillis != null -> {
+                  maxOf(startDay.toEndOfDayMillis(), endMillis!!)
+                }
+                else -> {
+                  startDay.toEndOfDayMillis()
+                }
+              }
+            } else {
+              endMillis?.takeIf { it >= resolvedStart } ?: (resolvedStart + 3_600_000L)
+            }
             val resolvedColor = color ?: category.defaultColorSwatch
             val (parsedRecurrence, parsedCustomRecurrence) = CustomRecurrenceEngine.parseRrule(
               rrule = rawRrule,
@@ -1826,6 +1976,7 @@ object CalendarEngine {
                 val parsed = parseIcsDateTime(rawVal, rawKey.contains("VALUE=DATE"))
                 if (parsed != null) {
                   endMillis = parsed.first
+                  endIsDateOnly = parsed.second
                 }
               }
               "RRULE" -> {
@@ -1840,14 +1991,20 @@ object CalendarEngine {
   }
 
   private fun parseIcsDateTime(value: String, forceDateOnly: Boolean): Pair<Long, Boolean>? {
-    val clean = value.trim().removeSuffix("Z")
+    val trimmed = value.trim()
+    val isUtc = trimmed.endsWith("Z", ignoreCase = true)
+    val clean = if (isUtc) trimmed.dropLast(1) else trimmed
     return try {
       if (forceDateOnly || clean.length == 8) {
         val sdf = SimpleDateFormat("yyyyMMdd", Locale.US)
         val date = sdf.parse(clean.take(8)) ?: return null
-        date.time to true
+        CalendarDay.fromMillis(date.time).toStartOfDayMillis() to true
       } else {
-        val sdf = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US)
+        val sdf = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US).apply {
+          if (isUtc) {
+            timeZone = TimeZone.getTimeZone("UTC")
+          }
+        }
         val date = sdf.parse(clean.take(15)) ?: return null
         date.time to false
       }
@@ -1864,12 +2021,15 @@ object CalendarEngine {
       .replace(";", "\\;")
   }
 
+  private val ICS_UNESCAPE_REGEX = Regex("""\\([\\;,nN])""")
+
   private fun unescapeIcsText(text: String): String {
-    return text
-      .replace("\\n", "\n")
-      .replace("\\,", ",")
-      .replace("\\;", ";")
-      .replace("\\\\", "\\")
+    return ICS_UNESCAPE_REGEX.replace(text) { match ->
+      when (val ch = match.groupValues[1]) {
+        "n", "N" -> "\n"
+        else -> ch
+      }
+    }
   }
 
   /**
@@ -1918,6 +2078,7 @@ object CalendarNotificationHelper {
   const val EXTRA_EVENT_TITLE = "extra_calendar_event_title"
   const val EXTRA_EVENT_SUMMARY = "extra_calendar_event_summary"
   const val EXTRA_TRIGGER_MILLIS = "extra_calendar_trigger_millis"
+  const val MAX_SCHEDULED_EVENT_ALARMS = 100
 
   private val scheduledAlarmEventIds: MutableSet<String> =
     Collections.synchronizedSet(mutableSetOf())
@@ -2054,6 +2215,7 @@ object CalendarNotificationHelper {
     )
 
     val safeTrigger = maxOf(now + 500L, triggerAt)
+    var scheduled = false
     try {
       val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         alarmManager.canScheduleExactAlarms()
@@ -2067,14 +2229,20 @@ object CalendarNotificationHelper {
       } else {
         alarmManager.setExact(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
       }
+      scheduled = true
     } catch (_: SecurityException) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
-      } else {
-        alarmManager.set(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
-      }
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
+        } else {
+          alarmManager.set(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
+        }
+        scheduled = true
+      } catch (_: Throwable) {}
+    } catch (_: Throwable) {}
+    if (scheduled) {
+      scheduledAlarmEventIds.add(event.id)
     }
-    scheduledAlarmEventIds.add(event.id)
   }
 
   fun cancelEventAlarm(context: Context, eventId: String, dismissActiveNotification: Boolean = true) {
@@ -2095,8 +2263,10 @@ object CalendarNotificationHelper {
       PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
     )
     if (pendingIntent != null) {
-      alarmManager.cancel(pendingIntent)
-      pendingIntent.cancel()
+      try {
+        alarmManager.cancel(pendingIntent)
+        pendingIntent.cancel()
+      } catch (_: Throwable) {}
     }
   }
 
@@ -2108,32 +2278,52 @@ object CalendarNotificationHelper {
     }
     removed.forEach { cancelEventAlarm(context, it, dismissActiveNotification = true) }
     val now = System.currentTimeMillis()
+    val eligibleTriggers = events
+      .mapNotNull { event ->
+        val trigger = event.triggerAlarmAtMillis(now)
+        if (trigger != null && event.notifiedTriggerMillis != trigger && trigger >= now - 60_000L) {
+          event to trigger
+        } else {
+          null
+        }
+      }
+      .sortedBy { it.second }
+    val selectedEvents = eligibleTriggers.take(MAX_SCHEDULED_EVENT_ALARMS).map { it.first }
+    val selectedIds = selectedEvents.map { it.id }.toSet()
     events.forEach { event ->
-      val trigger = event.triggerAlarmAtMillis(now)
-      if (trigger != null && event.notifiedTriggerMillis != trigger && trigger >= now - 60_000L) {
-        scheduleEventAlarm(context, event)
-      } else {
+      if (event.id !in selectedIds) {
         cancelEventAlarm(context, event.id, dismissActiveNotification = false)
       }
+    }
+    selectedEvents.forEach { event ->
+      scheduleEventAlarm(context, event)
     }
   }
 }
 
 /**
  * BroadcastReceiver that fires when a scheduled [CalendarEvent] reminder reaches its trigger time,
- * or reschedules active calendar reminders on device boot.
+ * or reschedules active calendar reminders on device boot, time/timezone changes, or app updates.
  */
 class CalendarAlarmReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent?) {
     val action = intent?.action ?: return
     val repo = SharedPreferencesCalendarRepository(context)
 
-    if (action == Intent.ACTION_BOOT_COMPLETED) {
+    if (
+      action == Intent.ACTION_BOOT_COMPLETED ||
+      action == Intent.ACTION_TIME_CHANGED ||
+      action == Intent.ACTION_TIMEZONE_CHANGED ||
+      action == Intent.ACTION_MY_PACKAGE_REPLACED
+    ) {
       CalendarNotificationHelper.syncEventAlarms(context, repo.loadEvents())
-      NavigationPreferencesBridge.activeRepository?.recordPermissionUsage(
-        AppPermission.RECEIVE_BOOT_COMPLETED,
-        Tool.CALENDAR,
-      )
+      CalendarWidgets.updateAllWidgets(context)
+      if (action == Intent.ACTION_BOOT_COMPLETED) {
+        NavigationPreferencesBridge.activeRepository?.recordPermissionUsage(
+          AppPermission.RECEIVE_BOOT_COMPLETED,
+          Tool.CALENDAR,
+        )
+      }
       return
     }
 
@@ -2148,10 +2338,8 @@ class CalendarAlarmReceiver : BroadcastReceiver() {
       )
       if (eventToNotify != null) {
         CalendarNotificationHelper.showEventNotification(context, eventToNotify)
-        // If recurring, immediately schedule the next occurrence's reminder alarm
-        if (eventToNotify.isRecurring) {
-          CalendarNotificationHelper.scheduleEventAlarm(context, eventToNotify)
-        }
+        CalendarNotificationHelper.syncEventAlarms(context, repo.loadEvents())
+        CalendarWidgets.updateAllWidgets(context)
       }
     }
   }
@@ -2599,11 +2787,79 @@ object DeviceCalendarHelper {
     }
   }
 
+  private data class MasterDeviceEventTiming(
+    val dtStart: Long,
+    val isAllDay: Boolean,
+    val rrule: String?,
+  )
+
+  private fun queryMasterEventTiming(
+    context: Context,
+    eventId: Long,
+  ): MasterDeviceEventTiming? {
+    if (!hasReadPermission(context)) return null
+    return try {
+      val eventUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+      context.contentResolver.query(
+        eventUri,
+        arrayOf(
+          CalendarContract.Events.DTSTART,
+          CalendarContract.Events.ALL_DAY,
+          CalendarContract.Events.RRULE,
+        ),
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        if (!cursor.moveToFirst()) return null
+        val dtStartIdx = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
+        val allDayIdx = cursor.getColumnIndex(CalendarContract.Events.ALL_DAY)
+        val rruleIdx = cursor.getColumnIndex(CalendarContract.Events.RRULE)
+        if (dtStartIdx < 0 || cursor.isNull(dtStartIdx)) return null
+        val dtStart = cursor.getLong(dtStartIdx)
+        val isAllDay = allDayIdx >= 0 && !cursor.isNull(allDayIdx) && cursor.getInt(allDayIdx) != 0
+        val rrule = if (rruleIdx >= 0 && !cursor.isNull(rruleIdx)) cursor.getString(rruleIdx) else null
+        MasterDeviceEventTiming(dtStart = dtStart, isAllDay = isAllDay, rrule = rrule)
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun reanchorEventToDay(
+    event: CalendarEvent,
+    newStartDay: CalendarDay,
+  ): CalendarEvent {
+    val daySpan = CalendarEngine.daysBetween(event.startDay, event.endDay).coerceAtLeast(0)
+    val newEndDay = newStartDay.plusDays(daySpan)
+    return if (event.isAllDay) {
+      event.copy(
+        startMillis = newStartDay.toStartOfDayMillis(),
+        endMillis = newEndDay.toEndOfDayMillis(),
+      )
+    } else {
+      val startCal = Calendar.getInstance().apply { timeInMillis = event.startMillis }
+      val endCal = Calendar.getInstance().apply {
+        timeInMillis = maxOf(event.startMillis, event.endMillis)
+      }
+      val newStart = newStartDay.withTime(
+        startCal.get(Calendar.HOUR_OF_DAY),
+        startCal.get(Calendar.MINUTE),
+      )
+      val newEnd = maxOf(
+        newStart + 900_000L,
+        newEndDay.withTime(endCal.get(Calendar.HOUR_OF_DAY), endCal.get(Calendar.MINUTE)),
+      )
+      event.copy(startMillis = newStart, endMillis = newEnd)
+    }
+  }
+
   private fun buildEventContentValues(
     context: Context,
     event: CalendarEvent,
     targetCalendar: DeviceCalendarInfo,
     includeCustomColorKey: Boolean = true,
+    includeScheduleFields: Boolean = true,
   ): ContentValues {
     val rrule = CalendarEngine.toRruleString(event)
     return ContentValues().apply {
@@ -2611,40 +2867,42 @@ object DeviceCalendarHelper {
       put(CalendarContract.Events.TITLE, event.title.trim())
       put(CalendarContract.Events.DESCRIPTION, event.description.trim())
       put(CalendarContract.Events.EVENT_LOCATION, event.location.trim())
-      put(CalendarContract.Events.ALL_DAY, if (event.isAllDay) 1 else 0)
       put(CalendarContract.Events.HAS_ALARM, if (event.reminderMinutesBefore >= 0) 1 else 0)
 
-      if (event.isAllDay) {
-        val (utcStart, utcEnd) = CalendarEngine.localAllDayToUtcRangeMillis(event.startDay, event.endDay)
-        put(CalendarContract.Events.DTSTART, utcStart)
-        put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
-        if (rrule != null) {
-          put(CalendarContract.Events.RRULE, rrule)
-          put(
-            CalendarContract.Events.DURATION,
-            CalendarEngine.formatRfc5545Duration(event.startMillis, event.endMillis, isAllDay = true),
-          )
-          putNull(CalendarContract.Events.DTEND)
+      if (includeScheduleFields) {
+        put(CalendarContract.Events.ALL_DAY, if (event.isAllDay) 1 else 0)
+        if (event.isAllDay) {
+          val (utcStart, utcEnd) = CalendarEngine.localAllDayToUtcRangeMillis(event.startDay, event.endDay)
+          put(CalendarContract.Events.DTSTART, utcStart)
+          put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
+          if (rrule != null) {
+            put(CalendarContract.Events.RRULE, rrule)
+            put(
+              CalendarContract.Events.DURATION,
+              CalendarEngine.formatRfc5545Duration(event.startMillis, event.endMillis, isAllDay = true),
+            )
+            putNull(CalendarContract.Events.DTEND)
+          } else {
+            put(CalendarContract.Events.DTEND, utcEnd)
+            putNull(CalendarContract.Events.DURATION)
+            putNull(CalendarContract.Events.RRULE)
+          }
         } else {
-          put(CalendarContract.Events.DTEND, utcEnd)
-          putNull(CalendarContract.Events.DURATION)
-          putNull(CalendarContract.Events.RRULE)
-        }
-      } else {
-        val safeEnd = maxOf(event.startMillis + 900_000L, event.endMillis)
-        put(CalendarContract.Events.DTSTART, event.startMillis)
-        put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
-        if (rrule != null) {
-          put(CalendarContract.Events.RRULE, rrule)
-          put(
-            CalendarContract.Events.DURATION,
-            CalendarEngine.formatRfc5545Duration(event.startMillis, safeEnd, isAllDay = false),
-          )
-          putNull(CalendarContract.Events.DTEND)
-        } else {
-          put(CalendarContract.Events.DTEND, safeEnd)
-          putNull(CalendarContract.Events.DURATION)
-          putNull(CalendarContract.Events.RRULE)
+          val safeEnd = maxOf(event.startMillis + 900_000L, event.endMillis)
+          put(CalendarContract.Events.DTSTART, event.startMillis)
+          put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+          if (rrule != null) {
+            put(CalendarContract.Events.RRULE, rrule)
+            put(
+              CalendarContract.Events.DURATION,
+              CalendarEngine.formatRfc5545Duration(event.startMillis, safeEnd, isAllDay = false),
+            )
+            putNull(CalendarContract.Events.DTEND)
+          } else {
+            put(CalendarContract.Events.DTEND, safeEnd)
+            putNull(CalendarContract.Events.DURATION)
+            putNull(CalendarContract.Events.RRULE)
+          }
         }
       }
 
@@ -2715,33 +2973,86 @@ object DeviceCalendarHelper {
    * Updates an existing device calendar event (`eventId`) in [targetCalendar].
    * If the user moved the event to a different device calendar, inserts into [targetCalendar] and
    * removes the original event so cross-account moves succeed reliably.
+   * When editing an occurrence of a recurring device series without changing its schedule (or without
+   * changing its anchor date), preserves the series master's original `DTSTART` so earlier instances
+   * in the series are never wiped out.
    */
+  @JvmOverloads
   fun updateDeviceEvent(
     context: Context,
     existingEventId: Long,
     existingCalendarId: Long?,
     updatedEvent: CalendarEvent,
     targetCalendar: DeviceCalendarInfo,
+    originalEvent: CalendarEvent? = null,
   ): Long? {
     if (!hasWritePermission(context) || !targetCalendar.isWritable) return null
+    val scheduleUnchanged = originalEvent != null &&
+      originalEvent.startMillis == updatedEvent.startMillis &&
+      originalEvent.endMillis == updatedEvent.endMillis &&
+      originalEvent.isAllDay == updatedEvent.isAllDay &&
+      originalEvent.recurrence == updatedEvent.recurrence &&
+      originalEvent.customRecurrence == updatedEvent.customRecurrence
+    val userKeptStartDate = originalEvent == null || originalEvent.startDay == updatedEvent.startDay
+    val masterTiming = if (updatedEvent.isRecurring || originalEvent?.isRecurring == true) {
+      queryMasterEventTiming(context, existingEventId)
+    } else {
+      null
+    }
+    val masterStartDay = if (masterTiming != null && !masterTiming.rrule.isNullOrBlank()) {
+      if (masterTiming.isAllDay) {
+        CalendarEngine.utcMidnightMillisToCalendarDay(masterTiming.dtStart)
+      } else {
+        CalendarDay.fromMillis(masterTiming.dtStart)
+      }
+    } else {
+      null
+    }
+    val effectiveEvent = if (
+      updatedEvent.isRecurring &&
+      userKeptStartDate &&
+      masterStartDay != null &&
+      masterStartDay < updatedEvent.startDay
+    ) {
+      reanchorEventToDay(updatedEvent, masterStartDay)
+    } else {
+      updatedEvent
+    }
+
     if (existingCalendarId != null && existingCalendarId != targetCalendar.id) {
-      val newId = insertDeviceEvent(context, updatedEvent, targetCalendar) ?: return null
+      val newId = insertDeviceEvent(context, effectiveEvent, targetCalendar) ?: return null
       deleteDeviceEvent(context, existingEventId)
       return newId
     }
+
+    val skipScheduleColumns = scheduleUnchanged &&
+      (updatedEvent.isRecurring || !masterTiming?.rrule.isNullOrBlank())
+
     return try {
       val eventUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, existingEventId)
       val rows = try {
         context.contentResolver.update(
           eventUri,
-          buildEventContentValues(context, updatedEvent, targetCalendar, includeCustomColorKey = true),
+          buildEventContentValues(
+            context = context,
+            event = effectiveEvent,
+            targetCalendar = targetCalendar,
+            includeCustomColorKey = true,
+            includeScheduleFields = !skipScheduleColumns,
+          ),
           null,
           null,
         )
       } catch (_: IllegalArgumentException) {
         context.contentResolver.update(
           eventUri,
-          buildEventContentValues(context, updatedEvent, targetCalendar, includeCustomColorKey = false),
+          buildEventContentValues(
+            context = context,
+            event = effectiveEvent,
+            targetCalendar = targetCalendar,
+            includeCustomColorKey = false,
+            includeScheduleFields = !skipScheduleColumns,
+          ),
           null,
           null,
         )

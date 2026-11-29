@@ -201,6 +201,7 @@ data class DiceRollResult(
 ) {
   val notation: String
     get() {
+      if (diceCount <= 0) return modifier.toString()
       val base = "${diceCount}${dieType.label}"
       val modeSuffix = when (rollMode) {
         RollMode.NORMAL -> ""
@@ -217,6 +218,9 @@ data class DiceRollResult(
 
   val breakdown: String
     get() {
+      if (keptRolls.isEmpty()) {
+        return "Fixed: $total"
+      }
       val rollsPart = if (droppedRolls.isNotEmpty()) {
         "Kept ${keptRolls.joinToString(", ")} · Dropped ${droppedRolls.joinToString(", ")}"
       } else {
@@ -276,6 +280,7 @@ data class SavedDiceRoll(
 ) {
   val notation: String
     get() {
+      if (diceCount <= 0) return modifier.toString()
       val base = "${diceCount}${dieType.label}"
       val modeSuffix = when (rollMode) {
         RollMode.NORMAL -> ""
@@ -310,7 +315,8 @@ data class SavedDiceRoll(
       } catch (_: Exception) {
         DieType.D20
       }
-      val diceCount = obj.optInt("diceCount", 1).coerceIn(1, 20)
+      // 0 dice is a valid fixed-damage preset (e.g. Blowgun deals a flat 1 Piercing).
+      val diceCount = obj.optInt("diceCount", 1).coerceIn(0, 20)
       val modifier = obj.optInt("modifier", 0).coerceIn(-20, 40)
       val rollMode = try {
         RollMode.valueOf(obj.optString("rollMode", RollMode.NORMAL.name))
@@ -395,11 +401,16 @@ internal fun DiceRollerScreen(
 ) {
   val context = LocalContext.current
   val isInspection = LocalInspectionMode.current
+  val initialCounter = remember(context, isInspection, initialHistory) {
+    val fromHistory = initialHistory.maxOfOrNull { it.id.toInt() } ?: 0
+    val fromWidget = if (isInspection) 0 else DiceRollerWidgets.loadRollCounter(context)
+    maxOf(fromHistory, fromWidget)
+  }
   var selectedDie by rememberSaveable { mutableStateOf(DieType.D20) }
   var diceCount by rememberSaveable { mutableIntStateOf(1) }
   var modifierValue by rememberSaveable { mutableIntStateOf(0) }
   var rollMode by rememberSaveable { mutableStateOf(RollMode.NORMAL) }
-  var rollCounter by rememberSaveable { mutableIntStateOf(0) }
+  var rollCounter by rememberSaveable { mutableIntStateOf(initialCounter) }
   var currentRollLabel by rememberSaveable { mutableStateOf<String?>(null) }
   var showSaveDialog by rememberSaveable { mutableStateOf(false) }
   var showSavedRollsSheet by rememberSaveable { mutableStateOf(false) }
@@ -450,7 +461,10 @@ internal fun DiceRollerScreen(
     val kept: List<Int>
     val dropped: List<Int>
 
-    if (effectiveRollMode != RollMode.NORMAL) {
+    if (diceCount <= 0) {
+      kept = emptyList()
+      dropped = emptyList()
+    } else if (effectiveRollMode != RollMode.NORMAL) {
       val r1 = Random.nextInt(1, selectedDie.sides + 1)
       val r2 = Random.nextInt(1, selectedDie.sides + 1)
       if (effectiveRollMode == RollMode.ADVANTAGE) {
@@ -478,10 +492,8 @@ internal fun DiceRollerScreen(
       label = currentRollLabel,
     )
     history.add(0, result)
-    if (selectedDie == DieType.D20 && diceCount == 1 && !isInspection) {
-      DiceRollerWidgets.saveRollMode(context, effectiveRollMode)
-      DiceRollerWidgets.saveLatestRoll(context, result, rollCounter)
-      DiceRollerWidgets.updateAllWidgets(context)
+    if (!isInspection) {
+      DiceRollerWidgets.recordAppRoll(context, result, rollCounter)
     }
   }
 
@@ -498,7 +510,10 @@ internal fun DiceRollerScreen(
 
     val effectiveMode = if (savedRoll.dieType == DieType.D20 && savedRoll.diceCount == 1) savedRoll.rollMode else RollMode.NORMAL
 
-    if (effectiveMode != RollMode.NORMAL) {
+    if (savedRoll.diceCount <= 0) {
+      kept = emptyList()
+      dropped = emptyList()
+    } else if (effectiveMode != RollMode.NORMAL) {
       val r1 = Random.nextInt(1, savedRoll.dieType.sides + 1)
       val r2 = Random.nextInt(1, savedRoll.dieType.sides + 1)
       if (effectiveMode == RollMode.ADVANTAGE) {
@@ -514,20 +529,21 @@ internal fun DiceRollerScreen(
     }
 
     val total = kept.sum() + savedRoll.modifier
-    history.add(
-      0,
-      DiceRollResult(
-        id = rollCounter.toLong(),
-        dieType = savedRoll.dieType,
-        diceCount = savedRoll.diceCount,
-        modifier = savedRoll.modifier,
-        rollMode = effectiveMode,
-        keptRolls = kept,
-        droppedRolls = dropped,
-        total = total,
-        label = savedRoll.name,
-      ),
+    val result = DiceRollResult(
+      id = rollCounter.toLong(),
+      dieType = savedRoll.dieType,
+      diceCount = savedRoll.diceCount,
+      modifier = savedRoll.modifier,
+      rollMode = effectiveMode,
+      keptRolls = kept,
+      droppedRolls = dropped,
+      total = total,
+      label = savedRoll.name,
     )
+    history.add(0, result)
+    if (!isInspection) {
+      DiceRollerWidgets.recordAppRoll(context, result, rollCounter)
+    }
   }
 
   fun rollSpell(spell: DndSpell) {
@@ -538,37 +554,46 @@ internal fun DiceRollerScreen(
     currentRollLabel = spell.name
 
     rollCounter++
-    val kept = List(spell.diceCount) { Random.nextInt(1, spell.dieType.sides + 1) }
+    val kept = if (spell.diceCount <= 0) {
+      emptyList()
+    } else {
+      List(spell.diceCount) { Random.nextInt(1, spell.dieType.sides + 1) }
+    }
     val total = kept.sum() + spell.modifier
-    history.add(
-      0,
-      DiceRollResult(
-        id = rollCounter.toLong(),
-        dieType = spell.dieType,
-        diceCount = spell.diceCount,
-        modifier = spell.modifier,
-        rollMode = RollMode.NORMAL,
-        keptRolls = kept,
-        droppedRolls = emptyList(),
-        total = total,
-        label = spell.name,
-      ),
+    val result = DiceRollResult(
+      id = rollCounter.toLong(),
+      dieType = spell.dieType,
+      diceCount = spell.diceCount,
+      modifier = spell.modifier,
+      rollMode = RollMode.NORMAL,
+      keptRolls = kept,
+      droppedRolls = emptyList(),
+      total = total,
+      label = spell.name,
     )
+    history.add(0, result)
+    if (!isInspection) {
+      DiceRollerWidgets.recordAppRoll(context, result, rollCounter)
+    }
   }
 
   val currentNotation = remember(selectedDie, diceCount, modifierValue, effectiveRollMode) {
-    val base = "${diceCount}${selectedDie.label}"
-    val modeSuffix = when (effectiveRollMode) {
-      RollMode.NORMAL -> ""
-      RollMode.ADVANTAGE -> " (Adv)"
-      RollMode.DISADVANTAGE -> " (Dis)"
+    if (diceCount <= 0) {
+      modifierValue.toString()
+    } else {
+      val base = "${diceCount}${selectedDie.label}"
+      val modeSuffix = when (effectiveRollMode) {
+        RollMode.NORMAL -> ""
+        RollMode.ADVANTAGE -> " (Adv)"
+        RollMode.DISADVANTAGE -> " (Dis)"
+      }
+      val modSuffix = when {
+        modifierValue > 0 -> " + $modifierValue"
+        modifierValue < 0 -> " - ${-modifierValue}"
+        else -> ""
+      }
+      "$base$modeSuffix$modSuffix"
     }
-    val modSuffix = when {
-      modifierValue > 0 -> " + $modifierValue"
-      modifierValue < 0 -> " - ${-modifierValue}"
-      else -> ""
-    }
-    "$base$modeSuffix$modSuffix"
   }
 
   val sheetState = rememberStandardBottomSheetState(
@@ -658,7 +683,14 @@ internal fun DiceRollerScreen(
                 }
               }
             },
-            onClearHistory = { history.clear() },
+            onClearHistory = {
+              history.clear()
+              currentRollLabel = null
+              if (!isInspection) {
+                DiceRollerWidgets.saveLatestRoll(context, null, rollCounter)
+                DiceRollerWidgets.updateAllWidgets(context)
+              }
+            },
           )
         },
       ) {
@@ -763,7 +795,10 @@ internal fun DiceRollerScreen(
                       DieSelectionButton(
                         die = die,
                         isSelected = die == selectedDie,
-                        onClick = { selectedDie = die },
+                        onClick = {
+                          selectedDie = die
+                          if (diceCount <= 0) diceCount = 1
+                        },
                         size = buttonSize,
                       )
                     }

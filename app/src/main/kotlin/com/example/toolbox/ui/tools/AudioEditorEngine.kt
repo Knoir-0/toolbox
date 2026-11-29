@@ -784,6 +784,94 @@ object AudioEditorEngine {
     }
   }
 
+  private fun parseSynchsafeInt(bytes: ByteArray, offset: Int = 0): Int {
+    return ((bytes[offset].toInt() and 0x7F) shl 21) or
+      ((bytes[offset + 1].toInt() and 0x7F) shl 14) or
+      ((bytes[offset + 2].toInt() and 0x7F) shl 7) or
+      (bytes[offset + 3].toInt() and 0x7F)
+  }
+
+  private fun skipId3v2ExtendedHeaderIfPresent(
+    raf: RandomAccessFile,
+    majorVersion: Int,
+    headerFlags: Int,
+    tagEnd: Long,
+  ) {
+    if ((headerFlags and 0x40) == 0) return
+    if (raf.filePointer + 4L > tagEnd) {
+      raf.seek(tagEnd)
+      return
+    }
+    val extLenBytes = ByteArray(4)
+    raf.readFully(extLenBytes)
+    val targetOffset = if (majorVersion == 4) {
+      // ID3v2.4 extended header size is a 4-byte synchsafe integer that includes the 4 size bytes
+      val extSize = parseSynchsafeInt(extLenBytes).coerceAtLeast(4).toLong()
+      10L + extSize
+    } else {
+      // ID3v2.3 extended header size is a 32-bit big-endian integer that excludes the 4 size bytes
+      val extSize = ByteBuffer.wrap(extLenBytes).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xFFFFFFFFL
+      10L + 4L + extSize
+    }
+    raf.seek(targetOffset.coerceIn(raf.filePointer, tagEnd))
+  }
+
+  private fun undoId3Unsynchronisation(data: ByteArray, startOffset: Int = 0): ByteArray {
+    if (startOffset >= data.size) return ByteArray(0)
+    val out = ByteArrayOutputStream(data.size - startOffset)
+    var i = startOffset
+    while (i < data.size) {
+      val b = data[i].toInt() and 0xFF
+      out.write(b)
+      if (b == 0xFF && i + 1 < data.size && data[i + 1].toInt() == 0x00) {
+        i += 2
+      } else {
+        i += 1
+      }
+    }
+    return out.toByteArray()
+  }
+
+  private fun normalizeId3FramePayload(
+    rawPayload: ByteArray,
+    majorVersion: Int,
+    tagFlags: Int,
+    frameFormatFlags: Int,
+  ): ByteArray? {
+    var offset = 0
+    if (majorVersion == 4) {
+      // Skip unsupported compressed (0x08) or encrypted (0x04) frames
+      if ((frameFormatFlags and 0x0C) != 0) return null
+      // Grouping identity (0x40) adds 1 byte before frame payload
+      if ((frameFormatFlags and 0x40) != 0) {
+        offset += 1
+      }
+      // Data length indicator (0x01) adds a 4-byte synchsafe integer before frame payload
+      if ((frameFormatFlags and 0x01) != 0) {
+        offset += 4
+      }
+    } else if (majorVersion == 3) {
+      // In ID3v2.3 format flags: 0x80 = compression, 0x40 = encryption, 0x20 = grouping identity
+      if ((frameFormatFlags and 0xC0) != 0) return null
+      if ((frameFormatFlags and 0x20) != 0) {
+        offset += 1
+      }
+    }
+    if (offset > rawPayload.size) return null
+    val isUnsynced = (tagFlags and 0x80) != 0 || (majorVersion == 4 && (frameFormatFlags and 0x02) != 0)
+    return if (isUnsynced) {
+      undoId3Unsynchronisation(rawPayload, offset)
+    } else if (offset > 0) {
+      rawPayload.copyOfRange(offset, rawPayload.size)
+    } else {
+      rawPayload
+    }
+  }
+
+  private fun isValidId3FrameId(frameId: String): Boolean {
+    return frameId.length == 4 && frameId.all { it in 'A'..'Z' || it in '0'..'9' }
+  }
+
   /**
    * Reads ID3v2 (`ID3v2.3` / `ID3v2.4`) text metadata frames (`TIT2`, `TPE1`, `TALB`, `TCON`,
    * `TYER`/`TDRC`, `TRCK`, `COMM`) from [file] if an ID3v2 header is present at offset 0.
@@ -801,13 +889,13 @@ object AudioEditorEngine {
           return AudioMetadataTags()
         }
         val majorVersion = header[3].toInt() and 0xFF
-        val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
-          ((header[7].toInt() and 0x7F) shl 14) or
-          ((header[8].toInt() and 0x7F) shl 7) or
-          (header[9].toInt() and 0x7F)
+        val headerFlags = header[5].toInt() and 0xFF
+        val tagSize = parseSynchsafeInt(header, 6)
         if (tagSize <= 0) return AudioMetadataTags()
 
         val tagEnd = (10L + tagSize).coerceAtMost(raf.length())
+        skipId3v2ExtendedHeaderIfPresent(raf, majorVersion, headerFlags, tagEnd)
+
         var title = ""
         var artist = ""
         var album = ""
@@ -821,55 +909,72 @@ object AudioEditorEngine {
           raf.readFully(frameHeader)
           if (frameHeader[0].toInt() == 0) break
           val frameId = String(frameHeader, 0, 4, Charsets.US_ASCII)
+          if (!isValidId3FrameId(frameId)) break
           val frameSize = if (majorVersion == 4) {
-            ((frameHeader[4].toInt() and 0x7F) shl 21) or
-              ((frameHeader[5].toInt() and 0x7F) shl 14) or
-              ((frameHeader[6].toInt() and 0x7F) shl 7) or
-              (frameHeader[7].toInt() and 0x7F)
+            parseSynchsafeInt(frameHeader, 4)
           } else {
             ByteBuffer.wrap(frameHeader, 4, 4).order(ByteOrder.BIG_ENDIAN).int
           }
+          val frameFormatFlags = frameHeader[9].toInt() and 0xFF
           val frameStart = raf.filePointer
           if (frameSize <= 0 || frameStart + frameSize > tagEnd) break
 
           if (frameSize in 1..65536) {
-            val payload = ByteArray(frameSize)
-            raf.readFully(payload)
-            val encoding = payload[0].toInt() and 0xFF
-            val charset = when (encoding) {
-              1 -> Charsets.UTF_16
-              2 -> Charsets.UTF_16BE
-              3 -> Charsets.UTF_8
-              else -> Charsets.ISO_8859_1
-            }
-            if (frameId == "COMM") {
-              if (payload.size > 4) {
-                // Skip 1 encoding byte + 3 language bytes + null-terminated short description
-                var textStart = 4
-                while (textStart < payload.size && payload[textStart].toInt() != 0) {
-                  textStart++
-                }
-                while (textStart < payload.size && payload[textStart].toInt() == 0) {
-                  textStart++
-                }
-                if (textStart < payload.size) {
-                  comment = String(payload, textStart, payload.size - textStart, charset)
-                    .trim('\u0000')
-                    .trim()
-                }
+            val rawPayload = ByteArray(frameSize)
+            raf.readFully(rawPayload)
+            val payload = normalizeId3FramePayload(
+              rawPayload = rawPayload,
+              majorVersion = majorVersion,
+              tagFlags = headerFlags,
+              frameFormatFlags = frameFormatFlags,
+            )
+            if (payload != null && payload.isNotEmpty()) {
+              val encoding = payload[0].toInt() and 0xFF
+              val charset = when (encoding) {
+                1 -> Charsets.UTF_16
+                2 -> Charsets.UTF_16BE
+                3 -> Charsets.UTF_8
+                else -> Charsets.ISO_8859_1
               }
-            } else if (payload.size > 1) {
-              val value = String(payload, 1, payload.size - 1, charset)
-                .trim('\u0000')
-                .trim()
-              when (frameId) {
-                "TIT2" -> if (value.isNotEmpty()) title = value
-                "TPE1" -> if (value.isNotEmpty()) artist = value
-                "TPE2" -> if (artist.isEmpty() && value.isNotEmpty()) artist = value
-                "TALB" -> if (value.isNotEmpty()) album = value
-                "TCON" -> if (value.isNotEmpty()) genre = value
-                "TYER", "TDRC" -> if (value.isNotEmpty()) year = value
-                "TRCK" -> if (value.isNotEmpty()) trackNumber = value
+              if (frameId == "COMM") {
+                if (payload.size > 4) {
+                  // Skip 1 encoding byte + 3 language bytes + null-terminated short description
+                  var textStart = 4
+                  val isUtf16 = encoding == 1 || encoding == 2
+                  if (isUtf16) {
+                    while (textStart + 1 < payload.size &&
+                      (payload[textStart].toInt() != 0 || payload[textStart + 1].toInt() != 0)
+                    ) {
+                      textStart += 2
+                    }
+                    if (textStart + 1 < payload.size) textStart += 2
+                  } else {
+                    while (textStart < payload.size && payload[textStart].toInt() != 0) {
+                      textStart++
+                    }
+                    while (textStart < payload.size && payload[textStart].toInt() == 0) {
+                      textStart++
+                    }
+                  }
+                  if (textStart < payload.size) {
+                    comment = String(payload, textStart, payload.size - textStart, charset)
+                      .trim('\u0000')
+                      .trim()
+                  }
+                }
+              } else if (payload.size > 1) {
+                val value = String(payload, 1, payload.size - 1, charset)
+                  .trim('\u0000')
+                  .trim()
+                when (frameId) {
+                  "TIT2" -> if (value.isNotEmpty()) title = value
+                  "TPE1" -> if (value.isNotEmpty()) artist = value
+                  "TPE2" -> if (artist.isEmpty() && value.isNotEmpty()) artist = value
+                  "TALB" -> if (value.isNotEmpty()) album = value
+                  "TCON" -> if (value.isNotEmpty()) genre = value
+                  "TYER", "TDRC" -> if (value.isNotEmpty()) year = value
+                  "TRCK" -> if (value.isNotEmpty()) trackNumber = value
+                }
               }
             }
           }
@@ -912,38 +1017,44 @@ object AudioEditorEngine {
             header[2] == '3'.code.toByte()
           ) {
             val majorVersion = header[3].toInt() and 0xFF
-            val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
-              ((header[7].toInt() and 0x7F) shl 14) or
-              ((header[8].toInt() and 0x7F) shl 7) or
-              (header[9].toInt() and 0x7F)
+            val headerFlags = header[5].toInt() and 0xFF
+            val tagSize = parseSynchsafeInt(header, 6)
             val tagEnd = (10L + tagSize).coerceAtMost(raf.length())
             audioPayloadOffset = tagEnd
+            skipId3v2ExtendedHeaderIfPresent(raf, majorVersion, headerFlags, tagEnd)
 
             while (raf.filePointer + 10L <= tagEnd) {
               val frameHeader = ByteArray(10)
               raf.readFully(frameHeader)
               if (frameHeader[0].toInt() == 0) break
               val frameId = String(frameHeader, 0, 4, Charsets.US_ASCII)
+              if (!isValidId3FrameId(frameId)) break
               val frameSize = if (majorVersion == 4) {
-                ((frameHeader[4].toInt() and 0x7F) shl 21) or
-                  ((frameHeader[5].toInt() and 0x7F) shl 14) or
-                  ((frameHeader[6].toInt() and 0x7F) shl 7) or
-                  (frameHeader[7].toInt() and 0x7F)
+                parseSynchsafeInt(frameHeader, 4)
               } else {
                 ByteBuffer.wrap(frameHeader, 4, 4).order(ByteOrder.BIG_ENDIAN).int
               }
+              val frameFormatFlags = frameHeader[9].toInt() and 0xFF
               val frameStart = raf.filePointer
               if (frameSize <= 0 || frameStart + frameSize > tagEnd) break
               if (frameId !in editableFrameIds && frameSize <= 16 * 1024 * 1024) {
-                val framePayload = ByteArray(frameSize)
-                raf.readFully(framePayload)
-                val v23FrameHeader = ByteBuffer.allocate(10).order(ByteOrder.BIG_ENDIAN).apply {
-                  put(frameId.toByteArray(Charsets.US_ASCII), 0, 4)
-                  putInt(framePayload.size)
-                  putShort(0)
-                }.array()
-                preservedFrames.write(v23FrameHeader)
-                preservedFrames.write(framePayload)
+                val rawFramePayload = ByteArray(frameSize)
+                raf.readFully(rawFramePayload)
+                val cleanPayload = normalizeId3FramePayload(
+                  rawPayload = rawFramePayload,
+                  majorVersion = majorVersion,
+                  tagFlags = headerFlags,
+                  frameFormatFlags = frameFormatFlags,
+                )
+                if (cleanPayload != null && cleanPayload.isNotEmpty()) {
+                  val v23FrameHeader = ByteBuffer.allocate(10).order(ByteOrder.BIG_ENDIAN).apply {
+                    put(frameId.toByteArray(Charsets.US_ASCII), 0, 4)
+                    putInt(cleanPayload.size)
+                    putShort(0)
+                  }.array()
+                  preservedFrames.write(v23FrameHeader)
+                  preservedFrames.write(cleanPayload)
+                }
               }
               raf.seek(frameStart + frameSize)
             }
@@ -1270,26 +1381,30 @@ object AudioEditorEngine {
 
   /**
    * Parses a RIFF WAVE file into a 16-bit PCM [AudioSampleBuffer].
-   * Supports 8-bit unsigned PCM, 16-bit signed PCM, 24-bit signed PCM, 32-bit signed PCM, and 32-bit IEEE float WAVs.
+   * Supports 8-bit unsigned PCM, 16-bit signed PCM, 24-bit signed PCM, 32-bit signed PCM,
+   * 32-bit IEEE float WAVs, `WAVE_FORMAT_EXTENSIBLE` (`0xFFFE`), and multichannel surround downmixing.
    */
   fun readWavFile(file: File): AudioSampleBuffer? {
     if (!file.exists() || file.length() < 44L) return null
     return try {
       RandomAccessFile(file, "r").use { raf ->
+        val fileLen = raf.length()
         val riffHeader = ByteArray(12)
         raf.readFully(riffHeader)
         val riff = String(riffHeader, 0, 4, Charsets.US_ASCII)
         val wave = String(riffHeader, 8, 4, Charsets.US_ASCII)
         if (riff != "RIFF" || wave != "WAVE") return null
 
+        var hasFmt = false
         var audioFormat = 1
         var channels = 1
         var sampleRate = DEFAULT_SAMPLE_RATE
         var bitsPerSample = 16
+        var channelMask = 0
         var dataOffset = -1L
         var dataSize = 0L
 
-        while (raf.filePointer + 8L <= raf.length()) {
+        while (raf.filePointer + 8L <= fileLen) {
           val chunkHeader = ByteArray(8)
           raf.readFully(chunkHeader)
           val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
@@ -1299,67 +1414,131 @@ object AudioEditorEngine {
             .toLong() and 0xFFFFFFFFL
           val chunkStart = raf.filePointer
 
-          if (chunkId == "fmt " && chunkSize >= 16L) {
-            val fmtBytes = ByteArray(min(chunkSize, 40L).toInt())
+          if (chunkId == "fmt " && chunkSize >= 16L && chunkStart + 16L <= fileLen) {
+            val fmtReadLen = min(chunkSize, min(40L, fileLen - chunkStart)).toInt()
+            val fmtBytes = ByteArray(fmtReadLen)
             raf.readFully(fmtBytes)
             val bb = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
-            audioFormat = bb.getShort(0).toInt() and 0xFFFF
+            var rawFormat = bb.getShort(0).toInt() and 0xFFFF
+            if (rawFormat == 0xFFFE && fmtBytes.size >= 26) {
+              channelMask = bb.getInt(20)
+              rawFormat = bb.getShort(24).toInt() and 0xFFFF
+            }
+            audioFormat = rawFormat
             channels = (bb.getShort(2).toInt() and 0xFFFF).coerceIn(1, 8)
             sampleRate = bb.getInt(4).coerceIn(4000, 192000)
             bitsPerSample = (bb.getShort(14).toInt() and 0xFFFF)
+            hasFmt = (audioFormat == 1 || audioFormat == 3) && bitsPerSample in setOf(8, 16, 24, 32)
+            if (!hasFmt) return null
+            if (dataOffset >= 0L) break
           } else if (chunkId == "data") {
             dataOffset = chunkStart
-            dataSize = min(chunkSize, raf.length() - chunkStart)
-            break
+            dataSize = min(chunkSize, (fileLen - chunkStart).coerceAtLeast(0L))
+            if (hasFmt) break
           }
 
-          val nextPos = chunkStart + chunkSize + (if (chunkSize % 2L == 1L) 1L else 0L)
-          if (nextPos <= chunkStart || nextPos > raf.length()) break
+          val nextPos = chunkStart + chunkSize + (chunkSize and 1L)
+          if (nextPos <= chunkStart || nextPos > fileLen) break
           raf.seek(nextPos)
         }
 
-        if (dataOffset < 0L || dataSize <= 0L) return null
+        if (!hasFmt || dataOffset < 0L || dataSize <= 0L) return null
         val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
-        val totalInputSamples = (dataSize / bytesPerSample).toInt().coerceAtMost(MAX_IN_MEMORY_SAMPLES)
-        if (totalInputSamples <= 0) return null
+        val maxSamplesByByteArray = ((Int.MAX_VALUE - 64) / bytesPerSample).toLong()
+        val cappedSamplesLong = min(
+          dataSize / bytesPerSample.toLong(),
+          min(MAX_IN_MEMORY_SAMPLES.toLong(), maxSamplesByByteArray),
+        )
+        val totalFrames = (cappedSamplesLong / channels.toLong()).toInt()
+        val totalInputSamples = totalFrames * channels
+        if (totalFrames <= 0 || totalInputSamples <= 0) return null
 
         raf.seek(dataOffset)
         val rawBytes = ByteArray(totalInputSamples * bytesPerSample)
         raf.readFully(rawBytes)
         val bb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
 
-        // Downmix >2 channels to stereo, keep 1 or 2 channels directly
-        val outChannels = channels.coerceIn(1, 2)
-        val totalFrames = totalInputSamples / channels
-        val outSamples = ShortArray(totalFrames * outChannels)
-
-        for (frame in 0 until totalFrames) {
-          for (ch in 0 until outChannels) {
-            val sampleIdx = frame * channels + ch
-            val bytePos = sampleIdx * bytesPerSample
-            val pcm16: Short = when {
-              bitsPerSample == 8 -> {
-                val u8 = rawBytes[bytePos].toInt() and 0xFF
-                ((u8 - 128) shl 8).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-              }
-              bitsPerSample == 16 -> {
-                bb.getShort(bytePos)
-              }
-              bitsPerSample == 24 -> {
-                val b1 = rawBytes[bytePos + 1].toInt() and 0xFF
-                val b2 = rawBytes[bytePos + 2].toInt()
-                ((b2 shl 8) or b1).toShort()
-              }
-              bitsPerSample == 32 && audioFormat == 3 -> {
-                val f = bb.getFloat(bytePos).coerceIn(-1f, 1f)
-                (f * Short.MAX_VALUE).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-              }
-              bitsPerSample == 32 -> {
-                (bb.getInt(bytePos) shr 16).toShort()
-              }
-              else -> 0
+        fun decodeChannelSample(frame: Int, ch: Int): Int {
+          val sampleIdx = frame * channels + ch
+          val bytePos = sampleIdx * bytesPerSample
+          return when {
+            bitsPerSample == 8 -> {
+              val u8 = rawBytes[bytePos].toInt() and 0xFF
+              ((u8 - 128) shl 8).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             }
-            outSamples[frame * outChannels + ch] = pcm16
+            bitsPerSample == 16 -> {
+              bb.getShort(bytePos).toInt()
+            }
+            bitsPerSample == 24 -> {
+              val b1 = rawBytes[bytePos + 1].toInt() and 0xFF
+              val b2 = rawBytes[bytePos + 2].toInt()
+              (b2 shl 8) or b1
+            }
+            bitsPerSample == 32 && audioFormat == 3 -> {
+              val rawF = bb.getFloat(bytePos)
+              // NaN carries no sample information -> silence; +/-Infinity hard-clips to full scale.
+              val safeF = if (rawF.isNaN()) 0f else rawF.coerceIn(-1f, 1f)
+              (safeF * Short.MAX_VALUE).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            }
+            bitsPerSample == 32 -> {
+              bb.getInt(bytePos) shr 16
+            }
+            else -> 0
+          }
+        }
+
+        val outChannels = channels.coerceIn(1, 2)
+        val outSamples = ShortArray(totalFrames * outChannels)
+        val centerGain = 0.70710677f
+
+        if (channels == 1) {
+          for (frame in 0 until totalFrames) {
+            outSamples[frame] = decodeChannelSample(frame, 0).toShort()
+          }
+        } else if (channels == 2) {
+          for (frame in 0 until totalFrames) {
+            outSamples[frame * 2] = decodeChannelSample(frame, 0).toShort()
+            outSamples[frame * 2 + 1] = decodeChannelSample(frame, 1).toShort()
+          }
+        } else {
+          // Multichannel (>2ch) ITU-style stereo downmix preserving center vocals (ch=2 at -3 dB / 0.707f)
+          val isPureQuadWithoutCenter = channels == 4 && channelMask != 0 && (channelMask and 0x04) == 0
+          for (frame in 0 until totalFrames) {
+            var left = decodeChannelSample(frame, 0).toFloat()
+            var right = decodeChannelSample(frame, 1).toFloat()
+            if (isPureQuadWithoutCenter) {
+              left += decodeChannelSample(frame, 2) * centerGain
+              right += decodeChannelSample(frame, 3) * centerGain
+            } else {
+              // ch=2 is Front Center (vocals/dialogue) -> mix equally into L & R at 0.707f
+              val center = decodeChannelSample(frame, 2) * centerGain
+              left += center
+              right += center
+              when (channels) {
+                4 -> {
+                  val backCenter = decodeChannelSample(frame, 3) * 0.5f
+                  left += backCenter
+                  right += backCenter
+                }
+                5 -> {
+                  left += decodeChannelSample(frame, 3) * centerGain
+                  right += decodeChannelSample(frame, 4) * centerGain
+                }
+                else -> {
+                  // 5.1 (6ch) / 6.1 (7ch) / 7.1 (8ch): ch=3 is LFE, ch=4/6 surround L, ch=5/7 surround R
+                  if (channels >= 5) left += decodeChannelSample(frame, 4) * centerGain
+                  if (channels >= 6) right += decodeChannelSample(frame, 5) * centerGain
+                  if (channels >= 7) left += decodeChannelSample(frame, 6) * centerGain
+                  if (channels >= 8) right += decodeChannelSample(frame, 7) * centerGain
+                }
+              }
+            }
+            outSamples[frame * 2] = left.roundToInt()
+              .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+              .toShort()
+            outSamples[frame * 2 + 1] = right.roundToInt()
+              .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+              .toShort()
           }
         }
 

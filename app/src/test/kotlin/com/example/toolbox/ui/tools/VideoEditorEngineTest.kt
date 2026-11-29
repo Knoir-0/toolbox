@@ -405,4 +405,195 @@ class VideoEditorEngineTest {
       tempFile.delete()
     }
   }
+
+  /** Splits an FFmpeg filtergraph chain on commas that are not inside single quotes. */
+  private fun splitFilterChain(chain: String): List<String> {
+    val parts = mutableListOf<String>()
+    val current = StringBuilder()
+    var inQuote = false
+    for (ch in chain) {
+      when {
+        ch == '\'' -> {
+          inQuote = !inQuote
+          current.append(ch)
+        }
+        ch == ',' && !inQuote -> {
+          parts.add(current.toString())
+          current.clear()
+        }
+        else -> current.append(ch)
+      }
+    }
+    parts.add(current.toString())
+    return parts
+  }
+
+  @Test
+  fun buildVideoFilterStages_cropWithNullMetadata_quotesCommaExpressions() {
+    val state = VideoEditState(
+      durationMs = 10_000L,
+      cropRect = NormalizedRect(0.1f, 0.2f, 0.7f, 0.9f),
+    )
+    val stages = VideoEditorEngine.buildVideoFilterStages(
+      metadata = null,
+      editState = state,
+      options = VideoExportOptions(),
+    )
+    val crop = stages.first { it.startsWith("crop=") }
+    assertTrue(crop.contains("'max(2,trunc(iw*"))
+    assertTrue(crop.contains("'max(2,trunc(ih*"))
+
+    val joined = stages.joinToString(",")
+    val split = splitFilterChain(joined)
+    // Every comma outside quotes must separate exactly the stages we emitted
+    assertEquals(stages, split)
+    val knownPrefixes = listOf("crop=", "scale=", "hflip", "vflip", "transpose=")
+    for (stage in split) {
+      assertTrue("Broken stage: $stage", knownPrefixes.any { stage.startsWith(it) })
+    }
+  }
+
+  @Test
+  fun buildFfmpegArguments_oddDimensionAudioOnlyMp4ReencodeForcesEvenScale() {
+    val meta = VideoMetadata(
+      file = File("/tmp/odd.mp4"),
+      durationMs = 6_000L,
+      width = 853,
+      height = 480,
+    )
+    val audioOnly = VideoEditState.initialForDuration(6_000L).copy(volume = 1.5f)
+    val strategy = VideoEditorEngine.determineStrategy(meta, audioOnly, VideoExportOptions())
+    assertEquals(VideoProcessingStrategy.HARDWARE_FFMPEG, strategy)
+    val args = VideoEditorEngine.buildFfmpegArguments(
+      inputPath = "/tmp/odd.mp4",
+      outputPath = "/tmp/odd_out.mp4",
+      metadata = meta,
+      editState = audioOnly,
+      options = VideoExportOptions(),
+      strategy = strategy,
+    )
+    val vfIndex = args.indexOf("-vf")
+    assertTrue(vfIndex >= 0)
+    assertTrue(args[vfIndex + 1].contains("scale=trunc(iw/2)*2:trunc(ih/2)*2"))
+
+    // Null metadata also forces even dimensions on MP4 re-encode
+    val nullMetaStages = VideoEditorEngine.buildVideoFilterStages(null, audioOnly, VideoExportOptions())
+    assertTrue(nullMetaStages.contains("scale=trunc(iw/2)*2:trunc(ih/2)*2"))
+
+    // Even dimensions with audio-only change need no scale filter
+    val evenStages = VideoEditorEngine.buildVideoFilterStages(
+      meta.copy(width = 1280, height = 720),
+      audioOnly,
+      VideoExportOptions(),
+    )
+    assertTrue(evenStages.isEmpty())
+  }
+
+  @Test
+  fun fadeAtNormalSpeed_resetsVideoAndAudioPtsBeforeFades() {
+    val state = VideoEditState(
+      durationMs = 10_000L,
+      trimStartMs = 3_000L,
+      trimEndMs = 9_000L,
+      fadeInOut = true,
+    )
+    val vf = VideoEditorEngine.buildVideoFilterStages(
+      File("/tmp/clip.mp4").let { VideoMetadata(file = it, durationMs = 10_000L, width = 1280, height = 720) },
+      state,
+      VideoExportOptions(),
+    )
+    val setptsIdx = vf.indexOf("setpts=PTS-STARTPTS")
+    val fadeIdx = vf.indexOfFirst { it.startsWith("fade=t=in") }
+    assertTrue(setptsIdx >= 0)
+    assertTrue(fadeIdx > setptsIdx)
+
+    val af = VideoEditorEngine.buildAudioFilterStages(state)
+    val asetptsIdx = af.indexOf("asetpts=PTS-STARTPTS")
+    val afadeIdx = af.indexOfFirst { it.startsWith("afade=t=in") }
+    assertTrue(asetptsIdx >= 0)
+    assertTrue(afadeIdx > asetptsIdx)
+  }
+
+  @Test
+  fun exportVideo_blocksM4aWhenSourceHasNoAudio() = runBlocking {
+    val tempDir = Files.createTempDirectory("video_noaudio_test").toFile()
+    try {
+      val src = File(tempDir, "silent.mp4").apply { writeBytes(ByteArray(256) { 1 }) }
+      val meta = VideoMetadata(file = src, durationMs = 5_000L, width = 1280, height = 720, hasAudio = false)
+      val state = VideoEditState.initialForDuration(5_000L)
+      val options = VideoExportOptions(format = VideoExportFormat.M4A)
+
+      assertNotNull(VideoEditorEngine.m4aExportBlockReason(meta, state, options))
+      assertNull(VideoEditorEngine.m4aExportBlockReason(meta.copy(hasAudio = true), state, options))
+      assertNull(VideoEditorEngine.m4aExportBlockReason(meta, state, VideoExportOptions()))
+
+      var runnerCalled = false
+      val result = VideoEditorEngine.exportVideo(
+        context = null,
+        sourceFile = src,
+        outputDir = File(tempDir, "exports"),
+        desiredStem = "silent_audio",
+        metadata = meta,
+        editState = state,
+        options = options,
+        ffmpegRunner = { _, _, _ ->
+          runnerCalled = true
+          true
+        },
+      )
+      assertFalse(result.success)
+      assertNull(result.outputFile)
+      assertFalse(runnerCalled)
+      assertTrue(result.message.contains("no audio"))
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun metadataTrailer_isWrappedInFreeBox_andLegacyTrailerStillReadable() {
+    val tags = VideoMetadataTags(title = "Boxed", artist = "Toolbox", comment = "free atom")
+    val original = ByteArray(256) { (it + 3).toByte() }
+
+    val mp4 = Files.createTempFile("trailer_box_", ".mp4").toFile()
+    try {
+      mp4.writeBytes(original)
+      assertTrue(VideoEditorEngine.writeVideoMetadataTags(mp4, tags))
+      val bytes = mp4.readBytes()
+      assertTrue(bytes.copyOfRange(0, original.size).contentEquals(original))
+      val boxSize = java.nio.ByteBuffer.wrap(bytes, original.size, 4).int
+      assertEquals(bytes.size - original.size, boxSize)
+      assertEquals("free", String(bytes, original.size + 4, 4, Charsets.US_ASCII))
+      assertEquals("TBXVIDMD", String(bytes, original.size + 8, 8, Charsets.US_ASCII))
+      assertEquals(tags.sanitized(), VideoEditorEngine.readVideoMetadataTags(mp4))
+
+      // Re-writing replaces (not stacks) the boxed trailer
+      val updated = tags.copy(title = "Boxed v2")
+      assertTrue(VideoEditorEngine.writeVideoMetadataTags(mp4, updated))
+      assertEquals(updated.sanitized(), VideoEditorEngine.readVideoMetadataTags(mp4))
+      assertEquals(
+        original.size + VideoEditorEngine.encodeVideoTrailer(updated.sanitized(), wrapInFreeBox = true).size,
+        mp4.length().toInt(),
+      )
+
+      // Clearing tags strips the trailer entirely
+      assertTrue(VideoEditorEngine.writeVideoMetadataTags(mp4, VideoMetadataTags()))
+      assertTrue(mp4.readBytes().contentEquals(original))
+    } finally {
+      mp4.delete()
+    }
+
+    val legacy = Files.createTempFile("trailer_legacy_", ".mp4").toFile()
+    try {
+      legacy.writeBytes(original + VideoEditorEngine.encodeVideoTrailer(tags.sanitized(), wrapInFreeBox = false))
+      assertEquals(tags.sanitized(), VideoEditorEngine.readVideoMetadataTags(legacy))
+      // Writing over a legacy trailer upgrades it to the free-box framing
+      assertTrue(VideoEditorEngine.writeVideoMetadataTags(legacy, tags))
+      val bytes = legacy.readBytes()
+      assertEquals("free", String(bytes, original.size + 4, 4, Charsets.US_ASCII))
+      assertEquals(tags.sanitized(), VideoEditorEngine.readVideoMetadataTags(legacy))
+    } finally {
+      legacy.delete()
+    }
+  }
 }

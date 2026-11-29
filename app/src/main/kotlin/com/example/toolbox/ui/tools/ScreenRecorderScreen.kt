@@ -313,21 +313,7 @@ fun ScreenRecorderScreen(
     }
   }
 
-  fun startRecordingWithSource(source: ScreenAudioSource = audioSource) {
-    pendingRequestedSource = source
-    updateAudioSource(source)
-    if (
-      !isInspection &&
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-      ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.POST_NOTIFICATIONS,
-      ) != PackageManager.PERMISSION_GRANTED
-    ) {
-      try {
-        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-      } catch (_: Throwable) {}
-    }
+  fun launchProjectionFlow(source: ScreenAudioSource) {
     if (bypassSystemProjectionPrompt || isInspection) {
       beginRecordingWithResult(source, Activity.RESULT_CANCELED, null)
     } else {
@@ -345,6 +331,61 @@ fun ScreenRecorderScreen(
         beginRecordingWithResult(source, Activity.RESULT_CANCELED, null)
       }
     }
+  }
+
+  // RECORD_AUDIO (+ POST_NOTIFICATIONS on 13+) requested together before the projection consent
+  // prompt whenever the selected source includes the microphone. If the mic is denied, the
+  // recording proceeds video-only (the engine never records audio without the permission).
+  val micPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestMultiplePermissions(),
+  ) { grants ->
+    if (grants[Manifest.permission.RECORD_AUDIO] == false) {
+      Toast.makeText(
+        context,
+        "Microphone permission denied • recording without mic audio",
+        Toast.LENGTH_SHORT,
+      ).show()
+    } else if (grants[Manifest.permission.RECORD_AUDIO] == true) {
+      com.example.toolbox.ui.main.NavigationPreferencesBridge.activeRepository?.recordPermissionUsage(
+        com.example.toolbox.ui.main.AppPermission.RECORD_AUDIO,
+        com.example.toolbox.ui.main.Tool.SCREEN_RECORDER,
+      )
+    }
+    launchProjectionFlow(pendingRequestedSource)
+  }
+
+  fun startRecordingWithSource(source: ScreenAudioSource = audioSource) {
+    pendingRequestedSource = source
+    updateAudioSource(source)
+    val needsNotificationPermission = !isInspection &&
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+      ) != PackageManager.PERMISSION_GRANTED
+    val needsMicPermission = source.includeMic &&
+      !isInspection &&
+      !bypassSystemProjectionPrompt &&
+      ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO,
+      ) != PackageManager.PERMISSION_GRANTED
+    if (needsMicPermission) {
+      val perms = buildList {
+        add(Manifest.permission.RECORD_AUDIO)
+        if (needsNotificationPermission) add(Manifest.permission.POST_NOTIFICATIONS)
+      }
+      try {
+        micPermissionLauncher.launch(perms.toTypedArray())
+        return
+      } catch (_: Throwable) {}
+    }
+    if (needsNotificationPermission) {
+      try {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      } catch (_: Throwable) {}
+    }
+    launchProjectionFlow(source)
   }
 
   fun handleStartOrStopTap(requestedSource: ScreenAudioSource = audioSource) {

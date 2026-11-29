@@ -2363,9 +2363,7 @@ fun exportSettingsToJson(repository: NavigationPreferencesRepository): String {
   json.put(PREF_KEY_TOOL_USAGE, serializeToolUsage(repository.getToolUsageCounts()))
   json.put(PREF_KEY_PERMISSION_STATES, serializePermissionStates(repository.getPermissionGrantStates()))
   json.put(PREF_KEY_PERMISSION_USAGE, serializePermissionUsage(repository.getPermissionUsageStats()))
-  repository.getLastOpenedTool()?.let { lastTool ->
-    json.put(PREF_KEY_LAST_OPENED_TOOL, lastTool.name)
-  }
+  json.put(PREF_KEY_LAST_OPENED_TOOL, repository.getLastOpenedTool()?.name ?: JSONObject.NULL)
   return json.toString(2)
 }
 
@@ -2501,17 +2499,21 @@ fun importSettingsFromJson(
       )
     }
     if (json.has(PREF_KEY_LAST_OPENED_TOOL)) {
-      val toolName = json.optString(PREF_KEY_LAST_OPENED_TOOL, "").trim()
-      val parsedTool = if (toolName.isEmpty()) {
-        null
+      if (json.isNull(PREF_KEY_LAST_OPENED_TOOL)) {
+        repository.setLastOpenedTool(null)
       } else {
-        try {
-          Tool.valueOf(toolName)
-        } catch (_: IllegalArgumentException) {
+        val toolName = json.optString(PREF_KEY_LAST_OPENED_TOOL, "").trim()
+        val parsedTool = if (toolName.isEmpty()) {
           null
+        } else {
+          try {
+            Tool.valueOf(toolName)
+          } catch (_: IllegalArgumentException) {
+            null
+          }
         }
+        repository.setLastOpenedTool(parsedTool)
       }
-      repository.setLastOpenedTool(parsedTool)
     }
     true
   } catch (_: Exception) {
@@ -2569,6 +2571,8 @@ val TOOL_DATA_SHARED_PREFERENCES_NAMES: List<String> = listOf(
   com.example.toolbox.ui.tools.STARS_PREFS_NAME,
   com.example.toolbox.ui.tools.CALENDAR_PREFS_NAME,
   "files_tool_preferences",
+  com.example.toolbox.ui.tools.SCREEN_RECORDER_PREFS_NAME,
+  com.example.toolbox.ui.tools.TERMINAL_PREFERENCES_NAME,
 )
 
 private val RECOGNIZED_DATA_BACKUP_KEYS = setOf(
@@ -2622,7 +2626,7 @@ data class ToolboxDataRepositories(
   }
 }
 
-private fun exportSharedPreferencesToJsonObject(prefs: SharedPreferences): JSONObject {
+internal fun exportSharedPreferencesToJsonObject(prefs: SharedPreferences): JSONObject {
   val entriesObj = JSONObject()
   prefs.all.forEach { (key, value) ->
     if (key.isNullOrBlank() || value == null) return@forEach
@@ -2644,9 +2648,11 @@ private fun exportSharedPreferencesToJsonObject(prefs: SharedPreferences): JSONO
         entriesObj.put(key, entry)
       }
       is Float -> {
-        entry.put("type", "float")
-        entry.put("value", value.toDouble())
-        entriesObj.put(key, entry)
+        if (value.isFinite()) {
+          entry.put("type", "float")
+          entry.put("value", value.toDouble())
+          entriesObj.put(key, entry)
+        }
       }
       is Boolean -> {
         entry.put("type", "boolean")
@@ -3112,6 +3118,12 @@ fun importDataFromJson(
       try {
         val calEvents = repositories.calendarRepository?.loadEvents().orEmpty()
         com.example.toolbox.ui.tools.CalendarNotificationHelper.syncEventAlarms(ctx, calEvents)
+      } catch (_: Throwable) {}
+      try {
+        com.example.toolbox.ui.tools.StarsEngine.resolveCurrentSign(context = ctx)
+      } catch (_: Throwable) {}
+      try {
+        NavigationPreferencesBridge.refreshAllWidgets(ctx)
       } catch (_: Throwable) {}
     }
     try {

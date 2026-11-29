@@ -103,6 +103,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -403,18 +404,47 @@ fun CalculatorScreen(
     }
   }
 
+  fun hasMatchingOuterParen(expr: String, openIndex: Int): Boolean {
+    if (openIndex !in expr.indices || expr[openIndex] != '(' || expr.lastOrNull() != ')') return false
+    var depth = 0
+    for (i in openIndex until expr.length) {
+      when (expr[i]) {
+        '(' -> depth++
+        ')' -> {
+          depth--
+          if (depth == 0) {
+            return i == expr.lastIndex
+          }
+          if (depth < 0) return false
+        }
+      }
+    }
+    return false
+  }
+
   fun onToggleSign() {
     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     errorMessage = null
+    isJustEvaluated = false
     if (expression.isEmpty()) {
       expression = "−"
       return
     }
+    if (expression == "−" || expression == "-") {
+      expression = ""
+      return
+    }
 
-    // Try to toggle sign of the last number or wrap with negation
-    if (expression.startsWith("−(") && expression.endsWith(")")) {
+    // Only unwrap −(...) when the '(' at index 1 matches the final ')' at lastIndex
+    if ((expression.startsWith("−(") || expression.startsWith("-(")) && hasMatchingOuterParen(expression, 1)) {
       expression = expression.substring(2, expression.length - 1)
-    } else if (expression.startsWith("−")) {
+    } else if (
+      (expression.startsWith("−") || expression.startsWith("-")) &&
+      run {
+        val rest = expression.substring(1).replace("−", "-")
+        rest.toDoubleOrNull() != null || rest in setOf("π", "e", "x")
+      }
+    ) {
       expression = expression.substring(1)
     } else {
       expression = "−($expression)"
@@ -832,13 +862,18 @@ fun CalculatorScreen(
             onDecimal = {
               haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
               errorMessage = null
-              val tokens = expression.split(Regex("[+\\−×÷^()%]"))
-              val lastToken = tokens.lastOrNull() ?: ""
-              if (!lastToken.contains(".")) {
-                if (lastToken.isEmpty()) {
-                  expression += "0."
-                } else {
-                  expression += "."
+              if (isJustEvaluated) {
+                expression = "0."
+                isJustEvaluated = false
+              } else {
+                val tokens = expression.split(Regex("[+\\-−×*÷/^()%]"))
+                val lastToken = tokens.lastOrNull() ?: ""
+                if (!lastToken.contains(".")) {
+                  if (lastToken.isEmpty() || !lastToken.last().isDigit()) {
+                    expression += "0."
+                  } else {
+                    expression += "."
+                  }
                 }
               }
             },
@@ -2220,41 +2255,48 @@ private fun GraphCanvasCard(
     border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
   ) {
     Box(modifier = Modifier.fillMaxSize()) {
+      val currentXMin by rememberUpdatedState(xMin)
+      val currentXMax by rememberUpdatedState(xMax)
+      val currentYMin by rememberUpdatedState(yMin)
+      val currentYMax by rememberUpdatedState(yMax)
+      val currentOnTraceXChange by rememberUpdatedState(onTraceXChange)
+      val currentOnViewportChange by rememberUpdatedState(onViewportChange)
+
       Canvas(
         modifier = Modifier
           .fillMaxSize()
           .testTag("calculator_graph_canvas")
-          .pointerInput(isTraceMode, xMin, xMax, yMin, yMax) {
+          .pointerInput(isTraceMode) {
             detectTapGestures { tapOffset ->
-              if (size.width > 0) {
-                val tappedX = xMin + (tapOffset.x / size.width.toDouble()) * (xMax - xMin)
-                onTraceXChange(tappedX.coerceIn(xMin, xMax))
+              if (size.width > 0 && currentXMax > currentXMin) {
+                val tappedX = currentXMin + (tapOffset.x / size.width.toDouble()) * (currentXMax - currentXMin)
+                currentOnTraceXChange(tappedX.coerceIn(currentXMin, currentXMax))
               }
             }
           }
-          .pointerInput(isTraceMode, xMin, xMax, yMin, yMax) {
+          .pointerInput(isTraceMode) {
             if (isTraceMode) {
               detectDragGestures { change, _ ->
                 change.consume()
-                if (size.width > 0) {
-                  val draggedX = xMin + (change.position.x / size.width.toDouble()) * (xMax - xMin)
-                  onTraceXChange(draggedX.coerceIn(xMin, xMax))
+                if (size.width > 0 && currentXMax > currentXMin) {
+                  val draggedX = currentXMin + (change.position.x / size.width.toDouble()) * (currentXMax - currentXMin)
+                  currentOnTraceXChange(draggedX.coerceIn(currentXMin, currentXMax))
                 }
               }
             } else {
               detectTransformGestures { _, pan, zoom, _ ->
                 if (size.width <= 0 || size.height <= 0) return@detectTransformGestures
-                val xSpan = (xMax - xMin).coerceAtLeast(1e-4)
-                val ySpan = (yMax - yMin).coerceAtLeast(1e-4)
+                val xSpan = (currentXMax - currentXMin).coerceAtLeast(1e-4)
+                val ySpan = (currentYMax - currentYMin).coerceAtLeast(1e-4)
                 val dx = -(pan.x / size.width.toDouble()) * xSpan
                 val dy = (pan.y / size.height.toDouble()) * ySpan
                 val scale = (1.0 / zoom.toDouble()).coerceIn(0.5, 2.0)
 
-                val xCenter = 0.5 * (xMin + xMax) + dx
-                val yCenter = 0.5 * (yMin + yMax) + dy
+                val xCenter = 0.5 * (currentXMin + currentXMax) + dx
+                val yCenter = 0.5 * (currentYMin + currentYMax) + dy
                 val newHalfW = (xSpan * 0.5 * scale).coerceIn(0.05, 5000.0)
                 val newHalfH = (ySpan * 0.5 * scale).coerceIn(0.05, 5000.0)
-                onViewportChange(
+                currentOnViewportChange(
                   xCenter - newHalfW,
                   xCenter + newHalfW,
                   yCenter - newHalfH,

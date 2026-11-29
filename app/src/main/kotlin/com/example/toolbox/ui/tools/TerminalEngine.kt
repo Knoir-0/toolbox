@@ -46,6 +46,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -328,8 +329,11 @@ object TerminalAnsiParser {
         currentBg = null
         currentBold = false
       } else {
-        val codes = codesRaw.split(';').mapNotNull { it.toIntOrNull() }
-        for (code in codes) {
+        // Empty parameters (e.g. "1;;31") are treated as 0 per ECMA-48.
+        val codes = codesRaw.split(';').map { it.toIntOrNull() ?: 0 }
+        var i = 0
+        while (i < codes.size) {
+          val code = codes[i]
           when (code) {
             0 -> {
               currentFg = null
@@ -342,7 +346,24 @@ object TerminalAnsiParser {
             39 -> currentFg = null
             in 40..47, in 100..107 -> currentBg = code
             49 -> currentBg = null
+            38, 48 -> {
+              // Extended colors: consume their arguments as a unit so they are never
+              // misinterpreted as reset/bold/background codes.
+              val mode = codes.getOrNull(i + 1)
+              val argCount = when (mode) {
+                5 -> 2 // 38;5;N
+                2 -> 4 // 38;2;R;G;B
+                else -> 0
+              }
+              if (mode == 5) {
+                val index = codes.getOrNull(i + 2)
+                val mapped = index?.let { mapAnsi256ToBasic(it) }
+                if (code == 38) currentFg = mapped else currentBg = mapped?.plus(10)
+              }
+              i += argCount
+            }
           }
+          i++
         }
       }
       lastIndex = match.range.last + 1
@@ -367,6 +388,17 @@ object TerminalAnsiParser {
     } else {
       segments
     }
+  }
+
+  /**
+   * Maps the first 16 entries of the xterm 256-color palette onto the basic SGR foreground
+   * codes (30–37 / 90–97). Other palette entries return `null` (default color) since the
+   * renderer only understands the 16-color palette.
+   */
+  private fun mapAnsi256ToBasic(index: Int): Int? = when (index) {
+    in 0..7 -> 30 + index
+    in 8..15 -> 90 + (index - 8)
+    else -> null
   }
 }
 
@@ -808,6 +840,37 @@ object AdbProtocol {
   }
 
   /**
+   * Reads one ADB packet (24-byte header + payload) from [input], validating that the header
+   * `magic` equals `command xor -1` and that the declared payload length is within
+   * `0..MAX_PAYLOAD`. Throws [java.io.IOException] on a malformed/desynchronized stream instead of
+   * silently clamping and misreading subsequent bytes.
+   */
+  fun readPacket(input: java.io.DataInputStream): AdbPacket {
+    val header = ByteArray(24)
+    input.readFully(header)
+    val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+    val command = buf.int
+    buf.int // arg0
+    buf.int // arg1
+    val payloadLength = buf.int
+    buf.int // checksum (ignored by adbd since protocol version 0x01000001)
+    val magic = buf.int
+    if (magic != (command xor -1)) {
+      throw java.io.IOException(
+        "Invalid ADB packet: magic 0x%08x does not match command 0x%08x".format(magic, command),
+      )
+    }
+    if (payloadLength < 0 || payloadLength > MAX_PAYLOAD) {
+      throw java.io.IOException("Invalid ADB packet payload length: $payloadLength")
+    }
+    val payload = ByteArray(payloadLength)
+    if (payloadLength > 0) {
+      input.readFully(payload)
+    }
+    return AdbPacket.decode(header, payload)
+  }
+
+  /**
    * Encodes an [RSAPublicKey] into Android's `RSAPublicKey` binary struct format
    * (`modulus_size_words`, `n0inv`, `modulus[256]`, `rr[256]`, `exponent`) followed by
    * Base64 encoding and `" toolbox@android\u0000"`.
@@ -1125,14 +1188,19 @@ class WirelessAdbClient(
         return@runCatching systemAdbResult
       }
 
-      // 2. Verify the Wireless Debugging pairing socket is reachable on host:pairPort
+      // 2. Verify the Wireless Debugging pairing socket is reachable on host:pairPort. A bare TCP
+      //    connect does NOT complete the SPAKE2 pairing handshake, so never report success
+      //    (or persist isPaired) from it.
       Socket().use { rawSocket ->
         rawSocket.connect(InetSocketAddress(host, pairPort), CONNECT_TIMEOUT_MS)
         rawSocket.soTimeout = CONNECT_TIMEOUT_MS
       }
 
-      repository.saveAdbConfig(host = host, pairPort = pairPort, isPaired = true)
-      "Paired with $host:$pairPort. Now tap Connect using the Wireless Debugging port."
+      throw IllegalStateException(
+        "Pairing port $host:$pairPort is reachable, but SPAKE2 pairing requires an adb binary. " +
+          "Pair once from a computer (adb pair $host:$pairPort <code>) or authorize this device, " +
+          "then tap Connect using the Wireless Debugging port.",
+      )
     }
   }
 
@@ -1375,20 +1443,8 @@ class WirelessAdbClient(
     out.flush()
   }
 
-  private fun readPacket(input: DataInputStream): AdbProtocol.AdbPacket {
-    val header = ByteArray(24)
-    input.readFully(header)
-    val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-    buf.int // command
-    buf.int // arg0
-    buf.int // arg1
-    val payloadLength = buf.int.coerceIn(0, AdbProtocol.MAX_PAYLOAD)
-    val payload = ByteArray(payloadLength)
-    if (payloadLength > 0) {
-      input.readFully(payload)
-    }
-    return AdbProtocol.AdbPacket.decode(header, payload)
-  }
+  private fun readPacket(input: DataInputStream): AdbProtocol.AdbPacket =
+    AdbProtocol.readPacket(input)
 }
 
 internal fun shellEscapeSingleQuoted(value: String): String {
@@ -1447,13 +1503,39 @@ internal fun parseWrappedShellOutput(
 class TerminalController(
   private val context: Context? = null,
   val repository: TerminalPreferencesRepository = TerminalPreferencesRepository(context),
+  /** Maximum wall-clock time a single local shell command may run before being killed (exit 124). */
+  private val localCommandTimeoutMs: Long = DEFAULT_LOCAL_COMMAND_TIMEOUT_MS,
 ) {
+  companion object {
+    const val DEFAULT_LOCAL_COMMAND_TIMEOUT_MS: Long = 30_000L
+    const val TIMEOUT_EXIT_CODE: Int = 124
+    private val SHELL_OPERATOR_TOKENS = listOf("&&", "||", ";", "|", "\n", "`", "$(", "&", "<", ">")
+    private val ENV_VAR_REFERENCE_REGEX = Regex("""\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)""")
+    private val ENV_KEY_REGEX = Regex("[A-Za-z_][A-Za-z0-9_]*")
+
+    /** True when [command] contains shell control/redirection operators and must be run by the shell. */
+    internal fun containsShellOperators(command: String): Boolean =
+      SHELL_OPERATOR_TOKENS.any { command.contains(it) }
+
+    /** Expands `$VAR` / `${VAR}` references in [value] against [env] (unknown vars → empty). */
+    internal fun expandEnvReferences(value: String, env: Map<String, String>): String =
+      ENV_VAR_REFERENCE_REGEX.replace(value) { match ->
+        val name = match.groupValues[1].ifEmpty { match.groupValues[2] }
+        env[name].orEmpty()
+      }
+  }
+
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val executionMutex = Mutex()
   private val wirelessAdbClient = WirelessAdbClient(repository)
 
   @Volatile
   private var activeProcess: Process? = null
+
+  /** Most recently started local shell process (exposed for tests verifying timeout kills). */
+  @Volatile
+  internal var lastLocalProcess: Process? = null
+    private set
   private var activeCommandJob: Job? = null
   private var nsdConnectDiscoveryListener: NsdManager.DiscoveryListener? = null
   private var nsdPairingDiscoveryListener: NsdManager.DiscoveryListener? = null
@@ -1831,15 +1913,45 @@ class TerminalController(
   }
 
   /**
+   * Releases all resources: kills any running shell process, cancels in-flight commands and the
+   * controller's coroutine scope, and stops mDNS discovery. Call from the owning screen's
+   * `DisposableEffect.onDispose`.
+   */
+  fun dispose() {
+    activeProcess?.let { proc -> runCatching { proc.destroyForcibly() } }
+    activeProcess = null
+    activeCommandJob?.cancel()
+    activeCommandJob = null
+    runCatching { stopAdbMdnsDiscovery() }
+    scope.cancel()
+  }
+
+  /**
    * Autocompletes the trailing file path or command token in [currentInput] relative to
-   * [workingDirectory].
+   * [workingDirectory]. Spaces in completed names are backslash-escaped.
    */
   fun autocompleteInput(currentInput: String): String {
     val trimmedEnd = currentInput
-    val lastSpaceIdx = trimmedEnd.lastIndexOf(' ')
+    // Find the last *unescaped* space so tokens like `My\ Folder/` stay intact.
+    var lastSpaceIdx = -1
+    for (i in trimmedEnd.indices.reversed()) {
+      if (trimmedEnd[i] == ' ') {
+        var backslashes = 0
+        var j = i - 1
+        while (j >= 0 && trimmedEnd[j] == '\\') {
+          backslashes++
+          j--
+        }
+        if (backslashes % 2 == 0) {
+          lastSpaceIdx = i
+          break
+        }
+      }
+    }
     val prefix = if (lastSpaceIdx >= 0) trimmedEnd.substring(0, lastSpaceIdx + 1) else ""
-    val token = if (lastSpaceIdx >= 0) trimmedEnd.substring(lastSpaceIdx + 1) else trimmedEnd
-    if (token.isEmpty()) return currentInput
+    val rawToken = if (lastSpaceIdx >= 0) trimmedEnd.substring(lastSpaceIdx + 1) else trimmedEnd
+    if (rawToken.isEmpty()) return currentInput
+    val token = rawToken.replace("\\ ", " ")
 
     val cwdFile = File(_workingDirectory.value)
     val targetFile = when {
@@ -1863,10 +1975,11 @@ class TerminalController(
     if (matches.isEmpty()) return currentInput
 
     val chosen = matches.first()
-    val replacementName = if (chosen.isDirectory) "${chosen.name}/" else chosen.name
+    val escapedName = chosen.name.replace(" ", "\\ ")
+    val replacementName = if (chosen.isDirectory) "$escapedName/" else escapedName
     val completedToken = when {
-      token.endsWith("/") -> "$token$replacementName"
-      token.contains("/") -> "${token.substringBeforeLast('/')}/$replacementName"
+      rawToken.endsWith("/") -> "$rawToken$replacementName"
+      rawToken.contains("/") -> "${rawToken.substringBeforeLast('/')}/$replacementName"
       else -> replacementName
     }
     return "$prefix$completedToken"
@@ -1980,6 +2093,37 @@ class TerminalController(
     customEnv: Map<String, String> = _customEnvVars.value,
   ): TerminalCommandResult = executeLocalShellCommand(command, workingDirectory, customEnv)
 
+  /**
+   * Synchronous helper with an explicit [timeoutMs] (tests use a short timeout to verify the
+   * process is killed and exit code [TIMEOUT_EXIT_CODE] is reported).
+   */
+  fun executeLocalShellCommandBlocking(
+    command: String,
+    workingDirectory: String,
+    customEnv: Map<String, String>,
+    timeoutMs: Long,
+  ): TerminalCommandResult = executeLocalShellCommand(command, workingDirectory, customEnv, timeoutMs)
+
+  /** Base environment seen by local shell commands (process env + HOME/TERM/PATH + session vars). */
+  private fun currentShellEnvironment(
+    customEnv: Map<String, String> = _customEnvVars.value,
+  ): Map<String, String> {
+    val env = LinkedHashMap<String, String>(System.getenv())
+    applyBaseShellEnvironment(env)
+    env.putAll(customEnv)
+    return env
+  }
+
+  private fun applyBaseShellEnvironment(env: MutableMap<String, String>) {
+    env["HOME"] = defaultHomeDirectory
+    env["TERM"] = "xterm-256color"
+    val nativeLibDir = context?.applicationInfo?.nativeLibraryDir
+    if (!nativeLibDir.isNullOrBlank()) {
+      val currentPath = env["PATH"] ?: "/system/bin:/system/xbin"
+      env["PATH"] = "$nativeLibDir:$currentPath:/sbin:/vendor/bin"
+    }
+  }
+
   private fun handleBuiltInMetaCommand(
     command: String,
     activeMode: TerminalBackendMode,
@@ -2028,12 +2172,18 @@ class TerminalController(
         )
         return true
       }
-      command.startsWith("export ") -> {
+      command.startsWith("export ") && !containsShellOperators(command) -> {
         val assignment = command.removePrefix("export ").trim()
         val eqIdx = assignment.indexOf('=')
         if (eqIdx > 0) {
           val key = assignment.substring(0, eqIdx).trim()
-          val rawVal = assignment.substring(eqIdx + 1).trim().removeSurrounding("\"").removeSurrounding("'")
+          if (!ENV_KEY_REGEX.matches(key)) return false
+          val rawValueToken = assignment.substring(eqIdx + 1).trim()
+          val isSingleQuoted = rawValueToken.length >= 2 &&
+            rawValueToken.startsWith("'") && rawValueToken.endsWith("'")
+          val unquoted = rawValueToken.removeSurrounding("\"").removeSurrounding("'")
+          // Single-quoted values are literal in POSIX sh; otherwise expand $VAR / ${VAR}.
+          val rawVal = if (isSingleQuoted) unquoted else expandEnvReferences(unquoted, currentShellEnvironment())
           _customEnvVars.update { it + (key to rawVal) }
           appendOutput(
             TerminalOutputEntry(
@@ -2047,9 +2197,9 @@ class TerminalController(
           return true
         }
       }
-      command.startsWith("unset ") -> {
+      command.startsWith("unset ") && !containsShellOperators(command) -> {
         val key = command.removePrefix("unset ").trim()
-        if (key.isNotEmpty()) {
+        if (ENV_KEY_REGEX.matches(key)) {
           _customEnvVars.update { it - key }
           appendOutput(
             TerminalOutputEntry(
@@ -2090,6 +2240,7 @@ class TerminalController(
     command: String,
     workingDirectory: String,
     customEnv: Map<String, String>,
+    timeoutMs: Long = localCommandTimeoutMs,
   ): TerminalCommandResult {
     TerminalEasterEggs.tryHandleEasterEggCommand(
       rawCommand = command,
@@ -2101,20 +2252,16 @@ class TerminalController(
     val shellBinary = listOf("/system/bin/sh", "/bin/sh")
       .firstOrNull { File(it).exists() } ?: "sh"
 
-    val homeExpandedCommand = if (command == "cd" || command == "cd ~") {
-      "cd ${shellEscapeSingleQuoted(defaultHomeDirectory)}"
-    } else if (command.startsWith("cd ~/")) {
-      "cd ${shellEscapeSingleQuoted(defaultHomeDirectory + "/" + command.removePrefix("cd ~/"))}"
-    } else {
-      command
-    }
-
+    // `cd`, `cd ~` and `cd ~/x` are resolved natively by the shell through $HOME (set below),
+    // so the user's command is passed through verbatim (compound commands stay intact).
+    // Sentinel markers use only shell builtins (printf/pwd) so a user-modified PATH can't break them.
     val wrappedScript = buildString {
       append("cd ")
       append(shellEscapeSingleQuoted(workingDirectory))
       append(" 2>/dev/null || cd /; ")
-      append(homeExpandedCommand)
-      append("\n__tb_ec=$?; echo \"\"; echo \"__TOOLBOX_EXIT_MARKER__\$__tb_ec\"; pwd | sed 's/^/__TOOLBOX_PWD_MARKER__/'")
+      append(command)
+      append("\n__tb_ec=$?; printf '\\n__TOOLBOX_EXIT_MARKER__%s\\n' \"\$__tb_ec\"; ")
+      append("printf '__TOOLBOX_PWD_MARKER__%s\\n' \"\$(pwd)\"")
     }
 
     val pb = ProcessBuilder(shellBinary, "-c", wrappedScript)
@@ -2125,55 +2272,81 @@ class TerminalController(
     }
 
     val env = pb.environment()
-    env["HOME"] = defaultHomeDirectory
-    env["TERM"] = "xterm-256color"
-    val nativeLibDir = context?.applicationInfo?.nativeLibraryDir
-    if (!nativeLibDir.isNullOrBlank()) {
-      val currentPath = env["PATH"] ?: "/system/bin:/system/xbin"
-      env["PATH"] = "$nativeLibDir:$currentPath:/sbin:/vendor/bin"
-    }
+    applyBaseShellEnvironment(env)
     customEnv.forEach { (k, v) -> env[k] = v }
 
     val process = pb.start()
     activeProcess = process
+    lastLocalProcess = process
     runCatching { process.outputStream.close() }
 
-    val stdoutBuilder = StringBuilder()
-    val stderrBuilder = StringBuilder()
+    // Reader threads append concurrently with the caller's final read, so guard both buffers.
+    val stdoutBuilder = StringBuffer()
+    val stderrBuilder = StringBuffer()
 
-    val stdoutThread = Thread {
-      runCatching {
-        BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
-          var line: String?
-          while (reader.readLine().also { line = it } != null) {
-            if (stdoutBuilder.isNotEmpty()) stdoutBuilder.append('\n')
-            stdoutBuilder.append(line)
+    fun startReader(stream: java.io.InputStream, sink: StringBuffer, name: String): Thread =
+      Thread({
+        runCatching {
+          BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+            var line: String?
+            while (reader.readLine().also { line = it } != null) {
+              synchronized(sink) {
+                if (sink.isNotEmpty()) sink.append('\n')
+                sink.append(line)
+              }
+            }
           }
         }
+      }, name).apply {
+        isDaemon = true
+        start()
       }
-    }
-    val stderrThread = Thread {
-      runCatching {
-        BufferedReader(InputStreamReader(process.errorStream, StandardCharsets.UTF_8)).use { reader ->
-          var line: String?
-          while (reader.readLine().also { line = it } != null) {
-            if (stderrBuilder.isNotEmpty()) stderrBuilder.append('\n')
-            stderrBuilder.append(line)
-          }
-        }
-      }
-    }
-    stdoutThread.start()
-    stderrThread.start()
 
-    process.waitFor(30, TimeUnit.SECONDS)
-    stdoutThread.join(2000)
-    stderrThread.join(2000)
+    val stdoutThread = startReader(process.inputStream, stdoutBuilder, "toolbox-sh-stdout")
+    val stderrThread = startReader(process.errorStream, stderrBuilder, "toolbox-sh-stderr")
+
+    val finished = try {
+      process.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+    } catch (e: InterruptedException) {
+      runCatching { process.destroyForcibly() }
+      Thread.currentThread().interrupt()
+      false
+    }
+
+    if (!finished) {
+      runCatching { process.destroyForcibly() }
+      runCatching { process.waitFor(2, TimeUnit.SECONDS) }
+      // Orphaned grandchildren may keep the pipes open; never block indefinitely on them.
+      runCatching { stdoutThread.join(500) }
+      runCatching { stderrThread.join(500) }
+      if (activeProcess === process) activeProcess = null
+
+      val partialStdout = synchronized(stdoutBuilder) { stdoutBuilder.toString() }
+      val partialStderr = synchronized(stderrBuilder) { stderrBuilder.toString() }
+      val parsed = parseWrappedShellOutput(
+        command = command,
+        rawStdout = partialStdout,
+        rawStderr = partialStderr,
+        fallbackWorkingDir = workingDirectory,
+        durationMs = System.currentTimeMillis() - startMs,
+        backendMode = TerminalBackendMode.LOCAL_SHELL,
+      )
+      val timeoutMessage = "Command timed out after ${timeoutMs / 1000.0}s and was terminated."
+      return parsed.copy(
+        stderr = if (parsed.stderr.isEmpty()) timeoutMessage else "${parsed.stderr}\n$timeoutMessage",
+        exitCode = TIMEOUT_EXIT_CODE,
+        updatedWorkingDirectory = workingDirectory,
+      )
+    }
+
+    runCatching { stdoutThread.join(2000) }
+    runCatching { stderrThread.join(2000) }
+    if (activeProcess === process) activeProcess = null
 
     return parseWrappedShellOutput(
       command = command,
-      rawStdout = stdoutBuilder.toString(),
-      rawStderr = stderrBuilder.toString(),
+      rawStdout = synchronized(stdoutBuilder) { stdoutBuilder.toString() },
+      rawStderr = synchronized(stderrBuilder) { stderrBuilder.toString() },
       fallbackWorkingDir = workingDirectory,
       durationMs = System.currentTimeMillis() - startMs,
       backendMode = TerminalBackendMode.LOCAL_SHELL,

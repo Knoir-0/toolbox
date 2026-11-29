@@ -1343,4 +1343,131 @@ class GalleryEngineTest {
     assertTrue(zoomedViewport.width > unzoomedViewport.width)
     assertTrue(zoomedViewport.height > unzoomedViewport.height)
   }
+
+  @Test
+  fun exifTransposeAndTransverse_applyCorrectMainAndAntiDiagonalPixelOrientationMath() {
+    // Source 3x2 grid:
+    // row 0: [10, 20, 30]
+    // row 1: [40, 50, 60]
+    val srcPixels = intArrayOf(
+      10, 20, 30,
+      40, 50, 60,
+    )
+
+    // EXIF 5 (ORIENTATION_TRANSPOSE): setScale(-1f, 1f) + postRotate(270f) -> main diagonal transpose (x, y) -> (y, x)
+    // Expected 2x3 grid:
+    // row 0 (y'=0): [src(0,0)=10, src(0,1)=40]
+    // row 1 (y'=1): [src(1,0)=20, src(1,1)=50]
+    // row 2 (y'=2): [src(2,0)=30, src(2,1)=60]
+    val transposeSpec = GalleryEngine.resolveExifTransformSpec(android.media.ExifInterface.ORIENTATION_TRANSPOSE)
+    assertEquals(-1f, transposeSpec.scaleX, 0.001f)
+    assertEquals(1f, transposeSpec.scaleY, 0.001f)
+    assertEquals(270f, transposeSpec.postRotateDegrees, 0.001f)
+
+    val (tW, tH, tPixels) = GalleryEngine.transformPixelsForExifOrientation(
+      pixels = srcPixels,
+      width = 3,
+      height = 2,
+      orientation = android.media.ExifInterface.ORIENTATION_TRANSPOSE,
+    )
+    assertEquals(2, tW)
+    assertEquals(3, tH)
+    assertEquals(listOf(10, 40, 20, 50, 30, 60), tPixels.toList())
+
+    // EXIF 7 (ORIENTATION_TRANSVERSE): setScale(-1f, 1f) + postRotate(90f) -> anti-diagonal transpose (x, y) -> (H-1-y, W-1-x)
+    // Expected 2x3 grid:
+    // src(0,0)=10 -> (1, 2)
+    // src(2,0)=30 -> (1, 0)
+    // src(0,1)=40 -> (0, 2)
+    // src(2,1)=60 -> (0, 0)
+    val transverseSpec = GalleryEngine.resolveExifTransformSpec(android.media.ExifInterface.ORIENTATION_TRANSVERSE)
+    assertEquals(-1f, transverseSpec.scaleX, 0.001f)
+    assertEquals(1f, transverseSpec.scaleY, 0.001f)
+    assertEquals(90f, transverseSpec.postRotateDegrees, 0.001f)
+
+    val (tvW, tvH, tvPixels) = GalleryEngine.transformPixelsForExifOrientation(
+      pixels = srcPixels,
+      width = 3,
+      height = 2,
+      orientation = android.media.ExifInterface.ORIENTATION_TRANSVERSE,
+    )
+    assertEquals(2, tvW)
+    assertEquals(3, tvH)
+    assertEquals(listOf(60, 30, 50, 20, 40, 10), tvPixels.toList())
+  }
+
+  @Test
+  fun concurrentIndexCachePersistence_mergesEntriesAtomicallyWithoutDataLoss() = runBlocking {
+    GalleryEngine.clearPhotoIndexCache()
+    val cacheDir = File(tempRootDir, "index_concurrency").apply { mkdirs() }
+    val photosDir = File(cacheDir, "photos").apply { mkdirs() }
+    val cacheFile = File(cacheDir, "gallery_smart_index_concurrent.json")
+
+    val totalEntries = 24
+    val photoFiles = (0 until totalEntries).map { idx ->
+      GalleryEngine.writeSolidColorPng(
+        outputFile = File(photosDir, "concurrent_$idx.png"),
+        lastModifiedMs = 1_000_000L + idx * 1000L,
+      )
+    }
+
+    val threads = photoFiles.mapIndexed { idx, file ->
+      Thread {
+        val entry = GalleryPhotoIndexEntry(
+          path = file.absolutePath,
+          lastModifiedMs = file.lastModified(),
+          sizeBytes = file.length(),
+          ocrText = "Concurrent OCR #$idx",
+          autoTags = listOf("Document", "Tag$idx"),
+        )
+        GalleryEngine.putCachedPhotoIndex(entry)
+        GalleryEngine.ensureIndexCacheLoaded(cacheFile)
+        GalleryEngine.saveIndexCacheToDisk(cacheFile, mapOf(entry.path to entry))
+      }
+    }
+    threads.forEach { it.start() }
+    threads.forEach { it.join() }
+
+    assertTrue(cacheFile.exists())
+    // Verify no leftover .tmp files remain after atomic rename
+    val leftoverTmp = cacheDir.listFiles().orEmpty().filter { it.name.endsWith(".tmp") }
+    assertTrue("No temporary files should remain, found: $leftoverTmp", leftoverTmp.isEmpty())
+
+    GalleryEngine.clearPhotoIndexCache()
+    val reloaded = GalleryEngine.ensureIndexCacheLoaded(cacheFile)
+    assertEquals(totalEntries, reloaded.size)
+    photoFiles.forEachIndexed { idx, file ->
+      assertEquals("Concurrent OCR #$idx", reloaded[file.absolutePath]?.ocrText)
+    }
+  }
+
+  @Test
+  fun moveSelectedItems_preservesSourceDirectoryOnPartialMoveFailure_andCachedExtensionResolution() {
+    val dcimTrip = File(tempRootDir, "DCIM/RoadTrip").apply { mkdirs() }
+    val picturesTrip = File(tempRootDir, "Pictures/RoadTrip").apply { mkdirs() }
+    val movablePhoto = GalleryEngine.writeSolidColorPng(File(dcimTrip, "p1.png"), lastModifiedMs = 1_000L)
+    val subFolder = File(picturesTrip, "KeepMe").apply { mkdirs() }
+    val protectedPhoto = GalleryEngine.writeSolidColorPng(File(subFolder, "p2.png"), lastModifiedMs = 2_000L)
+
+    val mergedAlbum = GalleryEngine.buildMergedAlbum(listOf(dcimTrip, picturesTrip))
+    assertEquals(2, mergedAlbum.directories.size)
+
+    // Attempting to move mergedAlbum into its own descendant (subFolder) cannot move subFolder into itself;
+    // source folder and protectedPhoto must remain intact and never be deleted recursively!
+    val movedIntoSelf = GalleryEngine.moveSelectedItems(
+      albums = listOf(mergedAlbum),
+      photos = emptyList(),
+      destinationDir = subFolder,
+    )
+    assertEquals(0, movedIntoSelf)
+    assertTrue(dcimTrip.exists())
+    assertTrue(movablePhoto.exists())
+    assertTrue(picturesTrip.exists())
+    assertTrue(protectedPhoto.exists())
+
+    // Verify ImageScreen cached URI extension helper preserves .gif, .webp, and .jpg
+    assertEquals("gif", resolveCachedImageExtension("funny_cat.GIF", "image/png"))
+    assertEquals("webp", resolveCachedImageExtension("sticker", "image/webp"))
+    assertEquals("jpg", resolveCachedImageExtension("IMG_001.jpeg", "image/jpeg"))
+  }
 }

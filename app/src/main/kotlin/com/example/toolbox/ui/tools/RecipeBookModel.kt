@@ -2455,6 +2455,40 @@ object RecipeBookEngine {
         return currentSaved.map { if (it.id == updatedRecipe.id) updatedRecipe else it }
     }
 
+    /**
+     * Merges user-created and user-edited recipes ([customCatalog] and [savedRecipes]) over
+     * [builtIn] by ID so customized built-in recipes replace their stock definitions without
+     * duplicating IDs and retain customizations across unfavorite/re-favorite cycles.
+     */
+    fun mergeCatalogRecipes(
+        builtIn: List<RecipeItem> = BUILT_IN_RECIPES,
+        customCatalog: List<RecipeItem>,
+        savedRecipes: List<RecipeItem> = emptyList()
+    ): List<RecipeItem> {
+        val overridesById = LinkedHashMap<String, RecipeItem>()
+        for (item in customCatalog) {
+            overridesById[item.id] = item
+        }
+        for (item in savedRecipes) {
+            overridesById[item.id] = item
+        }
+        val builtInIds = builtIn.mapTo(HashSet()) { it.id }
+        val mergedBuiltIn = builtIn.map { base -> overridesById[base.id] ?: base }
+        val extraCustom = ArrayList<RecipeItem>()
+        val seenExtraIds = HashSet<String>()
+        for (item in customCatalog) {
+            if (item.id !in builtInIds && seenExtraIds.add(item.id)) {
+                extraCustom.add(overridesById[item.id] ?: item)
+            }
+        }
+        for (item in savedRecipes) {
+            if (item.id !in builtInIds && seenExtraIds.add(item.id)) {
+                extraCustom.add(item)
+            }
+        }
+        return mergedBuiltIn + extraCustom
+    }
+
     fun toggleFavoriteRecipe(
         currentSaved: List<RecipeItem>,
         recipeId: String
@@ -2536,8 +2570,20 @@ object RecipeBookEngine {
         )
     }
 
+    private val UNICODE_FRACTIONS: Map<Char, Double> = mapOf(
+        '½' to (1.0 / 2.0),
+        '¼' to (1.0 / 4.0),
+        '¾' to (3.0 / 4.0),
+        '⅓' to (1.0 / 3.0),
+        '⅔' to (2.0 / 3.0),
+        '⅛' to (1.0 / 8.0),
+        '⅜' to (3.0 / 8.0),
+        '⅝' to (5.0 / 8.0),
+        '⅞' to (7.0 / 8.0),
+    )
+
     private val LEADING_QUANTITY_REGEX =
-        Regex("""^(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)(\s+.*)$""")
+        Regex("""^(\d+\s+\d+/\d+|\d+\s*[½¼¾⅓⅔⅛⅜⅝⅞]|\d+/\d+|[½¼¾⅓⅔⅛⅜⅝⅞]|\d+(?:\.\d+)?)(\s+.*)$""")
 
     /**
      * Scales a leading numeric or fractional quantity in an ingredient line proportionally
@@ -2563,6 +2609,15 @@ object RecipeBookEngine {
 
     fun parseQuantity(raw: String): Double? {
         val text = raw.trim()
+        if (text.isEmpty()) return null
+        if (text.length == 1 && text[0] in UNICODE_FRACTIONS) {
+            return UNICODE_FRACTIONS[text[0]]
+        }
+        val lastChar = text.last()
+        if (lastChar in UNICODE_FRACTIONS) {
+            val wholePart = text.dropLast(1).trim().toDoubleOrNull() ?: return null
+            return wholePart + UNICODE_FRACTIONS.getValue(lastChar)
+        }
         if (text.contains(" ")) {
             val parts = text.split(Regex("\\s+"))
             if (parts.size == 2) {
@@ -2587,20 +2642,29 @@ object RecipeBookEngine {
     }
 
     fun formatQuantity(value: Double): String {
-        if (value <= 0.0) return "0"
+        if (!value.isFinite() || value <= 0.0) return "0"
         val whole = value.toInt()
         val fraction = value - whole
         val commonFractions = listOf(
             0.0 to "",
+            (1.0 / 8.0) to "1/8",
             (1.0 / 4.0) to "1/4",
             (1.0 / 3.0) to "1/3",
+            (3.0 / 8.0) to "3/8",
             (1.0 / 2.0) to "1/2",
+            (5.0 / 8.0) to "5/8",
             (2.0 / 3.0) to "2/3",
             (3.0 / 4.0) to "3/4",
+            (7.0 / 8.0) to "7/8",
             1.0 to "1"
         )
-        val closest = commonFractions.minByOrNull { abs(it.first - fraction) }
-        if (closest != null && abs(closest.first - fraction) < 0.06) {
+        val candidateFractions = if (whole == 0) {
+            commonFractions.filter { it.first > 0.0 }
+        } else {
+            commonFractions
+        }
+        val closest = candidateFractions.minByOrNull { abs(it.first - fraction) }
+        if (closest != null && abs(closest.first - fraction) < 0.05) {
             return when {
                 closest.first == 1.0 -> (whole + 1).toString()
                 closest.second.isEmpty() -> whole.toString()
@@ -2609,10 +2673,18 @@ object RecipeBookEngine {
             }
         }
         val rounded = (value * 10.0).roundToInt() / 10.0
-        return if (rounded == rounded.toInt().toDouble()) {
-            rounded.toInt().toString()
+        if (rounded > 0.0) {
+            return if (rounded == rounded.toInt().toDouble()) {
+                rounded.toInt().toString()
+            } else {
+                String.format(Locale.US, "%.1f", rounded)
+            }
+        }
+        val roundedHundredths = (value * 100.0).roundToInt() / 100.0
+        return if (roundedHundredths > 0.0) {
+            String.format(Locale.US, "%.2f", roundedHundredths).trimEnd('0').trimEnd('.')
         } else {
-            String.format(Locale.US, "%.1f", rounded)
+            "0.01"
         }
     }
 }

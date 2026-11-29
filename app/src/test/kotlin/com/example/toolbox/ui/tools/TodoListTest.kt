@@ -1459,4 +1459,53 @@ class TodoListTest {
     assertTrue(afterEndDateComplete.tasks.isEmpty())
     assertEquals(1, afterEndDateComplete.completedTasks.size)
   }
+
+  @Test
+  fun uncompleteTask_recursivelyUncompletesNestedSubtasks_andDailyRecurrencePreservesScheduledClockTime() {
+    val nestedTask = TodoItem(
+      id = "nested_1",
+      title = "Release v2.0",
+      subtasks = listOf(
+        TodoSubTask(
+          id = "s1",
+          title = "QA Pass",
+          isCompleted = false,
+          subtasks = listOf(
+            TodoSubTask(
+              id = "s1_deep",
+              title = "Verify widgets",
+              isCompleted = false,
+            ),
+          ),
+        ),
+      ),
+    )
+    val completedSnap = TodoListEngine.completeTask(
+      TodoHistorySnapshot(tasks = listOf(nestedTask), completedToday = 0),
+      "nested_1",
+    )
+    assertTrue(completedSnap.completedTasks.single().subtasks.single().subtasks.single().isCompleted)
+
+    val uncompletedSnap = TodoListEngine.uncompleteTask(completedSnap, "nested_1")
+    val restoredDeep = uncompletedSnap.tasks.single().subtasks.single().subtasks.single()
+    assertFalse("Depth >= 1 nested subtasks must be uncompleted when parent is restored", restoredDeep.isCompleted)
+
+    // Daily calendar preset completed at 2:45 PM must preserve its 9:00 AM scheduled reminder time
+    val day1 = CalendarDay(2026, 11, 28)
+    val dailyTask = TodoItem(
+      id = "daily_9am",
+      title = "Morning standup",
+      scheduledAtMillis = day1.withTime(9, 0),
+      recurrenceRule = TodoRecurrenceRule.DAILY,
+    )
+    val afterDailyComplete = TodoListEngine.completeTask(
+      TodoHistorySnapshot(tasks = listOf(dailyTask), completedToday = 0),
+      "daily_9am",
+      nowMillis = day1.withTime(14, 45),
+    )
+    assertEquals(
+      CalendarDay(2026, 11, 29).withTime(9, 0),
+      afterDailyComplete.tasks.single().scheduledAtMillis,
+    )
+  }
 }

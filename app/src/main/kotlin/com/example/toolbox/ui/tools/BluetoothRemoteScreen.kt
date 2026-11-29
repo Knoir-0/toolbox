@@ -170,6 +170,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.toolbox.ui.theme.ToolboxTheme
 import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1401,6 +1402,16 @@ private fun DPad(actions: RemoteInputActions, modifier: Modifier = Modifier) {
   val coroutineScope = rememberCoroutineScope()
   val currentActions by rememberUpdatedState(actions)
   var activeKey by remember { mutableStateOf<ConsumerKey?>(null) }
+  val heldKeyRef = remember { arrayOfNulls<ConsumerKey>(1) }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      if (heldKeyRef[0] != null) {
+        heldKeyRef[0] = null
+        currentActions.consumerUp()
+      }
+    }
+  }
 
   Box(
     modifier = modifier
@@ -1409,13 +1420,21 @@ private fun DPad(actions: RemoteInputActions, modifier: Modifier = Modifier) {
       .background(ringColor)
       .testTag("bt_dpad")
       .pointerInput(Unit) {
+        var delayedReleaseJob: Job? = null
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false)
           down.consume()
+          delayedReleaseJob?.cancel()
+          delayedReleaseJob = null
           val sizePx = size.width.toFloat()
           val initialKey = dpadKeyForOffset(down.position, sizePx)
           if (initialKey != null) {
+            if (heldKeyRef[0] != null) {
+              heldKeyRef[0] = null
+              currentActions.consumerUp()
+            }
             var currentKey: ConsumerKey? = initialKey
+            heldKeyRef[0] = initialKey
             activeKey = initialKey
             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
             currentActions.consumerDown(initialKey)
@@ -1428,9 +1447,11 @@ private fun DPad(actions: RemoteInputActions, modifier: Modifier = Modifier) {
                   delay(350L)
                   isRepeating = true
                   while (isActive) {
+                    heldKeyRef[0] = null
                     currentActions.consumerUp()
                     delay(30L)
                     if (!isActive) break
+                    heldKeyRef[0] = key
                     currentActions.consumerDown(key)
                     haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
                     delay(100L)
@@ -1440,49 +1461,62 @@ private fun DPad(actions: RemoteInputActions, modifier: Modifier = Modifier) {
                 null
               }
 
-            var repeatJob = startRepeatIfDirectional(initialKey)
+            var repeatJob: Job? = null
+            var completedNormally = false
+            try {
+              repeatJob = startRepeatIfDirectional(initialKey)
 
-            while (true) {
-              val event = awaitPointerEvent()
-              val change = event.changes.firstOrNull { it.id == down.id } ?: break
-              if (!change.pressed) {
+              while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) {
+                  change.consume()
+                  break
+                }
                 change.consume()
-                break
-              }
-              change.consume()
-              val newKey = dpadKeyForOffset(change.position, sizePx)
-              if (newKey != currentKey) {
-                repeatJob?.cancel()
-                repeatJob = null
-                if (currentKey != null) {
-                  currentActions.consumerUp()
+                val newKey = dpadKeyForOffset(change.position, sizePx)
+                if (newKey != currentKey) {
+                  repeatJob?.cancel()
+                  repeatJob = null
+                  if (heldKeyRef[0] != null) {
+                    heldKeyRef[0] = null
+                    currentActions.consumerUp()
+                  }
+                  currentKey = newKey
+                  activeKey = newKey
+                  if (newKey != null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                    heldKeyRef[0] = newKey
+                    currentActions.consumerDown(newKey)
+                    repeatJob = startRepeatIfDirectional(newKey)
+                  }
                 }
-                currentKey = newKey
-                activeKey = newKey
-                if (newKey != null) {
-                  haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                  currentActions.consumerDown(newKey)
-                  repeatJob = startRepeatIfDirectional(newKey)
-                }
               }
-            }
-
-            repeatJob?.cancel()
-
-            if (currentKey != null) {
-              val elapsed = System.currentTimeMillis() - pressStartTime
-              if (!isRepeating && elapsed < 45L) {
-                coroutineScope.launch {
-                  delay(45L - elapsed)
+              completedNormally = true
+            } finally {
+              repeatJob?.cancel()
+              if (currentKey != null && heldKeyRef[0] != null) {
+                val elapsed = System.currentTimeMillis() - pressStartTime
+                if (completedNormally && !isRepeating && elapsed < 45L && coroutineScope.isActive) {
+                  // No try/finally: a new gesture releases heldKeyRef synchronously after cancelling
+                  // this job, and DisposableEffect releases on dispose. A finally block would run
+                  // after the next press and release the newly held key.
+                  delayedReleaseJob = coroutineScope.launch {
+                    delay(45L - elapsed)
+                    activeKey = null
+                    if (heldKeyRef[0] != null) {
+                      heldKeyRef[0] = null
+                      currentActions.consumerUp()
+                    }
+                  }
+                } else {
                   activeKey = null
+                  heldKeyRef[0] = null
                   currentActions.consumerUp()
                 }
               } else {
                 activeKey = null
-                currentActions.consumerUp()
               }
-            } else {
-              activeKey = null
             }
           }
         }
@@ -1750,9 +1784,21 @@ private fun KeyboardPanel(actions: RemoteInputActions, onClose: () -> Unit) {
     OutlinedTextField(
       value = value,
       onValueChange = { newValue ->
-        val (backspaces, added) = HidKeyMap.diff(value.text, newValue.text)
-        actions.typeText(added, backspaces)
-        value = newValue
+        val filteredText = buildString(newValue.text.length) {
+          for (ch in newValue.text) {
+            if (HidKeyMap.strokeFor(ch) != null) append(ch)
+          }
+        }
+        val clampedSelEnd = newValue.selection.end.coerceIn(0, newValue.text.length)
+        val filteredCursor = newValue.text.take(clampedSelEnd).count { HidKeyMap.strokeFor(it) != null }
+        val (backspaces, added) = HidKeyMap.diff(value.text, filteredText)
+        if (backspaces > 0 || added.isNotEmpty()) {
+          actions.typeText(added, backspaces)
+        }
+        value = TextFieldValue(
+          text = filteredText,
+          selection = androidx.compose.ui.text.TextRange(filteredCursor),
+        )
       },
       label = { Text("Type on TV") },
       placeholder = { Text("Text is sent as you type") },
@@ -2131,8 +2177,18 @@ internal fun PressableSurface(
   val currentOnPress by rememberUpdatedState(onPress)
   val currentOnRelease by rememberUpdatedState(onRelease)
   var pressed by remember { mutableStateOf(false) }
+  val isHeldRef = remember { booleanArrayOf(false) }
   val pressedOverlay = contentColor.copy(alpha = 0.16f)
   val interactionSource = remember { MutableInteractionSource() }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      if (isHeldRef[0]) {
+        isHeldRef[0] = false
+        currentOnRelease()
+      }
+    }
+  }
 
   Surface(
     shape = shape,
@@ -2150,67 +2206,85 @@ internal fun PressableSurface(
         }
       }
       .pointerInput(interactionSource, repeatOnHold) {
+        var delayedReleaseJob: Job? = null
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false)
           down.consume()
+          delayedReleaseJob?.cancel()
+          delayedReleaseJob = null
           pressed = true
           haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+          if (isHeldRef[0]) {
+            // A previous tap's deferred release was cancelled; release it now so this tap is distinct.
+            isHeldRef[0] = false
+            currentOnRelease()
+          }
+          isHeldRef[0] = true
           currentOnPress()
           val pressStartTime = System.currentTimeMillis()
 
           var isRepeating = false
-          val repeatJob = if (repeatOnHold) {
-            coroutineScope.launch {
-              delay(350L)
-              isRepeating = true
-              while (isActive) {
-                currentOnRelease()
-                delay(30L)
-                if (!isActive) break
-                currentOnPress()
-                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                delay(100L)
-              }
-            }
-          } else null
-
-          val marginPx = 48.dp.toPx()
-          val minX = -marginPx
-          val maxX = size.width + marginPx
-          val minY = -marginPx
-          val maxY = size.height + marginPx
-
+          var repeatJob: Job? = null
+          var completedNormally = false
           var cancelled = false
-          while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) {
-              change.consume()
-              break
-            }
-            if (change.position.x !in minX..maxX || change.position.y !in minY..maxY) {
-              cancelled = true
-              break
-            }
-            change.consume()
-          }
-
-          repeatJob?.cancel()
-
-          if (cancelled) {
-            pressed = false
-            currentOnRelease()
-          } else {
-            val elapsed = System.currentTimeMillis() - pressStartTime
-            if (!isRepeating && elapsed < 45L) {
+          try {
+            repeatJob = if (repeatOnHold) {
               coroutineScope.launch {
+                delay(350L)
+                isRepeating = true
+                while (isActive) {
+                  isHeldRef[0] = false
+                  currentOnRelease()
+                  delay(30L)
+                  if (!isActive) break
+                  isHeldRef[0] = true
+                  currentOnPress()
+                  haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                  delay(100L)
+                }
+              }
+            } else null
+
+            val marginPx = 48.dp.toPx()
+            val minX = -marginPx
+            val maxX = size.width + marginPx
+            val minY = -marginPx
+            val maxY = size.height + marginPx
+
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull { it.id == down.id } ?: break
+              if (!change.pressed) {
+                change.consume()
+                break
+              }
+              if (change.position.x !in minX..maxX || change.position.y !in minY..maxY) {
+                cancelled = true
+                break
+              }
+              change.consume()
+            }
+            completedNormally = !cancelled
+          } finally {
+            repeatJob?.cancel()
+            val elapsed = System.currentTimeMillis() - pressStartTime
+            if (completedNormally && !isRepeating && elapsed < 45L && coroutineScope.isActive) {
+              // No try/finally: the next gesture releases synchronously after cancelling this job,
+              // and DisposableEffect releases on dispose; a late finally would release the next press.
+              delayedReleaseJob = coroutineScope.launch {
                 delay(45L - elapsed)
                 pressed = false
-                currentOnRelease()
+                if (isHeldRef[0]) {
+                  isHeldRef[0] = false
+                  currentOnRelease()
+                }
               }
             } else {
               pressed = false
-              currentOnRelease()
+              if (isHeldRef[0]) {
+                isHeldRef[0] = false
+                currentOnRelease()
+              }
             }
           }
         }

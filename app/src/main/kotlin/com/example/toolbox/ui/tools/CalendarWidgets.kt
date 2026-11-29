@@ -140,15 +140,33 @@ object CalendarWidgets {
   private const val REQUEST_CODE_NEXT_MONTH_BASE = 10400
   private const val REQUEST_CODE_MONTH_TODAY_BASE = 10450
 
+  private const val PENDING_INTENT_SLOTS_PER_WIDGET = 16
+  private val REQUEST_CODE_SLOTS = listOf(
+    REQUEST_CODE_OPEN_CALENDAR_BASE,
+    REQUEST_CODE_ADD_EVENT_BASE,
+    REQUEST_CODE_PREV_DAY_BASE,
+    REQUEST_CODE_NEXT_DAY_BASE,
+    REQUEST_CODE_TODAY_BASE,
+    REQUEST_CODE_ITEM_TEMPLATE_BASE,
+    REQUEST_CODE_OPEN_MONTH_CALENDAR_BASE,
+    REQUEST_CODE_MONTH_ADD_EVENT_BASE,
+    REQUEST_CODE_PREV_MONTH_BASE,
+    REQUEST_CODE_NEXT_MONTH_BASE,
+    REQUEST_CODE_MONTH_TODAY_BASE,
+  )
+
   @Volatile
   private var inMemoryFocusedDay: CalendarDay? = null
 
   @Volatile
   private var inMemoryFocusedMonthDay: CalendarDay? = null
 
+  private val inMemoryFocusedMonthDays = java.util.concurrent.ConcurrentHashMap<Int, CalendarDay>()
+
   fun clearInMemoryStateForTesting() {
     inMemoryFocusedDay = null
     inMemoryFocusedMonthDay = null
+    inMemoryFocusedMonthDays.clear()
   }
 
   // ---------------------------------------------------------------------------
@@ -211,17 +229,32 @@ object CalendarWidgets {
   fun loadFocusedMonthDay(
     context: Context? = null,
     defaultDay: CalendarDay = CalendarDay.today(),
+    appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
   ): CalendarDay {
+    val isPerWidget = appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID
     if (context != null) {
       try {
         val prefs = context.getSharedPreferences(CALENDAR_PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_MONTH_WIDGET_FOCUSED_DATE_KEY, null)
+        val perWidgetRaw = if (isPerWidget) {
+          prefs.getString(monthWidgetFocusedDateKey(appWidgetId), null)
+        } else {
+          null
+        }
+        // Fall back to the legacy global key so existing widgets keep their focused month after upgrade.
+        val raw = perWidgetRaw ?: prefs.getString(KEY_MONTH_WIDGET_FOCUSED_DATE_KEY, null)
         val parsed = CalendarDay.fromDateKeyOrNull(raw)
         if (parsed != null) {
-          inMemoryFocusedMonthDay = parsed
+          if (isPerWidget) {
+            inMemoryFocusedMonthDays[appWidgetId] = parsed
+          } else {
+            inMemoryFocusedMonthDay = parsed
+          }
           return parsed
         }
       } catch (_: Throwable) {}
+    }
+    if (isPerWidget) {
+      inMemoryFocusedMonthDays[appWidgetId]?.let { return it }
     }
     return inMemoryFocusedMonthDay ?: defaultDay
   }
@@ -229,12 +262,19 @@ object CalendarWidgets {
   fun saveFocusedMonthDay(
     context: Context?,
     day: CalendarDay,
+    appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
   ): CalendarDay {
-    inMemoryFocusedMonthDay = day
+    val isPerWidget = appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID
+    if (isPerWidget) {
+      inMemoryFocusedMonthDays[appWidgetId] = day
+    } else {
+      inMemoryFocusedMonthDay = day
+    }
     if (context != null) {
       try {
         val prefs = context.getSharedPreferences(CALENDAR_PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_MONTH_WIDGET_FOCUSED_DATE_KEY, day.dateKey).apply()
+        val key = if (isPerWidget) monthWidgetFocusedDateKey(appWidgetId) else KEY_MONTH_WIDGET_FOCUSED_DATE_KEY
+        prefs.edit().putString(key, day.dateKey).apply()
       } catch (_: Throwable) {}
     }
     return day
@@ -244,17 +284,51 @@ object CalendarWidgets {
     context: Context?,
     deltaMonths: Int,
     currentDayOverride: CalendarDay? = null,
+    appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
   ): CalendarDay {
-    val current = currentDayOverride ?: loadFocusedMonthDay(context)
+    val current = currentDayOverride ?: loadFocusedMonthDay(context, appWidgetId = appWidgetId)
     val next = current.plusMonths(deltaMonths)
-    return saveFocusedMonthDay(context, next)
+    return saveFocusedMonthDay(context, next, appWidgetId)
   }
 
   fun resetFocusedMonthToToday(
     context: Context?,
     today: CalendarDay = CalendarDay.today(),
+    appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
   ): CalendarDay {
-    return saveFocusedMonthDay(context, today)
+    return saveFocusedMonthDay(context, today, appWidgetId)
+  }
+
+  /** SharedPreferences key holding the focused month of a single Month widget instance. */
+  fun monthWidgetFocusedDateKey(appWidgetId: Int): String = "${KEY_MONTH_WIDGET_FOCUSED_DATE_KEY}_$appWidgetId"
+
+  /** Removes the per-instance focused month state of deleted Month widgets. */
+  fun clearMonthWidgetState(
+    context: Context?,
+    appWidgetIds: IntArray,
+  ) {
+    appWidgetIds.forEach { inMemoryFocusedMonthDays.remove(it) }
+    if (context == null || appWidgetIds.isEmpty()) return
+    try {
+      val prefs = context.getSharedPreferences(CALENDAR_PREFS_NAME, Context.MODE_PRIVATE)
+      val editor = prefs.edit()
+      appWidgetIds.forEach { editor.remove(monthWidgetFocusedDateKey(it)) }
+      editor.apply()
+    } catch (_: Throwable) {}
+  }
+
+  /**
+   * Returns a [PendingIntent] request code unique per `(appWidgetId, action slot)` so multiple widget
+   * instances never overwrite each other's [PendingIntent]s via `FLAG_UPDATE_CURRENT`.
+   */
+  fun widgetPendingIntentRequestCode(
+    appWidgetId: Int,
+    requestCodeBase: Int,
+  ): Int {
+    val slot = REQUEST_CODE_SLOTS.indexOf(requestCodeBase).let { idx ->
+      if (idx >= 0) idx else Math.floorMod(requestCodeBase, PENDING_INTENT_SLOTS_PER_WIDGET)
+    }
+    return appWidgetId * PENDING_INTENT_SLOTS_PER_WIDGET + slot
   }
 
   // ---------------------------------------------------------------------------
@@ -320,12 +394,25 @@ object CalendarWidgets {
     return (userEvents + deviceEvents + todoEvents + holidayEvents) to enabledCategories
   }
 
-  fun buildScheduleItemMetadata(event: CalendarEvent): String {
+  fun buildScheduleItemMetadata(event: CalendarEvent): String = buildScheduleItemMetadata(event, null)
+
+  /**
+   * Builds the `Time • Source • Recurrence • Location` metadata row. When [occurrence] is provided
+   * its instance start/end times are shown (instead of the series master's first occurrence), and
+   * custom recurrences surface their short label (e.g. "Every 2 weeks") via
+   * [CalendarEvent.recurrenceShortLabel].
+   */
+  fun buildScheduleItemMetadata(
+    event: CalendarEvent,
+    occurrence: CalendarEventOccurrence?,
+  ): String {
+    val startMillis = occurrence?.instanceStartMillis ?: event.startMillis
+    val endMillis = occurrence?.instanceEndMillis ?: event.endMillis
     return buildList {
-      add(CalendarEngine.formatTimeRange(event.startMillis, event.endMillis, event.isAllDay))
+      add(CalendarEngine.formatTimeRange(startMillis, endMillis, event.isAllDay))
       add(event.calendarSourceLabel)
-      if (event.recurrence != CalendarRecurrence.NONE) {
-        add(event.recurrence.shortLabel)
+      if (event.isRecurring) {
+        event.recurrenceShortLabel.takeIf { it.isNotBlank() }?.let { add(it) }
       }
       if (event.location.isNotBlank()) {
         add(event.location)
@@ -443,9 +530,11 @@ object CalendarWidgets {
     todoRepository: TodoListRepository? = context?.let { SharedPreferencesTodoListRepository(it) },
     focusedMonthDayOverride: CalendarDay? = null,
     todayOverride: CalendarDay = CalendarDay.today(),
+    appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
   ): CalendarMonthWidgetState {
     val today = todayOverride
-    val focusedDay = focusedMonthDayOverride ?: loadFocusedMonthDay(context, defaultDay = today)
+    val focusedDay = focusedMonthDayOverride
+      ?: loadFocusedMonthDay(context, defaultDay = today, appWidgetId = appWidgetId)
     val year = focusedDay.year
     val month = focusedDay.month.coerceIn(1, 12)
     val isCurrentMonth = year == today.year && month == today.month
@@ -711,7 +800,7 @@ object CalendarWidgets {
     )
     return PendingIntent.getActivity(
       context,
-      requestCodeBase + (appWidgetId and 0xFF),
+      widgetPendingIntentRequestCode(appWidgetId, requestCodeBase),
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -729,6 +818,8 @@ object CalendarWidgets {
       this.action = action
       putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
       setPackage(context.packageName)
+      // Distinct data URI per (widget, action) keeps broadcast PendingIntents from being merged.
+      data = Uri.parse("toolbox-calendar-widget://$appWidgetId/$action/$requestCodeBase")
     }
     val mutabilityFlag = if (mutable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       PendingIntent.FLAG_MUTABLE
@@ -739,7 +830,7 @@ object CalendarWidgets {
     }
     return PendingIntent.getBroadcast(
       context,
-      requestCodeBase + (appWidgetId and 0xFF),
+      widgetPendingIntentRequestCode(appWidgetId, requestCodeBase),
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or mutabilityFlag,
     )
@@ -872,7 +963,7 @@ object CalendarWidgets {
     views.setInt(R.id.widget_calendar_schedule_event_title, "setPaintFlags", paintFlags)
 
     // Metadata Row (Time • Category • Recurrence • Location)
-    val metaText = buildScheduleItemMetadata(event)
+    val metaText = buildScheduleItemMetadata(event, occurrence)
     views.setViewVisibility(R.id.widget_calendar_schedule_event_meta, View.VISIBLE)
     views.setTextViewText(R.id.widget_calendar_schedule_event_meta, metaText)
     views.setTextColor(R.id.widget_calendar_schedule_event_meta, palette.onSurfaceVariantArgb)
@@ -1285,12 +1376,17 @@ object CalendarWidgets {
     return handleWidgetAction(
       context = context,
       action = action,
+      appWidgetId = intent?.getIntExtra(
+        AppWidgetManager.EXTRA_APPWIDGET_ID,
+        AppWidgetManager.INVALID_APPWIDGET_ID,
+      ) ?: AppWidgetManager.INVALID_APPWIDGET_ID,
     )
   }
 
   fun handleWidgetAction(
     context: Context?,
     action: String?,
+    appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
   ): Boolean {
     if (action.isNullOrBlank()) return false
     return when (action) {
@@ -1314,17 +1410,17 @@ object CalendarWidgets {
         true
       }
       ACTION_MONTH_WIDGET_PREV_MONTH -> {
-        stepFocusedMonth(context, deltaMonths = -1)
+        stepFocusedMonth(context, deltaMonths = -1, appWidgetId = appWidgetId)
         if (context != null) updateAllWidgets(context)
         true
       }
       ACTION_MONTH_WIDGET_NEXT_MONTH -> {
-        stepFocusedMonth(context, deltaMonths = 1)
+        stepFocusedMonth(context, deltaMonths = 1, appWidgetId = appWidgetId)
         if (context != null) updateAllWidgets(context)
         true
       }
       ACTION_MONTH_WIDGET_TODAY -> {
-        resetFocusedMonthToToday(context)
+        resetFocusedMonthToToday(context, appWidgetId = appWidgetId)
         if (context != null) updateAllWidgets(context)
         true
       }
@@ -1390,10 +1486,12 @@ object CalendarWidgets {
     context: Context,
     appWidgetManager: AppWidgetManager,
     appWidgetIds: IntArray,
-    state: CalendarMonthWidgetState = resolveMonthWidgetState(context),
+    state: CalendarMonthWidgetState? = null,
   ) {
     for (appWidgetId in appWidgetIds) {
       try {
+        // Each Month widget instance keeps its own focused month unless a shared state is forced.
+        val widgetState = state ?: resolveMonthWidgetState(context, appWidgetId = appWidgetId)
         val options = try {
           appWidgetManager.getAppWidgetOptions(appWidgetId)
         } catch (_: Throwable) {
@@ -1402,7 +1500,7 @@ object CalendarWidgets {
         val views = buildMonthWidgetRemoteViews(
           context = context,
           appWidgetId = appWidgetId,
-          state = state,
+          state = widgetState,
           options = options,
         )
         appWidgetManager.updateAppWidget(appWidgetId, views)
@@ -1542,7 +1640,7 @@ class CalendarMonthWidgetProvider : AppWidgetProvider() {
     appWidgetId: Int,
     newOptions: Bundle,
   ) {
-    val state = CalendarWidgets.resolveMonthWidgetState(context)
+    val state = CalendarWidgets.resolveMonthWidgetState(context, appWidgetId = appWidgetId)
     val views = CalendarWidgets.buildMonthWidgetRemoteViews(
       context = context,
       appWidgetId = appWidgetId,
@@ -1550,6 +1648,11 @@ class CalendarMonthWidgetProvider : AppWidgetProvider() {
       options = newOptions,
     )
     appWidgetManager.updateAppWidget(appWidgetId, views)
+  }
+
+  override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+    super.onDeleted(context, appWidgetIds)
+    CalendarWidgets.clearMonthWidgetState(context, appWidgetIds)
   }
 
   override fun onReceive(context: Context, intent: Intent) {

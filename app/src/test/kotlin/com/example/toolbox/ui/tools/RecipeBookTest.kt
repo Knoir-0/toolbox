@@ -258,4 +258,23 @@ class RecipeBookTest {
         assertEquals(1, favorites.size)
         assertEquals("fluffy_pancakes", favorites.first().id)
     }
+
+    @Test
+    fun scaleIngredientLine_handlesSmallAmountsWithoutZeroing_andFormatsEighthsAndUnicodeFractions() {
+        val tinyScaled = RecipeBookEngine.scaleIngredientLine("1/4 tsp red pepper flakes", 6, 1)
+        assertFalse("Scaled positive amount must never round to 0: $tinyScaled", tinyScaled.startsWith("0 "))
+
+        assertEquals(
+            "3/8 cup heavy cream",
+            RecipeBookEngine.scaleIngredientLine("3/4 cup heavy cream", 4, 2),
+        )
+        assertEquals(
+            "5/8 cup broth",
+            RecipeBookEngine.scaleIngredientLine("1 1/4 cup broth", 4, 2),
+        )
+        assertEquals(
+            "1 cup milk",
+            RecipeBookEngine.scaleIngredientLine("½ cup milk", 2, 4),
+        )
+    }
 }

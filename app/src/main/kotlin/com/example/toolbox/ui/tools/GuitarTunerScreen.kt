@@ -86,6 +86,7 @@ import com.example.toolbox.ui.theme.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -554,7 +555,35 @@ private object SoundSynthesizer {
     }
   }
 
+  private val lock = Any()
+  private var activeTrack: AudioTrack? = null
+
+  private fun releaseTrackQuietly(track: AudioTrack?) {
+    if (track == null) return
+    try {
+      track.setPlaybackPositionUpdateListener(null)
+    } catch (_: Throwable) {}
+    try {
+      if (track.playState != AudioTrack.PLAYSTATE_STOPPED) track.stop()
+    } catch (_: Throwable) {}
+    try {
+      track.release()
+    } catch (_: Throwable) {}
+  }
+
+  /** Stops and releases any reference tone still playing (call when the tuner leaves composition). */
+  fun releaseAll() {
+    val previous = synchronized(lock) {
+      val t = activeTrack
+      activeTrack = null
+      t
+    }
+    releaseTrackQuietly(previous)
+  }
+
   private fun playPcmBuffer(samples: ShortArray, sampleRate: Int) {
+    // Stop and release the previous reference tone before allocating a new native AudioTrack.
+    releaseAll()
     val bufferSizeBytes = samples.size * 2
     val track = AudioTrack.Builder()
       .setAudioAttributes(
@@ -577,10 +606,46 @@ private object SoundSynthesizer {
       )))
       .setTransferMode(AudioTrack.MODE_STATIC)
       .build()
-    track.write(samples, 0, samples.size)
-    track.play()
+    try {
+      track.write(samples, 0, samples.size)
+      // Release the native track as soon as the static buffer has fully played out.
+      track.notificationMarkerPosition = samples.size.coerceAtLeast(1)
+      track.setPlaybackPositionUpdateListener(
+        object : AudioTrack.OnPlaybackPositionUpdateListener {
+          override fun onMarkerReached(t: AudioTrack?) {
+            val owned = synchronized(lock) {
+              if (activeTrack === track) {
+                activeTrack = null
+                true
+              } else {
+                false
+              }
+            }
+            if (owned) releaseTrackQuietly(track)
+          }
+
+          override fun onPeriodicNotification(t: AudioTrack?) = Unit
+        },
+        android.os.Handler(android.os.Looper.getMainLooper()),
+      )
+      val replaced = synchronized(lock) {
+        val previous = activeTrack
+        activeTrack = track
+        previous
+      }
+      // Guards concurrent taps: whichever track gets replaced is always released.
+      if (replaced !== track) releaseTrackQuietly(replaced)
+      track.play()
+    } catch (t: Throwable) {
+      synchronized(lock) { if (activeTrack === track) activeTrack = null }
+      releaseTrackQuietly(track)
+      throw t
+    }
   }
 }
+
+/** Absolute cents offset within which a string is considered in tune (status text + gauge green zone). */
+const val GUITAR_TUNER_IN_TUNE_CENTS: Float = 3.0f
 
 data class PitchMatchResult(
   val stringIndex: Int,
@@ -603,6 +668,14 @@ object GuitarPitchDetector {
     frequencyHz: Double,
     strings: List<GuitarStringSpec>,
   ): PitchMatchResult {
+    if (strings.isEmpty()) {
+      return PitchMatchResult(
+        stringIndex = 0,
+        stringSpec = GuitarTuningPreset.STANDARD.strings.first(),
+        detectedFrequencyHz = frequencyHz,
+        centsOffset = 0f,
+      )
+    }
     var bestIndex = 0
     var bestCents = Double.MAX_VALUE
     strings.forEachIndexed { index, spec ->
@@ -612,22 +685,31 @@ object GuitarPitchDetector {
         bestIndex = index
       }
     }
+    val safeCents = if (bestCents.isFinite()) bestCents.toFloat().coerceIn(-50f, 50f) else 0f
     return PitchMatchResult(
       stringIndex = bestIndex,
       stringSpec = strings[bestIndex],
       detectedFrequencyHz = frequencyHz,
-      centsOffset = bestCents.toFloat().coerceIn(-50f, 50f),
+      centsOffset = safeCents,
     )
   }
+
+  /** Lowest detectable fundamental (covers Drop A / flat Drop A low strings ≈ 53–55 Hz). */
+  const val DEFAULT_MIN_FREQ_HZ: Double = 45.0
+
+  /** Highest detectable fundamental (covers high E 329.6 Hz plus raised / capo tunings). */
+  const val DEFAULT_MAX_FREQ_HZ: Double = 500.0
 
   fun detectFundamentalFrequency(
     samples: ShortArray,
     sampleCount: Int,
     sampleRate: Int,
-    minFreqHz: Double = 55.0,
-    maxFreqHz: Double = 450.0,
+    minFreqHz: Double = DEFAULT_MIN_FREQ_HZ,
+    maxFreqHz: Double = DEFAULT_MAX_FREQ_HZ,
   ): Double? {
+    val sampleCount = sampleCount.coerceIn(0, samples.size)
     if (sampleCount < 256 || sampleRate <= 0) return null
+    if (!(minFreqHz > 0.0) || !(maxFreqHz > minFreqHz)) return null
 
     var sum = 0.0
     for (i in 0 until sampleCount) {
@@ -810,6 +892,11 @@ fun GuitarTunerScreen(
     contract = ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasMicPermission = granted
+  }
+
+  // Release any reference-tone AudioTrack still playing when the tuner leaves composition.
+  DisposableEffect(Unit) {
+    onDispose { SoundSynthesizer.releaseAll() }
   }
 
   // Live microphone pitch detection loop
@@ -1053,7 +1140,7 @@ internal fun GuitarTunerContent(
   hasMicPermission: Boolean,
   onRequestMicPermission: () -> Unit,
 ) {
-  val isInTune = isSignalActive && abs(centsOffset) <= 3.0f
+  val isInTune = isSignalActive && abs(centsOffset) <= GUITAR_TUNER_IN_TUNE_CENTS
   val animatedCents by animateFloatAsState(
     targetValue = if (isSignalActive) centsOffset else 0f,
     animationSpec = spring(
@@ -2026,8 +2113,8 @@ private fun TunerGaugeCanvas(
       style = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round),
     )
 
-    // Center "In Tune" sweet spot arc (-5 to +5 cents)
-    val sweetSpotSweep = sweepAngle * (10f / 100f)
+    // Center "In Tune" sweet spot arc (±GUITAR_TUNER_IN_TUNE_CENTS, matching the status text threshold)
+    val sweetSpotSweep = sweepAngle * ((GUITAR_TUNER_IN_TUNE_CENTS * 2f) / 100f)
     drawArc(
       color = inTuneColor.copy(alpha = if (isInTune) 0.85f else 0.45f),
       startAngle = 270f - sweetSpotSweep / 2f,

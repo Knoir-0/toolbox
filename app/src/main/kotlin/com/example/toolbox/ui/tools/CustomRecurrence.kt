@@ -176,6 +176,7 @@ data class CustomRecurrenceRule(
   val endMode: RecurrenceEndMode = RecurrenceEndMode.NEVER,
   val endDateKey: String? = null,
   val maxOccurrences: Int? = null,
+  val monthlyDayOfMonth: Int? = null,
 ) {
   val safeInterval: Int
     get() = interval.coerceIn(1, 999)
@@ -232,10 +233,11 @@ data class CustomRecurrenceRule(
             "$prefix on the ${CustomRecurrenceEngine.ordinalWord(ord)} ${CustomRecurrenceEngine.dayOfWeekFullName(dow)}"
           }
           CustomRecurrenceMonthlyMode.DAY_OF_MONTH -> {
-            if (anchorDay != null) {
-              "$prefix on day ${anchorDay.dayOfMonth}"
-            } else {
-              prefix
+            when {
+              monthlyDayOfMonth == -1 -> "$prefix on the last day"
+              monthlyDayOfMonth != null && monthlyDayOfMonth > 0 -> "$prefix on day $monthlyDayOfMonth"
+              anchorDay != null -> "$prefix on day ${anchorDay.dayOfMonth}"
+              else -> prefix
             }
           }
         }
@@ -326,6 +328,9 @@ data class CustomRecurrenceRule(
     if (monthlyDayOfWeek != null) {
       put("monthlyDayOfWeek", monthlyDayOfWeek)
     }
+    if (monthlyDayOfMonth != null) {
+      put("monthlyDayOfMonth", monthlyDayOfMonth)
+    }
     put("endMode", endMode.name)
     if (!endDateKey.isNullOrBlank()) {
       put("endDateKey", endDateKey)
@@ -361,6 +366,11 @@ data class CustomRecurrenceRule(
       } else {
         null
       }
+      val monthlyDayOfMonth = if (json.has("monthlyDayOfMonth") && !json.isNull("monthlyDayOfMonth")) {
+        json.optInt("monthlyDayOfMonth").takeIf { it in -31..31 && it != 0 }
+      } else {
+        null
+      }
       val endMode = RecurrenceEndMode.fromNameOrDefault(json.optString("endMode", ""))
       val endDateKey = if (json.has("endDateKey") && !json.isNull("endDateKey")) {
         json.optString("endDateKey").takeIf { CalendarDay.fromDateKeyOrNull(it) != null }
@@ -382,6 +392,7 @@ data class CustomRecurrenceRule(
         endMode = endMode,
         endDateKey = endDateKey,
         maxOccurrences = maxOccurrences,
+        monthlyDayOfMonth = monthlyDayOfMonth,
       )
     }
 
@@ -585,10 +596,48 @@ object CustomRecurrenceEngine {
             }
             anchorDay
           }
+        } else if (rule.monthlyDayOfMonth != null) {
+          val inAnchorMonth = resolveMonthlyDayOfMonth(
+            anchorDay.year,
+            anchorDay.month,
+            anchorDay.dayOfMonth,
+            rule.monthlyDayOfMonth,
+          )
+          if (inAnchorMonth != null && inAnchorMonth >= anchorDay.dayOfMonth) {
+            CalendarDay(anchorDay.year, anchorDay.month, inAnchorMonth)
+          } else {
+            var probe = CalendarDay(anchorDay.year, anchorDay.month, 1).plusMonths(rule.safeInterval)
+            repeat(48) {
+              val d = resolveMonthlyDayOfMonth(
+                probe.year,
+                probe.month,
+                anchorDay.dayOfMonth,
+                rule.monthlyDayOfMonth,
+              )
+              if (d != null) return CalendarDay(probe.year, probe.month, d)
+              probe = CalendarDay(probe.year, probe.month, 1).plusMonths(rule.safeInterval)
+            }
+            anchorDay
+          }
         } else {
           anchorDay
         }
       }
+    }
+  }
+
+  fun resolveMonthlyDayOfMonth(
+    year: Int,
+    month: Int,
+    fallbackDayOfMonth: Int,
+    monthlyDayOfMonth: Int? = null,
+  ): Int? {
+    val maxDay = CalendarEngine.daysInMonth(year, month)
+    val raw = monthlyDayOfMonth ?: fallbackDayOfMonth
+    return when {
+      raw > 0 -> raw.takeIf { it in 1..maxDay }
+      raw < 0 -> (maxDay + 1 + raw).takeIf { it in 1..maxDay }
+      else -> null
     }
   }
 
@@ -674,7 +723,12 @@ object CustomRecurrenceEngine {
 
         val matchesMonthDay = when (rule.monthlyMode) {
           CustomRecurrenceMonthlyMode.DAY_OF_MONTH ->
-            candidateStartDay.dayOfMonth == eventStartDay.dayOfMonth
+            resolveMonthlyDayOfMonth(
+              candidateStartDay.year,
+              candidateStartDay.month,
+              eventStartDay.dayOfMonth,
+              rule.monthlyDayOfMonth,
+            ) == candidateStartDay.dayOfMonth
           CustomRecurrenceMonthlyMode.NTH_WEEKDAY -> {
             val ord = rule.monthlyOrdinal ?: weekdayOrdinalInMonth(eventStartDay)
             val dow = rule.monthlyDayOfWeek ?: eventStartDay.dayOfWeek
@@ -686,8 +740,9 @@ object CustomRecurrenceEngine {
         if (maxCount == null) return true
 
         val cycleIndex = monthsDiff / step
+        val effectiveDom = rule.monthlyDayOfMonth ?: eventStartDay.dayOfMonth
         val occNumber = when {
-          rule.monthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH && eventStartDay.dayOfMonth <= 28 ->
+          rule.monthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH && effectiveDom in -28..28 && effectiveDom != 0 ->
             cycleIndex + 1
           rule.monthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY &&
             ((rule.monthlyOrdinal ?: weekdayOrdinalInMonth(eventStartDay)) in -1..4) ->
@@ -697,9 +752,9 @@ object CustomRecurrenceEngine {
             for (c in 0..cycleIndex) {
               val totalMonths = (firstMatch.year * 12 + (firstMatch.month - 1)) + c * step
               val y = totalMonths / 12
-              val m = (totalMonths % 12) + 1
+              val m = totalMonths % 12 + 1
               val valid = if (rule.monthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH) {
-                CalendarEngine.daysInMonth(y, m) >= eventStartDay.dayOfMonth
+                resolveMonthlyDayOfMonth(y, m, eventStartDay.dayOfMonth, rule.monthlyDayOfMonth) != null
               } else {
                 val ord = rule.monthlyOrdinal ?: weekdayOrdinalInMonth(eventStartDay)
                 val dow = rule.monthlyDayOfWeek ?: eventStartDay.dayOfWeek
@@ -781,7 +836,7 @@ object CustomRecurrenceEngine {
         val dow = rule.monthlyDayOfWeek ?: startDay.dayOfWeek
         parts.add("BYDAY=$ord${dayOfWeekToRruleCode(dow)}")
       } else {
-        parts.add("BYMONTHDAY=${startDay.dayOfMonth}")
+        parts.add("BYMONTHDAY=${rule.monthlyDayOfMonth ?: startDay.dayOfMonth}")
       }
     }
 
@@ -839,6 +894,12 @@ object CustomRecurrenceEngine {
     val untilRaw = tokens["UNTIL"]
     val untilDay = parseRruleUntilDay(untilRaw)
     val byDayRaw = tokens["BYDAY"]
+    val byMonthDay = tokens["BYMONTHDAY"]
+      ?.substringBefore(',')
+      ?.trim()
+      ?.removePrefix("+")
+      ?.toIntOrNull()
+      ?.takeIf { it in -31..31 && it != 0 }
 
     val endMode = when {
       count != null -> RecurrenceEndMode.AFTER_OCCURRENCES
@@ -885,11 +946,23 @@ object CustomRecurrenceEngine {
           (daysOfWeek.isEmpty() || daysOfWeek == setOf(startDay.dayOfWeek)) ->
           return CalendarRecurrence.BIWEEKLY to null
         frequency == CustomRecurrenceFrequency.MONTH && interval == 1 &&
-          monthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH ->
+          monthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH &&
+          (byMonthDay == null || byMonthDay == startDay.dayOfMonth) ->
           return CalendarRecurrence.MONTHLY to null
         frequency == CustomRecurrenceFrequency.YEAR && interval == 1 ->
           return CalendarRecurrence.YEARLY to null
       }
+    }
+
+    val resolvedMonthlyDayOfMonth = if (
+      frequency == CustomRecurrenceFrequency.MONTH &&
+      monthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH &&
+      byMonthDay != null &&
+      byMonthDay != startDay.dayOfMonth
+    ) {
+      byMonthDay
+    } else {
+      null
     }
 
     val custom = CustomRecurrenceRule(
@@ -906,6 +979,7 @@ object CustomRecurrenceEngine {
       endMode = endMode,
       endDateKey = untilDay?.dateKey,
       maxOccurrences = count,
+      monthlyDayOfMonth = resolvedMonthlyDayOfMonth,
     )
     return CalendarRecurrence.NONE to custom
   }
@@ -987,6 +1061,9 @@ fun CustomRecurrenceDialog(
   }
   val defaultOrdinal = remember(anchorDay) { CustomRecurrenceEngine.weekdayOrdinalInMonth(anchorDay) }
   val isLastInMonth = remember(anchorDay) { CustomRecurrenceEngine.isLastWeekdayOfMonth(anchorDay) }
+  val resolvedMonthlyDayOfWeek = remember(initialRule, anchorDay) {
+    initialRule.monthlyDayOfWeek ?: anchorDay.dayOfWeek
+  }
   var selectedMonthlyOrdinal by remember(initialRule, defaultOrdinal) {
     mutableStateOf(initialRule.monthlyOrdinal ?: defaultOrdinal)
   }
@@ -1060,13 +1137,21 @@ fun CustomRecurrenceDialog(
         selectedFrequency == CustomRecurrenceFrequency.MONTH &&
         selectedMonthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY
       ) {
-        anchorDay.dayOfWeek
+        resolvedMonthlyDayOfWeek
       } else {
         null
       },
       endMode = selectedEndMode,
       endDateKey = if (selectedEndMode == RecurrenceEndMode.ON_DATE) endDay.dateKey else null,
       maxOccurrences = occCount,
+      monthlyDayOfMonth = if (
+        selectedFrequency == CustomRecurrenceFrequency.MONTH &&
+        selectedMonthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH
+      ) {
+        initialRule.monthlyDayOfMonth
+      } else {
+        null
+      },
     )
   }
 
@@ -1398,10 +1483,11 @@ fun CustomRecurrenceDialog(
 
           // Section 2B: Monthly mode selector when MONTH is selected
           if (selectedFrequency == CustomRecurrenceFrequency.MONTH) {
-            val weekdayName = CustomRecurrenceEngine.dayOfWeekFullName(anchorDay.dayOfWeek)
-            val nthLabel = "Monthly on the ${CustomRecurrenceEngine.ordinalWord(defaultOrdinal)} $weekdayName"
+            val weekdayName = CustomRecurrenceEngine.dayOfWeekFullName(resolvedMonthlyDayOfWeek)
+            val displayOrdinal = selectedMonthlyOrdinal.takeIf { it > 0 } ?: defaultOrdinal
+            val nthLabel = "Monthly on the ${CustomRecurrenceEngine.ordinalWord(displayOrdinal)} $weekdayName"
             val lastLabel = "Monthly on the last $weekdayName"
-            val dayOfMonthLabel = "Monthly on day ${anchorDay.dayOfMonth}"
+            val dayOfMonthLabel = "Monthly on day ${initialRule.monthlyDayOfMonth?.takeIf { it > 0 } ?: anchorDay.dayOfMonth}"
             val activeMonthlyLabel = when {
               selectedMonthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH -> dayOfMonthLabel
               selectedMonthlyOrdinal == -1 -> lastLabel

@@ -4,6 +4,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -297,5 +299,106 @@ class DocumentViewerEngineTest {
         pageSpacingPx = spacing,
       ),
     )
+  }
+
+  private fun writeTenSheetXlsx(target: File, includeWorkbook: Boolean) {
+    ZipOutputStream(target.outputStream()).use { zos ->
+      fun put(name: String, xml: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(xml.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "[Content_Types].xml",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>",
+      )
+      if (includeWorkbook) {
+        val sheetsXml = (1..10).joinToString("") { n ->
+          "<sheet name=\"Tab $n\" sheetId=\"$n\" r:id=\"rId$n\"/>"
+        }
+        put(
+          "xl/workbook.xml",
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+            "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" " +
+            "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">" +
+            "<sheets>$sheetsXml</sheets></workbook>",
+        )
+        val relsXml = (1..10).joinToString("") { n ->
+          "<Relationship Id=\"rId$n\" " +
+            "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" " +
+            "Target=\"worksheets/sheet$n.xml\"/>"
+        }
+        put(
+          "xl/_rels/workbook.xml.rels",
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">$relsXml</Relationships>",
+        )
+      }
+      // Write worksheets in lexicographic order (sheet1, sheet10, sheet2, ...) to mimic naive sorting.
+      for (n in (1..10).map { it.toString() }.sorted().map { it.toInt() }) {
+        put(
+          "xl/worksheets/sheet$n.xml",
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" +
+            "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Header $n</t></is></c></row>" +
+            "<row r=\"2\"><c r=\"A2\"><v>$n</v></c></row>" +
+            "</sheetData></worksheet>",
+        )
+      }
+    }
+  }
+
+  @Test
+  fun parseXlsxBlocks_tenSheetWorkbook_ordersSheet10AfterSheet9() {
+    val tempDir = Files.createTempDirectory("doc_viewer_xlsx_order_test").toFile()
+    try {
+      val xlsxFile = File(tempDir, "ten_sheets.xlsx")
+      writeTenSheetXlsx(xlsxFile, includeWorkbook = true)
+
+      val tables = DocumentViewerEngine.parseDocumentContent(xlsxFile)
+        .blocks.filterIsInstance<DocumentBlock.Table>()
+      assertEquals(10, tables.size)
+      assertEquals((1..10).map { "Tab $it" }, tables.map { it.title })
+      assertEquals((1..10).map { listOf("Header $it") }, tables.map { it.headers })
+      assertEquals(listOf(listOf("10")), tables[9].rows)
+      assertEquals(listOf(listOf("9")), tables[8].rows)
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun parseXlsxBlocks_withoutWorkbookRels_fallsBackToNumericSheetOrder() {
+    val tempDir = Files.createTempDirectory("doc_viewer_xlsx_fallback_test").toFile()
+    try {
+      val xlsxFile = File(tempDir, "ten_sheets_no_workbook.xlsx")
+      writeTenSheetXlsx(xlsxFile, includeWorkbook = false)
+
+      val tables = DocumentViewerEngine.parseXlsxBlocks(xlsxFile)
+        .filterIsInstance<DocumentBlock.Table>()
+      assertEquals(10, tables.size)
+      assertEquals((1..10).map { listOf("Header $it") }, tables.map { it.headers })
+      assertEquals((1..10).map { "Sheet $it" }, tables.map { it.title })
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun unescapeHtmlEntities_decodesOnceAndSupportsHexAndSupplementaryCodepoints() {
+    // Double-escaped entity must only be decoded one level.
+    assertEquals("&lt;", DocumentViewerEngine.unescapeHtmlEntities("&amp;lt;"))
+    assertEquals("&amp;", DocumentViewerEngine.unescapeHtmlEntities("&amp;amp;"))
+    assertEquals("a < b & c > d", DocumentViewerEngine.unescapeHtmlEntities("a &lt; b &amp; c &gt; d"))
+    // Hex numeric references (lower/upper x)
+    assertEquals("\u2014", DocumentViewerEngine.unescapeHtmlEntities("&#x2014;"))
+    assertEquals("\u2014", DocumentViewerEngine.unescapeHtmlEntities("&#X2014;"))
+    // Decimal supplementary-plane codepoint -> surrogate pair
+    assertEquals("\uD83D\uDE00", DocumentViewerEngine.unescapeHtmlEntities("&#128512;"))
+    assertEquals("\uD83D\uDE00", DocumentViewerEngine.unescapeHtmlEntities("&#x1F600;"))
+    // Named entities and pass-through of unknown / invalid references
+    assertEquals("It\u2019s \"ok\"", DocumentViewerEngine.unescapeHtmlEntities("It&rsquo;s &quot;ok&quot;"))
+    assertEquals("&bogus; &#xD800;", DocumentViewerEngine.unescapeHtmlEntities("&bogus; &#xD800;"))
+    assertEquals("plain text", DocumentViewerEngine.unescapeHtmlEntities("plain text"))
   }
 }

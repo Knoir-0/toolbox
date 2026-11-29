@@ -19,11 +19,14 @@ import java.util.UUID
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -285,27 +288,98 @@ object Obd2Parser {
       .joinToString("\n")
   }
 
+  private val OBD_POSITIVE_RESPONSE_SIDS = setOf("41", "42", "43", "44", "47", "49", "7F")
+
+  private fun isIgnoredElmStatusLine(line: String): Boolean {
+    val trimmed = line.trim()
+    if (trimmed.isEmpty() || trimmed == "?") return true
+    val upper = trimmed.uppercase(Locale.US)
+    return upper == "SEARCHING..." ||
+      upper == "OK" ||
+      upper == "STOPPED" ||
+      upper.contains("NO DATA") ||
+      upper.contains("ERROR") ||
+      upper.contains("UNABLE TO CONNECT") ||
+      upper.contains("BUFFER FULL")
+  }
+
+  private fun isCanPaddingByte(byteVal: Int): Boolean =
+    byteVal == 0x00 || byteVal == 0xAA || byteVal == 0x55
+
+  /**
+   * Normalizes a single ELM327 hex response line into uppercase compact hex, stripping
+   * ISO-TP frame prefixes (`0:`, `1:`), optional 11-bit (`7E8..7EF`) or 29-bit (`18DAF1xx`)
+   * CAN headers, and ISO-TP PCI framing bytes (`01..07`, `1xxx`, `2x`) when CAN headers are present.
+   * Returns `null` for status/error lines, ISO-TP length headers (`014`), or UDS `7F` negative responses.
+   */
+  private fun normalizeHexFrameLine(line: String, isContinuation: Boolean = false): String? {
+    if (isIgnoredElmStatusLine(line)) return null
+    var trimmed = line.trim()
+    // Ignore 3-hex-digit ISO-TP byte count header line like "00A" or "014"
+    if (trimmed.matches(Regex("^[0-9A-Fa-f]{3}$"))) return null
+    val hadExplicitSeqPrefix = trimmed.contains(Regex("^[0-9A-Fa-f]:"))
+    // Strip multi-frame index prefix like "0:" or "1:"
+    trimmed = trimmed.replace(Regex("^[0-9A-Fa-f]:\\s*"), "")
+    var compact = trimmed.replace(" ", "").uppercase(Locale.US)
+    if (compact.isEmpty() || !compact.matches(Regex("^[0-9A-F]+$"))) return null
+
+    var hadCanHeader = false
+    if (compact.matches(Regex("^7E[8-9A-F][0-9A-F]{2,}$")) && (compact.length - 3) % 2 == 0) {
+      hadCanHeader = true
+      compact = compact.substring(3)
+    } else if (compact.startsWith("18DAF1") && compact.length >= 10 && (compact.length - 8) % 2 == 0) {
+      hadCanHeader = true
+      compact = compact.substring(8)
+    }
+
+    if (compact.isEmpty() || compact.length % 2 != 0) return null
+
+    if (hadCanHeader && compact.length >= 4) {
+      val pciHigh = compact[0]
+      val pciLow = compact[1].digitToIntOrNull(16) ?: -1
+      when {
+        pciHigh == '0' && pciLow in 1..7 && compact.substring(2, 4) in OBD_POSITIVE_RESPONSE_SIDS -> {
+          compact = compact.substring(2, minOf(compact.length, 2 + pciLow * 2))
+        }
+        pciHigh == '1' && compact.length >= 6 && compact.substring(4, 6) in OBD_POSITIVE_RESPONSE_SIDS -> {
+          compact = compact.substring(4)
+        }
+        pciHigh == '2' -> {
+          compact = compact.substring(2)
+        }
+      }
+    }
+
+    // Ignore UDS / ISO 14229 negative response frames (7F <rejectedServiceId> <nrc> [padding])
+    if (!isContinuation && !hadExplicitSeqPrefix && compact.startsWith("7F") && compact.length >= 6) {
+      return null
+    }
+    if (compact.startsWith("7F") && compact.length >= 6) {
+      val trailingAfterNrc = (6 until compact.length step 2)
+        .mapNotNull { compact.substring(it, it + 2).toIntOrNull(16) }
+      if (compact.length == 6 || trailingAfterNrc.all(::isCanPaddingByte)) {
+        return null
+      }
+    }
+
+    return compact
+  }
+
   /**
    * Extracts hex byte values (`0x00..0xFF`) following an expected Mode + PID response prefix
    * (for example, expectedPrefix `"410C"` for Mode 01 PID 0C).
    */
   fun extractPidDataBytes(raw: String, expectedModeHex: String, expectedPidHex: String): List<Int>? {
     val cleaned = cleanElmResponse(raw)
-    if (cleaned.isEmpty() ||
-      cleaned.contains("NO DATA", ignoreCase = true) ||
-      cleaned.contains("ERROR", ignoreCase = true) ||
-      cleaned.contains("UNABLE TO CONNECT", ignoreCase = true)
-    ) {
-      return null
-    }
+    if (cleaned.isEmpty()) return null
 
     val targetPrefix = (expectedModeHex + expectedPidHex).uppercase(Locale.US)
     for (line in cleaned.lines()) {
-      val hexOnly = line
-        .replace(Regex("^[0-9A-Fa-f]:"), "") // strip ISO-TP frame index like "0:"
-        .replace(" ", "")
-        .uppercase(Locale.US)
-      val prefixIndex = hexOnly.indexOf(targetPrefix)
+      val hexOnly = normalizeHexFrameLine(line) ?: continue
+      var prefixIndex = hexOnly.indexOf(targetPrefix)
+      while (prefixIndex >= 0 && prefixIndex % 2 != 0) {
+        prefixIndex = hexOnly.indexOf(targetPrefix, prefixIndex + 1)
+      }
       if (prefixIndex >= 0) {
         val payloadHex = hexOnly.substring(prefixIndex + targetPrefix.length)
         val bytes = mutableListOf<Int>()
@@ -430,50 +504,73 @@ object Obd2Parser {
     status: DtcStatus = DtcStatus.STORED,
   ): List<Obd2DtcEntry> {
     val cleaned = cleanElmResponse(raw)
-    if (cleaned.isEmpty() ||
-      cleaned.contains("NO DATA", ignoreCase = true) ||
-      cleaned.contains("ERROR", ignoreCase = true)
-    ) {
-      return emptyList()
-    }
+    if (cleaned.isEmpty()) return emptyList()
 
     val modePrefix = expectedModeResponseHex.uppercase(Locale.US)
-    val hexStream = StringBuilder()
+    val codes = LinkedHashSet<String>()
+
+    var activeStream: StringBuilder? = null
+    var activeExpectedCount: Int? = null
+
+    fun flushActiveStream() {
+      val stream = activeStream ?: return
+      val allHex = stream.toString()
+      val maxDtcs = activeExpectedCount ?: Int.MAX_VALUE
+      var decodedInMessage = 0
+      var i = 0
+      while (i + 3 < allHex.length && decodedInMessage < maxDtcs) {
+        val byteA = allHex.substring(i, i + 2).toIntOrNull(16)
+        val byteB = allHex.substring(i + 2, i + 4).toIntOrNull(16)
+        if (byteA != null && byteB != null) {
+          val dtc = decodeTwoByteDtc(byteA, byteB)
+          if (dtc != null) {
+            codes.add(dtc)
+            decodedInMessage++
+          }
+        }
+        i += 4
+      }
+      activeStream = null
+      activeExpectedCount = null
+    }
 
     for (line in cleaned.lines()) {
-      var normalized = line.trim()
-      // Ignore ISO-TP byte count header line like "00A" or "014"
-      if (normalized.matches(Regex("^[0-9A-Fa-f]{3}$"))) continue
-      // Strip multi-frame index prefix like "0:" or "1:"
-      normalized = normalized.replace(Regex("^[0-9A-Fa-f]:\\s*"), "")
-      val compact = normalized.replace(" ", "").uppercase(Locale.US)
-      if (!compact.matches(Regex("^[0-9A-F]+$"))) continue
+      val compact = normalizeHexFrameLine(line, isContinuation = activeStream != null) ?: continue
 
       if (compact.startsWith(modePrefix)) {
+        flushActiveStream()
         val afterMode = compact.substring(modePrefix.length)
-        // In CAN (ISO 15765-4), the byte immediately after 43/47 is the DTC count if length % 4 == 2
-        val payload = if (afterMode.length % 4 == 2) {
-          afterMode.substring(2)
-        } else {
-          afterMode
-        }
-        hexStream.append(payload)
-      } else {
-        hexStream.append(compact)
-      }
-    }
+        val bytesAfterMode = (0 until afterMode.length - 1 step 2)
+          .mapNotNull { afterMode.substring(it, it + 2).toIntOrNull(16) }
 
-    val codes = mutableSetOf<String>()
-    val allHex = hexStream.toString()
-    var i = 0
-    while (i + 3 < allHex.length) {
-      val byteA = allHex.substring(i, i + 2).toIntOrNull(16)
-      val byteB = allHex.substring(i + 2, i + 4).toIntOrNull(16)
-      if (byteA != null && byteB != null) {
-        decodeTwoByteDtc(byteA, byteB)?.let { codes.add(it) }
+        // Detect padded 8-byte CAN single frames (e.g. "43 01 04 20 00 00 00" -> 6 bytes after 43:
+        // count = 1, DTC = 04 20, padding = 00 00 00).
+        val firstByte = bytesAfterMode.firstOrNull()
+        val isPaddedCanSingleFrame = firstByte != null &&
+          firstByte in 0..2 &&
+          bytesAfterMode.size == 6 &&
+          (1 + firstByte * 2) <= bytesAfterMode.size &&
+          bytesAfterMode.subList(1 + firstByte * 2, bytesAfterMode.size).all(::isCanPaddingByte)
+
+        val (payload, expectedCount) = when {
+          isPaddedCanSingleFrame -> {
+            val count = firstByte!!
+            afterMode.substring(2, 2 + count * 4) to count
+          }
+          afterMode.length % 4 == 2 && firstByte != null -> {
+            afterMode.substring(2) to firstByte
+          }
+          else -> {
+            afterMode to null
+          }
+        }
+        activeStream = StringBuilder(payload)
+        activeExpectedCount = expectedCount
+      } else if (activeStream != null) {
+        activeStream!!.append(compact)
       }
-      i += 4
     }
+    flushActiveStream()
 
     return codes.map { code -> Obd2DtcCatalog.lookup(code, status) }
   }
@@ -567,27 +664,31 @@ object Obd2Parser {
 
   /**
    * Parses Mode 09 PID 02 (`0902`, response `49 02 ...`) multi-frame hex into a 17-character VIN.
+   * Rejects VINs containing illegal ISO 3779 characters (`I`, `O`, `Q`).
    */
   fun parseVin(raw: String): String? {
     val cleaned = cleanElmResponse(raw)
-    if (cleaned.isEmpty() || cleaned.contains("NO DATA", ignoreCase = true)) return null
+    if (cleaned.isEmpty()) return null
 
     val hexChars = StringBuilder()
+    var sawVinHeader = false
     for (line in cleaned.lines()) {
-      var trimmed = line.trim()
-      if (trimmed.matches(Regex("^[0-9A-Fa-f]{3}$"))) continue
-      trimmed = trimmed.replace(Regex("^[0-9A-Fa-f]:\\s*"), "")
-      val compact = trimmed.replace(" ", "").uppercase(Locale.US)
-      if (!compact.matches(Regex("^[0-9A-F]+$"))) continue
-
-      val withoutHeader = if (compact.startsWith("4902")) {
+      val compact = normalizeHexFrameLine(line, isContinuation = sawVinHeader) ?: continue
+      if (compact.startsWith("4902")) {
+        sawVinHeader = true
         // Skip "4902" and optional 1-byte message count (e.g. "01")
-        if (compact.length >= 6) compact.substring(6) else compact.substring(4)
-      } else {
-        compact
+        val withoutHeader = if (compact.length >= 6 && compact.substring(4, 6).toIntOrNull(16) in 0..4) {
+          compact.substring(6)
+        } else {
+          compact.substring(4)
+        }
+        hexChars.append(withoutHeader)
+      } else if (sawVinHeader) {
+        hexChars.append(compact)
       }
-      hexChars.append(withoutHeader)
     }
+
+    if (!sawVinHeader) return null
 
     val ascii = StringBuilder()
     val hex = hexChars.toString()
@@ -601,7 +702,10 @@ object Obd2Parser {
     }
 
     val result = ascii.toString()
-    return if (result.length >= 17) result.substring(0, 17) else result.takeIf { it.isNotEmpty() }
+    if (result.length < 17) return null
+    val vin = result.substring(0, 17)
+    if (vin.any { it == 'I' || it == 'O' || it == 'Q' }) return null
+    return vin
   }
 
   /**
@@ -630,7 +734,8 @@ object Obd2Parser {
       'A' to "2010", 'B' to "2011", 'C' to "2012", 'D' to "2013", 'E' to "2014",
       'F' to "2015", 'G' to "2016", 'H' to "2017", 'J' to "2018", 'K' to "2019",
       'L' to "2020", 'M' to "2021", 'N' to "2022", 'P' to "2023", 'R' to "2024",
-      'S' to "2025", 'T' to "2026", 'V' to "2027",
+      'S' to "2025", 'T' to "2026", 'V' to "2027", 'W' to "2028", 'X' to "2029",
+      'Y' to "2030",
       '1' to "2001", '2' to "2002", '3' to "2003", '4' to "2004", '5' to "2005",
       '6' to "2006", '7' to "2007", '8' to "2008", '9' to "2009",
     )
@@ -1185,6 +1290,10 @@ class Obd2ScannerController(
   private var pollingJob: Job? = null
   private var scanJob: Job? = null
   private var simTick: Int = 0
+  private var hasBleCoolantSample: Boolean = false
+
+  /** Optional test seam for exercising [sendElmCommand] without a live [BluetoothGatt] instance. */
+  internal var bleCommandTransport: ((String, CompletableDeferred<String>) -> Boolean)? = null
 
   private val bluetoothAdapter: BluetoothAdapter?
     get() = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -1375,7 +1484,7 @@ class Obd2ScannerController(
         }
         BluetoothProfile.STATE_DISCONNECTED -> {
           pollingJob?.cancel()
-          pendingResponse?.completeExceptionally(IllegalStateException("Disconnected"))
+          completePendingResponseOnDisconnect()
           _connectingDevice.value = null
           _connectionState.value = Obd2ConnectionState.DISCONNECTED
           _connectedDeviceName.value = null
@@ -1567,11 +1676,20 @@ class Obd2ScannerController(
     }
   }
 
+  internal fun completePendingResponseOnDisconnect() {
+    synchronized(responseBuffer) {
+      responseBuffer.clear()
+      pendingResponse?.complete("")
+      pendingResponse = null
+    }
+  }
+
   @SuppressLint("MissingPermission")
-  private suspend fun sendElmCommand(command: String, timeoutMs: Long = 1500L): String {
+  internal suspend fun sendElmCommand(command: String, timeoutMs: Long = 1500L): String {
     return commandMutex.withLock {
-      val gatt = bluetoothGatt ?: return@withLock ""
-      val writeChar = writeCharacteristic ?: return@withLock ""
+      val customTransport = bleCommandTransport
+      val gatt = if (customTransport == null) (bluetoothGatt ?: return@withLock "") else null
+      val writeChar = if (customTransport == null) (writeCharacteristic ?: return@withLock "") else null
 
       val deferred = CompletableDeferred<String>()
       synchronized(responseBuffer) {
@@ -1579,35 +1697,54 @@ class Obd2ScannerController(
         pendingResponse = deferred
       }
 
-      val payload = "$command\r".toByteArray(Charsets.US_ASCII)
-      val writeType = if ((writeChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
-        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-      } else {
-        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-      }
-
-      val wrote = try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          gatt.writeCharacteristic(writeChar, payload, writeType) == BluetoothGatt.GATT_SUCCESS
+      try {
+        val wrote = if (customTransport != null) {
+          runCatching { customTransport(command, deferred) }.getOrDefault(false)
         } else {
-          @Suppress("DEPRECATION")
-          writeChar.writeType = writeType
-          @Suppress("DEPRECATION")
-          writeChar.value = payload
-          @Suppress("DEPRECATION")
-          gatt.writeCharacteristic(writeChar)
+          val payload = "$command\r".toByteArray(Charsets.US_ASCII)
+          val writeType = if ((writeChar!!.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+          } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+          }
+          try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+              gatt!!.writeCharacteristic(writeChar, payload, writeType) == BluetoothGatt.GATT_SUCCESS
+            } else {
+              @Suppress("DEPRECATION")
+              writeChar.writeType = writeType
+              @Suppress("DEPRECATION")
+              writeChar.value = payload
+              @Suppress("DEPRECATION")
+              gatt!!.writeCharacteristic(writeChar)
+            }
+          } catch (_: Exception) {
+            false
+          }
         }
-      } catch (_: Exception) {
-        false
-      }
 
-      if (!wrote) {
-        return@withLock ""
-      }
+        if (!wrote) {
+          return@withLock ""
+        }
 
-      withTimeoutOrNull(timeoutMs) {
-        deferred.await()
-      } ?: ""
+        try {
+          withTimeoutOrNull(timeoutMs) {
+            deferred.await()
+          } ?: ""
+        } catch (e: TimeoutCancellationException) {
+          ""
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Throwable) {
+          ""
+        }
+      } finally {
+        synchronized(responseBuffer) {
+          if (pendingResponse === deferred) {
+            pendingResponse = null
+          }
+        }
+      }
     }
   }
 
@@ -1742,18 +1879,34 @@ class Obd2ScannerController(
     val iat = Obd2Parser.parseIntakeAirTempC(sendElmCommand("010F"))
     val maf = Obd2Parser.parseMafGramsPerSec(sendElmCommand("0110"))
 
+    val nextCoolantSampled = coolant != null
+    val seedCoolantExtrema = nextCoolantSampled && (!hasBleCoolantSample || _liveTelemetry.value.rpmHistory.isEmpty())
+    if (nextCoolantSampled) {
+      hasBleCoolantSample = true
+    }
+
     _liveTelemetry.update { prev ->
       val nextRpm = rpm ?: prev.rpm
       val nextSpeed = speed ?: prev.speedKmh
       val nextCoolant = coolant ?: prev.coolantTempC
+      val nextMinCoolant = when {
+        coolant == null -> prev.minCoolantTempC
+        seedCoolantExtrema -> coolant
+        else -> minOf(prev.minCoolantTempC, coolant)
+      }
+      val nextMaxCoolant = when {
+        coolant == null -> prev.maxCoolantTempC
+        seedCoolantExtrema -> coolant
+        else -> maxOf(prev.maxCoolantTempC, coolant)
+      }
       prev.copy(
         rpm = nextRpm,
         maxRpm = maxOf(prev.maxRpm, nextRpm),
         speedKmh = nextSpeed,
         maxSpeedKmh = maxOf(prev.maxSpeedKmh, nextSpeed),
         coolantTempC = nextCoolant,
-        minCoolantTempC = minOf(prev.minCoolantTempC, nextCoolant),
-        maxCoolantTempC = maxOf(prev.maxCoolantTempC, nextCoolant),
+        minCoolantTempC = nextMinCoolant,
+        maxCoolantTempC = nextMaxCoolant,
         engineLoadPct = load ?: prev.engineLoadPct,
         throttlePct = throttle ?: prev.throttlePct,
         batteryVoltage = voltage ?: prev.batteryVoltage,
@@ -1860,10 +2013,20 @@ class Obd2ScannerController(
     disconnectInternal(resetMessage = true)
   }
 
+  /**
+   * Releases any active BLE scan/GATT session and cancels background controller coroutines.
+   */
+  fun close() {
+    disconnect()
+    scope.cancel()
+  }
+
   @SuppressLint("MissingPermission")
   private fun disconnectInternal(resetMessage: Boolean) {
     pollingJob?.cancel()
     pollingJob = null
+    hasBleCoolantSample = false
+    completePendingResponseOnDisconnect()
     try {
       bluetoothGatt?.disconnect()
       bluetoothGatt?.close()

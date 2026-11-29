@@ -228,6 +228,20 @@ object DiceRollerWidgets {
     return inMemoryLatestRoll
   }
 
+  fun loadRollCounter(context: Context? = null): Int {
+    val latestId = loadLatestRoll(context)?.id?.toInt() ?: 0
+    if (context != null) {
+      try {
+        val prefs = context.getSharedPreferences(DiceRollerPreferences.PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getInt(KEY_WIDGET_ROLL_COUNTER, inMemoryRollCounter).coerceAtLeast(0)
+        inMemoryRollCounter = max(max(inMemoryRollCounter, saved), latestId)
+        return inMemoryRollCounter
+      } catch (_: Throwable) {}
+    }
+    inMemoryRollCounter = max(inMemoryRollCounter, latestId)
+    return inMemoryRollCounter
+  }
+
   fun loadConsecutiveNat1Count(context: Context? = null): Int {
     if (context != null) {
       try {
@@ -238,6 +252,39 @@ object DiceRollerWidgets {
       } catch (_: Throwable) {}
     }
     return inMemoryConsecutiveNat1Count
+  }
+
+  /**
+   * Synchronizes widget state after any roll inside [DiceRollerScreen] (manual roll, saved preset,
+   * or SRD spell/weapon): updates the D20 widget display for `1d20` rolls and resets any consecutive
+   * Natural-1 streak when a non-`1d20` roll occurs.
+   */
+  fun recordAppRoll(
+    context: Context?,
+    roll: DiceRollResult,
+    counter: Int,
+    refreshWidgets: Boolean = true,
+  ) {
+    val nextCounter = max(max(inMemoryRollCounter, counter), roll.id.toInt())
+    if (roll.dieType == DieType.D20 && roll.diceCount == 1) {
+      saveRollMode(context, roll.rollMode)
+      saveLatestRoll(context, roll, nextCounter)
+    } else {
+      inMemoryRollCounter = nextCounter
+      inMemoryConsecutiveNat1Count = 0
+      if (context != null) {
+        try {
+          val prefs = context.getSharedPreferences(DiceRollerPreferences.PREFS_NAME, Context.MODE_PRIVATE)
+          prefs.edit()
+            .putInt(KEY_WIDGET_ROLL_COUNTER, nextCounter)
+            .putInt(KEY_WIDGET_CONSECUTIVE_NAT_1_COUNT, 0)
+            .apply()
+        } catch (_: Throwable) {}
+      }
+    }
+    if (refreshWidgets && context != null) {
+      updateAllWidgets(context)
+    }
   }
 
   fun saveLatestRoll(

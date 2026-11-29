@@ -700,4 +700,92 @@ class FileConverterEngineTest {
       assertTrue(outText.contains("Today we are testing offline Whisper speech to text."))
     }
   }
+
+  @Test
+  fun converterFixes_protectsSameSourcePath_parsesMultilineCsv_validatesXmlTags_resamplesJunkWav_andPropagatesCancellation() = runTest {
+    val dir = File(tempDir, "conv_audit").apply { mkdirs() }
+
+    // 1. 4-arg convertFile must never clobber sourceFile when outputFile == sourceFile
+    val srcTxt = File(dir, "keep_me.txt").apply { writeText("Original source text") }
+    val samePathRes = FileConverterEngine.convertFile(null, srcTxt, srcTxt, ConvertibleFormat.MD)
+    assertTrue(samePathRes.success)
+    assertEquals("Original source text", srcTxt.readText())
+    assertTrue(samePathRes.outputFile!!.canonicalPath != srcTxt.canonicalPath)
+
+    // 2. Multi-line quoted CSV + padded whitespace + numeric/hyphen column names -> JSON & valid XML
+    val trickyCsv = File(dir, "tricky.csv").apply {
+      writeText("\uFEFF2026,-delta,note\n1,\"  padded  \",\"Line A\n\"\"Line B\"\"\"\n")
+    }
+    val csvToJson = FileConverterEngine.convertFile(null, trickyCsv, ConvertibleFormat.JSON, outputDir = dir)
+    assertTrue(csvToJson.success)
+    val jsonArr = org.json.JSONArray(csvToJson.outputFile!!.readText())
+    assertEquals(1, jsonArr.length())
+    val rowObj = jsonArr.getJSONObject(0)
+    assertEquals("1", rowObj.getString("2026"))
+    assertEquals("  padded  ", rowObj.getString("-delta"))
+    assertEquals("Line A\n\"Line B\"", rowObj.getString("note"))
+
+    val csvToXml = FileConverterEngine.convertFile(null, trickyCsv, ConvertibleFormat.XML, outputDir = dir)
+    assertTrue(csvToXml.success)
+    val xmlDoc = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+      .newDocumentBuilder()
+      .parse(csvToXml.outputFile!!)
+    assertNotNull(xmlDoc.documentElement)
+
+    // 3. 48kHz stereo WAV with JUNK + LIST chunks -> resampled to 16kHz mono float for Whisper
+    val wav48k = File(dir, "junk_48k_stereo.wav")
+    val frames48k = 48_000 // 1.0 second
+    val pcmDataBytes = frames48k * 2 * 2 // stereo 16-bit
+    val junkPayload = ByteArray(28) { 0x20 }
+    val listPayload = "INFOISFT\u0008\u0000\u0000\u0000Lavf60\u0000\u0000".toByteArray(Charsets.US_ASCII)
+    val totalRiffBody = 4 + (8 + junkPayload.size) + (8 + 16) + (8 + listPayload.size) + (8 + pcmDataBytes)
+    val bb = java.nio.ByteBuffer.allocate(8 + totalRiffBody).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    bb.put("RIFF".toByteArray())
+    bb.putInt(totalRiffBody)
+    bb.put("WAVE".toByteArray())
+    bb.put("JUNK".toByteArray()); bb.putInt(junkPayload.size); bb.put(junkPayload)
+    bb.put("fmt ".toByteArray()); bb.putInt(16)
+    bb.putShort(1) // PCM
+    bb.putShort(2) // Stereo
+    bb.putInt(48_000) // 48 kHz
+    bb.putInt(48_000 * 4)
+    bb.putShort(4)
+    bb.putShort(16)
+    bb.put("LIST".toByteArray()); bb.putInt(listPayload.size); bb.put(listPayload)
+    bb.put("data".toByteArray()); bb.putInt(pcmDataBytes)
+    for (i in 0 until frames48k) {
+      val sample = (kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * i / 48_000.0) * 16384).toInt().toShort()
+      bb.putShort(sample)
+      bb.putShort(sample)
+    }
+    wav48k.writeBytes(bb.array())
+
+    val whisperFloats = FileConverterEngine.readWavSamplesAsFloatForWhisper(wav48k)
+    assertEquals("Expected 1.0s of 48kHz stereo WAV to resample to 16,000 mono samples", 16_000, whisperFloats.size)
+    assertTrue((whisperFloats.maxOrNull() ?: 0f) in 0.45f..0.55f)
+
+    // 4. CancellationException must propagate without invoking FFmpeg fallback
+    val dummyImg = File(dir, "cancel_test.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+    var ffmpegInvoked = false
+    var caughtCancel = false
+    try {
+      FileConverterEngine.convertFile(
+        context = null,
+        sourceFile = dummyImg,
+        targetFormat = ConvertibleFormat.TXT,
+        outputDir = dir,
+        ocrRunner = { _, _ ->
+          throw kotlinx.coroutines.CancellationException("User cancelled")
+        },
+        ffmpegRunner = { _, _ ->
+          ffmpegInvoked = true
+          false
+        },
+      )
+    } catch (_: kotlinx.coroutines.CancellationException) {
+      caughtCancel = true
+    }
+    assertTrue("Expected CancellationException to be rethrown", caughtCancel)
+    assertFalse("Cancelling primary conversion must NOT trigger FFmpeg fallback", ffmpegInvoked)
+  }
 }

@@ -353,4 +353,66 @@ class ChordBookEngineTest {
       ChordBookTab.entries.map { it.title },
     )
   }
+
+  private fun assertHarmonizationStaysInScale(root: Int, scale: ScaleType) {
+    val scalePcs = scale.intervals.map { (root + it).mod(12) }.toSet()
+    val harmonized = ChordBookEngine.harmonizeScale(root, scale)
+    assertTrue("Expected at least one harmonized chord for $scale", harmonized.isNotEmpty())
+    harmonized.forEach { chord ->
+      assertTrue("Degree root must be in $scale", chord.rootPitchClass in scalePcs)
+      listOf(chord.triadQuality, chord.seventhQuality).forEach { quality ->
+        val pcs = ChordBookEngine.chordPitchClasses(chord.rootPitchClass, quality)
+        assertTrue(
+          "Chord ${ChordBookEngine.formatChordSymbol(chord.rootPitchClass, quality)} " +
+            "contains notes outside $scale rooted at $root: $pcs vs $scalePcs",
+          scalePcs.containsAll(pcs),
+        )
+      }
+    }
+  }
+
+  @Test
+  fun harmonizeScale_pentatonicAndBluesScalesOnlyEmitInScaleChords() {
+    for (root in 0 until 12) {
+      assertHarmonizationStaysInScale(root, ScaleType.MAJOR_PENTATONIC)
+      assertHarmonizationStaysInScale(root, ScaleType.MINOR_PENTATONIC)
+      assertHarmonizationStaysInScale(root, ScaleType.BLUES)
+      assertHarmonizationStaysInScale(root, ScaleType.MAJOR_BLUES)
+    }
+
+    // C major pentatonic (C D E G A) must not contain D major, E major, or A major triads.
+    val cMajorPentatonic = ChordBookEngine.harmonizeScale(0, ScaleType.MAJOR_PENTATONIC)
+    assertFalse(cMajorPentatonic.any { it.rootPitchClass == 2 && it.triadQuality == ChordQuality.MAJOR })
+    assertFalse(cMajorPentatonic.any { it.rootPitchClass == 4 && it.triadQuality == ChordQuality.MAJOR })
+    assertFalse(cMajorPentatonic.any { it.rootPitchClass == 9 && it.triadQuality == ChordQuality.MAJOR })
+    assertEquals(ChordQuality.MAJOR, cMajorPentatonic.first { it.rootPitchClass == 0 }.triadQuality)
+    assertEquals(ChordQuality.MINOR, cMajorPentatonic.first { it.rootPitchClass == 9 }.triadQuality)
+  }
+
+  @Test
+  fun harmonizeScale_everyScaleTypeOnlyEmitsInScaleChords() {
+    ScaleType.entries.forEach { scale ->
+      val harmonized = ChordBookEngine.harmonizeScale(0, scale)
+      val scalePcs = scale.intervals.map { it.mod(12) }.toSet()
+      harmonized.forEach { chord ->
+        assertTrue(
+          "$scale degree ${chord.degreeNumber} triad ${chord.triadQuality} leaves the scale",
+          scalePcs.containsAll(ChordBookEngine.chordPitchClasses(chord.rootPitchClass, chord.triadQuality)),
+        )
+        assertTrue(
+          "$scale degree ${chord.degreeNumber} seventh ${chord.seventhQuality} leaves the scale",
+          scalePcs.containsAll(ChordBookEngine.chordPitchClasses(chord.rootPitchClass, chord.seventhQuality)),
+        )
+      }
+    }
+  }
+
+  @Test
+  fun formatMidiNote_usesFloorDivisionForNegativeMidiNumbers() {
+    assertEquals("B-2", ChordBookEngine.formatMidiNote(-1))
+    assertEquals("C-1", ChordBookEngine.formatMidiNote(0))
+    assertEquals("C-2", ChordBookEngine.formatMidiNote(-12))
+    assertEquals("E2", ChordBookEngine.formatMidiNote(40))
+    assertEquals("C4", ChordBookEngine.formatMidiNote(60))
+  }
 }

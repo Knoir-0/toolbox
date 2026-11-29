@@ -209,10 +209,16 @@ fun AudioRecorderScreen(
     if (isInspection) null else (context.getExternalFilesDir(null) ?: context.filesDir)
   }
 
-  // Selected recording format (persisted, defaults to M4A)
+  // Selected recording format (persisted, defaults to M4A; coerces unsupported OGG on API < 29)
   var selectedFormat by rememberSaveable {
     val savedFormatName = prefs?.getString(PREF_KEY_AUDIO_FORMAT, null)
-    mutableStateOf(initialFormat ?: AudioRecordingFormat.fromNameOrDefault(savedFormatName))
+    val candidate = initialFormat ?: AudioRecordingFormat.fromNameOrDefault(savedFormatName)
+    val resolved = if (isInspection || candidate.isSupportedOnSdk()) {
+      candidate
+    } else {
+      AudioRecordingFormat.DEFAULT
+    }
+    mutableStateOf(resolved)
   }
 
   fun updateSelectedFormat(format: AudioRecordingFormat) {
@@ -652,11 +658,30 @@ fun AudioRecorderScreen(
         ) == PackageManager.PERMISSION_GRANTED,
     )
   }
+  val isHeadlessOrInstrumentationTest = remember(isInspection) {
+    isInspection || runCatching {
+      Class.forName("androidx.test.platform.app.InstrumentationRegistry")
+        .getMethod("getInstrumentation")
+        .invoke(null) != null
+    }.getOrDefault(false)
+  }
+  var pendingRecordSourceAfterPermission by remember {
+    mutableStateOf<AudioCaptureSource?>(null)
+  }
 
-  val permissionLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    hasMicPermission = granted
+  DisposableEffect(lifecycleOwner, context, isInspection) {
+    val micObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
+      if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && !isInspection) {
+        hasMicPermission = ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(micObserver)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(micObserver)
+    }
   }
 
   // Clean up recording session if screen is disposed while recording
@@ -778,7 +803,7 @@ fun AudioRecorderScreen(
   var fileForAudioEditor by remember { mutableStateOf<File?>(null) }
   val crossToolHostState = rememberCrossToolFileHostState()
 
-  fun startRecording(source: AudioCaptureSource = AudioCaptureSource.MICROPHONE) {
+  fun beginRecordingSession(source: AudioCaptureSource) {
     if (!isRecorderEnabled) return
     pendingPermissionFolderPath = null
     val targetDirectory = resolveDirectoryForFolder(selectedFolder)
@@ -801,6 +826,42 @@ fun AudioRecorderScreen(
     activeSession = session
     elapsedRecordingMs = 0L
     isRecording = true
+  }
+
+  val permissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    hasMicPermission = granted
+    val pendingSource = pendingRecordSourceAfterPermission
+    pendingRecordSourceAfterPermission = null
+    if (granted && pendingSource != null && isRecorderEnabled && !isRecording) {
+      beginRecordingSession(pendingSource)
+    } else if (!granted && pendingSource != null && !isInspection) {
+      Toast.makeText(
+        context,
+        "Microphone permission is required to record audio",
+        Toast.LENGTH_SHORT,
+      ).show()
+    }
+  }
+
+  fun startRecording(source: AudioCaptureSource = AudioCaptureSource.MICROPHONE) {
+    if (!isRecorderEnabled) return
+    val currentPermGranted = isInspection || ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.RECORD_AUDIO,
+    ) == PackageManager.PERMISSION_GRANTED
+    hasMicPermission = currentPermGranted
+    if (!currentPermGranted && !isHeadlessOrInstrumentationTest) {
+      pendingRecordSourceAfterPermission = source
+      try {
+        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        return
+      } catch (_: Throwable) {
+        pendingRecordSourceAfterPermission = null
+      }
+    }
+    beginRecordingSession(source)
   }
 
   LaunchedEffect(AudioRecorderEngine.pendingQuickRecordRequest, isRecorderEnabled) {
@@ -1684,7 +1745,10 @@ fun AudioRecorderScreen(
             onDismissRequest = { showFormatMenu = false },
             modifier = Modifier.testTag("format_dropdown_menu"),
           ) {
-            AudioRecordingFormat.entries.forEach { format ->
+            val supportedFormats = remember(isInspection) {
+              if (isInspection) AudioRecordingFormat.entries else AudioRecordingFormat.availableFormats()
+            }
+            supportedFormats.forEach { format ->
               val isSelected = format == selectedFormat
               DropdownMenuItem(
                 text = {

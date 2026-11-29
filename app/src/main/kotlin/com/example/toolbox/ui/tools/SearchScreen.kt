@@ -64,12 +64,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.example.toolbox.ui.theme.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,9 +125,30 @@ fun SearchScreen(
     remember { mutableStateOf(emptyMap<Tool, Int>()) }
   }
 
-  val dataSources = remember(context, customDataSources, hiddenTools, usageCounts) {
-    customDataSources ?: SearchEngine.createDataSources(
-      context = context,
+  var loadedBaseDataSources by remember(context) {
+    mutableStateOf(
+      SearchDataSources(
+        hiddenTools = hiddenTools,
+        usageCounts = usageCounts,
+      )
+    )
+  }
+
+  LaunchedEffect(context, customDataSources, hiddenTools) {
+    if (customDataSources == null) {
+      val loaded = withContext(Dispatchers.IO) {
+        SearchEngine.createDataSources(
+          context = context,
+          hiddenTools = hiddenTools,
+          recordUsage = false,
+        )
+      }
+      loadedBaseDataSources = loaded
+    }
+  }
+
+  val dataSources = remember(customDataSources, loadedBaseDataSources, hiddenTools, usageCounts) {
+    customDataSources ?: loadedBaseDataSources.copy(
       hiddenTools = hiddenTools,
       usageCounts = usageCounts,
     )

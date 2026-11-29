@@ -109,6 +109,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -118,6 +119,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -1133,6 +1135,17 @@ private fun DocumentSinglePageInteractiveSurface(
       pageEdits.texts.forEach { item ->
         var dragRatioX by remember(item.id, item.xRatio) { mutableFloatStateOf(item.xRatio) }
         var dragRatioY by remember(item.id, item.yRatio) { mutableFloatStateOf(item.yRatio) }
+        var textBoxSize by remember(item.id) { mutableStateOf(IntSize.Zero) }
+
+        val scaledTextSizePx =
+          DocumentViewerEngine.computeAnnotationTextSizePx(
+            fontSizeSp = item.fontSizeSp,
+            minPageDimensionPx = min(pageDisplayW, pageDisplayH),
+          )
+        val scaledFontSizeSp = with(density) { scaledTextSizePx.toSp() }
+        val padHDp = with(density) { (scaledTextSizePx * 0.45f).toDp() }
+        val padVDp = with(density) { (scaledTextSizePx * 0.3f).toDp() }
+        val cornerRadiusDp = with(density) { (scaledTextSizePx * 0.3f).toDp() }
 
         val luminance =
           (0.299f * item.color.red) + (0.587f * item.color.green) + (0.114f * item.color.blue)
@@ -1147,18 +1160,19 @@ private fun DocumentSinglePageInteractiveSurface(
           modifier =
             Modifier.offset {
                 IntOffset(
-                  x = ((dragRatioX * pageDisplayW) - 48.dp.toPx()).roundToInt(),
-                  y = ((dragRatioY * pageDisplayH) - 18.dp.toPx()).roundToInt(),
+                  x = ((dragRatioX * pageDisplayW) - (textBoxSize.width / 2f)).roundToInt(),
+                  y = ((dragRatioY * pageDisplayH) - (textBoxSize.height / 2f)).roundToInt(),
                 )
               }
-              .clip(RoundedCornerShape(6.dp))
+              .onSizeChanged { textBoxSize = it }
+              .clip(RoundedCornerShape(cornerRadiusDp))
               .background(badgeBg)
               .then(
                 if (editMode == DocumentEditMode.TEXT) {
                   Modifier.border(
                       1.dp,
                       MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                      RoundedCornerShape(6.dp),
+                      RoundedCornerShape(cornerRadiusDp),
                     )
                     .clickable { onTapEditText(item) }
                     .pointerInput(item.id, pageDisplayW, pageDisplayH) {
@@ -1166,9 +1180,9 @@ private fun DocumentSinglePageInteractiveSurface(
                         onDrag = { change, dragAmount ->
                           change.consume()
                           dragRatioX =
-                            (dragRatioX + dragAmount.x / pageDisplayW).coerceIn(0.04f, 0.96f)
+                            (dragRatioX + dragAmount.x / pageDisplayW).coerceIn(0.02f, 0.98f)
                           dragRatioY =
-                            (dragRatioY + dragAmount.y / pageDisplayH).coerceIn(0.04f, 0.96f)
+                            (dragRatioY + dragAmount.y / pageDisplayH).coerceIn(0.02f, 0.98f)
                         },
                         onDragEnd = {
                           onUpdateTextPosition(item.id, dragRatioX, dragRatioY)
@@ -1179,12 +1193,19 @@ private fun DocumentSinglePageInteractiveSurface(
                   Modifier
                 }
               )
-              .padding(horizontal = 6.dp, vertical = 3.dp)
+              .then(
+                if (item.hasBackground) {
+                  Modifier.padding(horizontal = padHDp, vertical = padVDp)
+                } else {
+                  Modifier
+                }
+              )
         ) {
           Text(
             text = item.text,
             color = item.color,
-            fontSize = (item.fontSizeSp * 0.85f).coerceIn(10f, 42f).sp,
+            fontSize = scaledFontSizeSp,
+            lineHeight = scaledFontSizeSp * 1.15f,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
           )

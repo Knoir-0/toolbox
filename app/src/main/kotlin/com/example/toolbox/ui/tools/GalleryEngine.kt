@@ -20,8 +20,11 @@ import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.URLDecoder
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -583,11 +586,47 @@ object GalleryEngine {
   const val NO_MEDIA_FILE_NAME: String = ".nomedia"
 
   private const val MAX_THUMBNAIL_CACHE_ENTRIES = 96
+  private const val MAX_THUMBNAIL_CACHE_BYTES = 32L * 1024L * 1024L
 
   private val thumbnailCacheLock = Any()
-  private val thumbnailCache = object : LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
-      return size > MAX_THUMBNAIL_CACHE_ENTRIES
+  private var currentThumbnailCacheBytes: Long = 0L
+  private val thumbnailCacheSizes = HashMap<String, Int>()
+  private val thumbnailCache = LinkedHashMap<String, Bitmap>(64, 0.75f, true)
+
+  private fun estimateBitmapSizeBytes(bitmap: Bitmap): Int {
+    return try {
+      val alloc = bitmap.allocationByteCount
+      if (alloc > 0) {
+        alloc
+      } else {
+        (bitmap.width.coerceAtLeast(1) * bitmap.height.coerceAtLeast(1) * 4).coerceAtLeast(1024)
+      }
+    } catch (_: Throwable) {
+      1024
+    }
+  }
+
+  private fun putCachedThumbnailBitmap(key: String, bitmap: Bitmap) {
+    val sizeBytes = estimateBitmapSizeBytes(bitmap)
+    synchronized(thumbnailCacheLock) {
+      val prevSize = thumbnailCacheSizes.remove(key)
+      if (prevSize != null) {
+        currentThumbnailCacheBytes = (currentThumbnailCacheBytes - prevSize).coerceAtLeast(0L)
+      }
+      thumbnailCache[key] = bitmap
+      thumbnailCacheSizes[key] = sizeBytes
+      currentThumbnailCacheBytes += sizeBytes
+
+      val iterator = thumbnailCache.entries.iterator()
+      while (iterator.hasNext() &&
+        (thumbnailCache.size > MAX_THUMBNAIL_CACHE_ENTRIES ||
+          (currentThumbnailCacheBytes > MAX_THUMBNAIL_CACHE_BYTES && thumbnailCache.size > 1))
+      ) {
+        val eldest = iterator.next()
+        val removedBytes = thumbnailCacheSizes.remove(eldest.key) ?: 0
+        currentThumbnailCacheBytes = (currentThumbnailCacheBytes - removedBytes).coerceAtLeast(0L)
+        iterator.remove()
+      }
     }
   }
 
@@ -612,6 +651,8 @@ object GalleryEngine {
   fun clearThumbnailCache() {
     synchronized(thumbnailCacheLock) {
       thumbnailCache.clear()
+      thumbnailCacheSizes.clear()
+      currentThumbnailCacheBytes = 0L
     }
   }
 
@@ -2986,15 +3027,32 @@ object GalleryEngine {
         }
       } else {
         try {
+          if (validDirs.any { FileManagerEngine.isSameOrDescendant(destinationDir, it) }) {
+            continue
+          }
           val targetAlbumDir = File(destinationDir, album.name)
           targetAlbumDir.mkdirs()
+          var allDirsMoved = true
           for (srcDir in validDirs) {
             if (srcDir.absolutePath.equals(targetAlbumDir.absolutePath, ignoreCase = true)) continue
-            val children = srcDir.listFiles().orEmpty().toList()
-            FileManagerEngine.moveMultipleFiles(children, targetAlbumDir)
-            srcDir.deleteRecursively()
+            val children = srcDir.listFiles()?.toList()
+            if (children == null) {
+              allDirsMoved = false
+              continue
+            }
+            val moved = FileManagerEngine.moveMultipleFiles(children, targetAlbumDir)
+            val remaining = srcDir.listFiles()
+            if (moved == children.size && remaining != null && remaining.isEmpty()) {
+              if (!srcDir.delete()) {
+                allDirsMoved = false
+              }
+            } else {
+              allDirsMoved = false
+            }
           }
-          movedCount++
+          if (allDirsMoved) {
+            movedCount++
+          }
         } catch (_: Throwable) {}
       }
     }
@@ -3056,55 +3114,187 @@ object GalleryEngine {
     }
   }
 
-  private fun applyExifOrientationIfNeeded(file: File, bitmap: Bitmap): Bitmap {
-    if (bitmap.width <= 0 || bitmap.height <= 0) return bitmap
-    return try {
-      val exif = ExifInterface(file.absolutePath)
-      val orientation = exif.getAttributeInt(
-        ExifInterface.TAG_ORIENTATION,
-        ExifInterface.ORIENTATION_NORMAL,
-      )
-      val matrix = Matrix()
-      when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
-        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
-        ExifInterface.ORIENTATION_TRANSPOSE -> {
-          matrix.postRotate(90f)
-          matrix.preScale(-1f, 1f)
+  data class ExifTransformSpec(
+    val scaleX: Float,
+    val scaleY: Float,
+    val postRotateDegrees: Float,
+  ) {
+    val isIdentity: Boolean
+      get() = scaleX == 1f && scaleY == 1f && postRotateDegrees == 0f
+  }
+
+  /**
+   * Resolves the `(scaleX, scaleY)` pre-scale and clockwise `postRotateDegrees` for an EXIF
+   * `TAG_ORIENTATION` value (`1..8`).
+   */
+  fun resolveExifTransformSpec(orientation: Int): ExifTransformSpec {
+    return when (orientation) {
+      ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> ExifTransformSpec(-1f, 1f, 0f)
+      ExifInterface.ORIENTATION_ROTATE_180 -> ExifTransformSpec(1f, 1f, 180f)
+      ExifInterface.ORIENTATION_FLIP_VERTICAL -> ExifTransformSpec(1f, -1f, 0f)
+      ExifInterface.ORIENTATION_TRANSPOSE -> ExifTransformSpec(-1f, 1f, 270f)
+      ExifInterface.ORIENTATION_ROTATE_90 -> ExifTransformSpec(1f, 1f, 90f)
+      ExifInterface.ORIENTATION_TRANSVERSE -> ExifTransformSpec(-1f, 1f, 90f)
+      ExifInterface.ORIENTATION_ROTATE_270 -> ExifTransformSpec(1f, 1f, 270f)
+      else -> ExifTransformSpec(1f, 1f, 0f)
+    }
+  }
+
+  /**
+   * Applies an EXIF `TAG_ORIENTATION` (`1..8`) pixel transformation directly to an ARGB [pixels]
+   * buffer of size [width] × [height], returning `(outWidth, outHeight, outPixels)`.
+   * Works identically in both Android runtime and pure JVM unit tests.
+   */
+  fun transformPixelsForExifOrientation(
+    pixels: IntArray,
+    width: Int,
+    height: Int,
+    orientation: Int,
+  ): Triple<Int, Int, IntArray> {
+    if (width <= 0 || height <= 0 || pixels.size < width * height) {
+      return Triple(width.coerceAtLeast(0), height.coerceAtLeast(0), pixels)
+    }
+    val spec = resolveExifTransformSpec(orientation)
+    if (spec.isIdentity) {
+      return Triple(width, height, pixels.copyOf(width * height))
+    }
+    val rot = ((spec.postRotateDegrees.roundToInt() % 360) + 360) % 360
+    val swapped = rot == 90 || rot == 270
+    val outW = if (swapped) height else width
+    val outH = if (swapped) width else height
+    val out = IntArray(outW * outH)
+
+    for (y in 0 until height) {
+      val sy = if (spec.scaleY < 0f) (height - 1 - y) else y
+      val srcRow = y * width
+      for (x in 0 until width) {
+        val sx = if (spec.scaleX < 0f) (width - 1 - x) else x
+        val (dx, dy) = when (rot) {
+          90 -> (height - 1 - sy) to sx
+          180 -> (width - 1 - sx) to (height - 1 - sy)
+          270 -> sy to (width - 1 - sx)
+          else -> sx to sy
         }
-        ExifInterface.ORIENTATION_TRANSVERSE -> {
-          matrix.postRotate(270f)
-          matrix.preScale(-1f, 1f)
-        }
-        else -> return bitmap
+        out[dy * outW + dx] = pixels[srcRow + x]
       }
-      Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+    return Triple(outW, outH, out)
+  }
+
+  fun applyExifOrientationToBitmap(bitmap: Bitmap, orientation: Int): Bitmap {
+    if (bitmap.width <= 0 || bitmap.height <= 0) return bitmap
+    val spec = resolveExifTransformSpec(orientation)
+    if (spec.isIdentity) return bitmap
+    return try {
+      val matrix = Matrix()
+      if (spec.scaleX != 1f || spec.scaleY != 1f) {
+        matrix.setScale(spec.scaleX, spec.scaleY)
+      }
+      if (spec.postRotateDegrees != 0f) {
+        matrix.postRotate(spec.postRotateDegrees)
+      }
+      val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+      if (rotated != null && rotated !== bitmap) {
+        try {
+          bitmap.recycle()
+        } catch (_: Throwable) {}
+        rotated
+      } else {
+        bitmap
+      }
     } catch (_: Throwable) {
       bitmap
     }
   }
 
+  fun applyExifOrientationIfNeeded(file: File, bitmap: Bitmap): Bitmap {
+    if (bitmap.width <= 0 || bitmap.height <= 0) return bitmap
+    val orientation = try {
+      val exif = ExifInterface(file.absolutePath)
+      exif.getAttributeInt(
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.ORIENTATION_NORMAL,
+      )
+    } catch (_: Throwable) {
+      ExifInterface.ORIENTATION_NORMAL
+    }
+    return applyExifOrientationToBitmap(bitmap, orientation)
+  }
+
+  fun applyExifOrientationIfNeeded(inputStream: InputStream, bitmap: Bitmap): Bitmap {
+    if (bitmap.width <= 0 || bitmap.height <= 0) return bitmap
+    val orientation = try {
+      val exif = ExifInterface(inputStream)
+      exif.getAttributeInt(
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.ORIENTATION_NORMAL,
+      )
+    } catch (_: Throwable) {
+      ExifInterface.ORIENTATION_NORMAL
+    }
+    return applyExifOrientationToBitmap(bitmap, orientation)
+  }
+
   /**
    * Decodes a thumbnail [Bitmap] from [file] with downsampling to prevent OOM on large camera photos,
-   * storing the decoded bitmap in the in-memory LRU cache.
+   * storing the decoded bitmap in the in-memory byte-bounded LRU cache.
    */
   fun decodeThumbnailBitmap(file: File, reqSizePx: Int = 360): Bitmap? {
     if (!file.exists() || !file.isFile) return null
     getCachedThumbnailBitmap(file, reqSizePx)?.let { return it }
 
+    val targetMaxPx = (reqSizePx * 2).coerceIn(240, 1024)
+
     if (VideoEditorEngine.isVideoFile(file)) {
       val retriever = MediaMetadataRetriever()
       return try {
         retriever.setDataSource(file.absolutePath)
-        val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        val rawFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+          val metaW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+          val metaH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+          val metaRot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+          val (dispW, dispH) = resolveVideoDisplayDimensions(metaW, metaH, metaRot)
+          val (dstW, dstH) = if (dispW > 0 && dispH > 0) {
+            val maxEdge = maxOf(dispW, dispH)
+            if (maxEdge > targetMaxPx) {
+              val scale = targetMaxPx.toFloat() / maxEdge.toFloat()
+              (dispW * scale).roundToInt().coerceAtLeast(32) to (dispH * scale).roundToInt().coerceAtLeast(32)
+            } else {
+              dispW to dispH
+            }
+          } else {
+            targetMaxPx to targetMaxPx
+          }
+          retriever.getScaledFrameAtTime(
+            0L,
+            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            dstW,
+            dstH,
+          ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } else {
+          retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        }
+
+        val frame = if (rawFrame != null && maxOf(rawFrame.width, rawFrame.height) > targetMaxPx) {
+          val scale = targetMaxPx.toFloat() / maxOf(rawFrame.width, rawFrame.height).toFloat()
+          val sw = (rawFrame.width * scale).roundToInt().coerceAtLeast(32)
+          val sh = (rawFrame.height * scale).roundToInt().coerceAtLeast(32)
+          val scaled = Bitmap.createScaledBitmap(rawFrame, sw, sh, true)
+          if (scaled != null && scaled !== rawFrame) {
+            try {
+              rawFrame.recycle()
+            } catch (_: Throwable) {}
+            scaled
+          } else {
+            rawFrame
+          }
+        } else {
+          rawFrame
+        }
+
         if (frame != null) {
           val key = thumbnailCacheKey(file, reqSizePx)
-          synchronized(thumbnailCacheLock) {
-            thumbnailCache[key] = frame
-          }
+          putCachedThumbnailBitmap(key, frame)
         }
         frame
       } catch (_: Throwable) {
@@ -3117,12 +3307,10 @@ object GalleryEngine {
     }
 
     return try {
-      val decoded = decodeOrientedBitmapFromFile(file, maxDimensionPx = (reqSizePx * 2).coerceAtLeast(360))
+      val decoded = decodeOrientedBitmapFromFile(file, maxDimensionPx = targetMaxPx)
       if (decoded != null) {
         val key = thumbnailCacheKey(file, reqSizePx)
-        synchronized(thumbnailCacheLock) {
-          thumbnailCache[key] = decoded
-        }
+        putCachedThumbnailBitmap(key, decoded)
       }
       decoded
     } catch (_: Throwable) {
@@ -3267,6 +3455,7 @@ object GalleryEngine {
 
   private val photoIndexCacheLock = Any()
   private val photoIndexCache = LinkedHashMap<String, GalleryPhotoIndexEntry>()
+  private var loadedIndexCachePath: String? = null
 
   /**
    * Returns the default persistent JSON cache file for Gallery OCR, barcode, and auto-tag indexing.
@@ -3302,6 +3491,7 @@ object GalleryEngine {
   fun clearPhotoIndexCache() {
     synchronized(photoIndexCacheLock) {
       photoIndexCache.clear()
+      loadedIndexCachePath = null
     }
   }
 
@@ -3317,32 +3507,38 @@ object GalleryEngine {
   private const val GALLERY_INDEX_CACHE_SCHEMA_VERSION = 3
 
   /**
-   * Loads persisted [GalleryPhotoIndexEntry] records from [cacheFile] on disk and merges them into
-   * the in-memory cache, pruning entries whose files no longer exist, have modified signatures, or
-   * were written by an older recognition pipeline schema version.
+   * Ensures [cacheFile] has been loaded into the in-memory [photoIndexCache] at least once,
+   * returning a thread-safe snapshot of all cached entries.
    */
-  fun loadIndexCacheFromDisk(cacheFile: File?): Map<String, GalleryPhotoIndexEntry> {
-    if (cacheFile == null || !cacheFile.exists() || !cacheFile.isFile) {
-      return getAllCachedPhotoIndices()
+  fun ensureIndexCacheLoaded(cacheFile: File?): Map<String, GalleryPhotoIndexEntry> {
+    synchronized(photoIndexCacheLock) {
+      if (cacheFile != null && loadedIndexCachePath != cacheFile.absolutePath) {
+        loadIndexCacheLocked(cacheFile)
+      }
+      return LinkedHashMap(photoIndexCache)
     }
+  }
+
+  private fun loadIndexCacheLocked(cacheFile: File?) {
+    if (cacheFile == null) return
+    loadedIndexCachePath = cacheFile.absolutePath
+    if (!cacheFile.exists() || !cacheFile.isFile) return
     try {
       val raw = cacheFile.readText(Charsets.UTF_8)
       if (raw.isNotBlank()) {
         val root = JSONObject(raw)
         val version = root.optInt("version", 1)
         if (version != GALLERY_INDEX_CACHE_SCHEMA_VERSION) {
-          return getAllCachedPhotoIndices()
+          return
         }
         val entriesArray = root.optJSONArray("entries")
         if (entriesArray != null) {
-          synchronized(photoIndexCacheLock) {
-            for (i in 0 until entriesArray.length()) {
-              val obj = entriesArray.optJSONObject(i) ?: continue
-              val parsed = GalleryPhotoIndexEntry.fromJson(obj) ?: continue
-              val file = File(parsed.path)
-              if (file.exists() && file.isFile && parsed.matchesSignature(file)) {
-                photoIndexCache[parsed.path] = parsed
-              }
+          for (i in 0 until entriesArray.length()) {
+            val obj = entriesArray.optJSONObject(i) ?: continue
+            val parsed = GalleryPhotoIndexEntry.fromJson(obj) ?: continue
+            val file = File(parsed.path)
+            if (file.exists() && file.isFile && parsed.matchesSignature(file)) {
+              photoIndexCache[parsed.path] = parsed
             }
           }
         }
@@ -3350,30 +3546,84 @@ object GalleryEngine {
     } catch (_: Throwable) {
       // Ignore corrupt cache file and rebuild on next pass
     }
-    return getAllCachedPhotoIndices()
   }
 
   /**
-   * Persists the provided [entries] map (or current in-memory index cache) to [cacheFile] on disk.
+   * Loads persisted [GalleryPhotoIndexEntry] records from [cacheFile] on disk and merges them into
+   * the in-memory cache, pruning entries whose files no longer exist, have modified signatures, or
+   * were written by an older recognition pipeline schema version.
+   */
+  fun loadIndexCacheFromDisk(cacheFile: File?): Map<String, GalleryPhotoIndexEntry> {
+    synchronized(photoIndexCacheLock) {
+      loadIndexCacheLocked(cacheFile)
+      return LinkedHashMap(photoIndexCache)
+    }
+  }
+
+  /**
+   * Thread-safely merges [entries] into the in-memory [photoIndexCache] and atomically persists
+   * the merged index cache to [cacheFile] via a temporary `.tmp` file rename.
    */
   fun saveIndexCacheToDisk(
     cacheFile: File?,
     entries: Map<String, GalleryPhotoIndexEntry> = getAllCachedPhotoIndices(),
   ) {
-    if (cacheFile == null) return
-    try {
-      cacheFile.parentFile?.mkdirs()
-      val arr = JSONArray()
-      for (entry in entries.values) {
-        arr.put(entry.toJson())
+    synchronized(photoIndexCacheLock) {
+      for ((path, entry) in entries) {
+        if (path.isNotBlank()) {
+          photoIndexCache[path] = entry
+        }
       }
-      val root = JSONObject().apply {
-        put("version", GALLERY_INDEX_CACHE_SCHEMA_VERSION)
-        put("entries", arr)
+      if (cacheFile == null) return
+      var tmpFile: File? = null
+      try {
+        val parent = cacheFile.parentFile ?: File(".")
+        parent.mkdirs()
+        val arr = JSONArray()
+        for (entry in photoIndexCache.values) {
+          arr.put(entry.toJson())
+        }
+        val root = JSONObject().apply {
+          put("version", GALLERY_INDEX_CACHE_SCHEMA_VERSION)
+          put("entries", arr)
+        }
+        val jsonBytes = root.toString().toByteArray(Charsets.UTF_8)
+        tmpFile = File(parent, "${cacheFile.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+        FileOutputStream(tmpFile).use { fos ->
+          fos.write(jsonBytes)
+          fos.flush()
+          try {
+            fos.fd.sync()
+          } catch (_: Throwable) {}
+        }
+        try {
+          Files.move(
+            tmpFile.toPath(),
+            cacheFile.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE,
+          )
+        } catch (_: Throwable) {
+          try {
+            Files.move(
+              tmpFile.toPath(),
+              cacheFile.toPath(),
+              StandardCopyOption.REPLACE_EXISTING,
+            )
+          } catch (_: Throwable) {
+            if (!tmpFile.renameTo(cacheFile)) {
+              tmpFile.copyTo(cacheFile, overwrite = true)
+              tmpFile.delete()
+            }
+          }
+        }
+        loadedIndexCachePath = cacheFile.absolutePath
+      } catch (_: Throwable) {
+        // Best-effort persistence
+        try {
+          tmpFile?.delete()
+        } catch (_: Throwable) {}
       }
-      cacheFile.writeText(root.toString(), Charsets.UTF_8)
-    } catch (_: Throwable) {
-      // Best-effort persistence
     }
   }
 
@@ -4404,18 +4654,20 @@ object GalleryEngine {
     if (file != null && file.exists() && file.isFile) {
       val pngHex = samplePngFileColorHex(file, normX, normY, radiusPx)
       if (pngHex != null) return pngHex
-      val decoded = try {
-        BitmapFactory.decodeFile(file.absolutePath)
-      } catch (_: Throwable) {
-        null
-      }
+      val decoded = decodeOrientedBitmapFromFile(file, maxDimensionPx = 1024)
       if (decoded != null && decoded.width > 0 && decoded.height > 0) {
-        return CameraEngine.sampleCenterRadiusColorHexFromBitmap(
-          bitmap = decoded,
-          normX = normX,
-          normY = normY,
-          radiusPx = radiusPx,
-        )
+        return try {
+          CameraEngine.sampleCenterRadiusColorHexFromBitmap(
+            bitmap = decoded,
+            normX = normX,
+            normY = normY,
+            radiusPx = radiusPx,
+          )
+        } finally {
+          try {
+            decoded.recycle()
+          } catch (_: Throwable) {}
+        }
       }
     }
     return CameraEngine.sampleSyntheticFocusColorHex(normX, normY)

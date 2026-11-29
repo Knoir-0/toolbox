@@ -21,6 +21,7 @@ import com.example.toolbox.ui.main.SCREEN_RECORDER_QUICK_ACTION_START_BOTH
 import com.example.toolbox.ui.main.SCREEN_RECORDER_QUICK_ACTION_START_DEVICE
 import com.example.toolbox.ui.main.SCREEN_RECORDER_QUICK_ACTION_START_MIC
 import com.example.toolbox.ui.main.EXTRA_AUDIO_RECORDER_QUICK_ACTION
+import com.example.toolbox.ui.main.EXTRA_SCREEN_RECORDER_QUICK_ACTION
 import com.example.toolbox.ui.main.EXTRA_CALENDAR_DATE_KEY
 import com.example.toolbox.ui.main.EXTRA_CALENDAR_OPEN_ADD_EVENT
 import com.example.toolbox.ui.main.EXTRA_CALENDAR_OPEN_EVENT_ID
@@ -260,7 +261,10 @@ class MainActivity : ComponentActivity() {
       hasElementsNavigationExtras -> parsedTool ?: Tool.ELEMENTS
       else -> parsedTool
     }
-    if ((resolvedTool != null || parsedFolder != null) && (incomingFile == null || resolvedTool == Tool.NOTES)) {
+    if (savedInstanceState == null &&
+      (resolvedTool != null || parsedFolder != null) &&
+      (incomingFile == null || resolvedTool == Tool.NOTES)
+    ) {
       val existingTask = findExistingStandaloneAppTask(
         context = this,
         targetTool = resolvedTool,
@@ -268,16 +272,16 @@ class MainActivity : ComponentActivity() {
         excludeTaskId = taskId,
       )
       if (existingTask != null) {
-        applyIncomingToolActions(
-          intent = intent,
-          targetTool = resolvedTool,
-          incomingFile = incomingFile,
-          expandMusicPlayer = expandMusicPlayer,
-          notesQuickCaptureMode = notesQuickCaptureMode,
-          todoQuickActionMode = todoQuickActionMode,
-        )
         try {
           existingTask.moveToFront()
+          applyIncomingToolActions(
+            intent = intent,
+            targetTool = resolvedTool,
+            incomingFile = incomingFile,
+            expandMusicPlayer = expandMusicPlayer,
+            notesQuickCaptureMode = notesQuickCaptureMode,
+            todoQuickActionMode = todoQuickActionMode,
+          )
           finishAndRemoveTask()
           return
         } catch (_: Exception) {
@@ -288,15 +292,17 @@ class MainActivity : ComponentActivity() {
     standaloneToolState.value = resolvedTool
     initialFileState.value = incomingFile?.takeIf { it.isFile }
     initialFolderState.value = parsedFolder
-    expandMusicPlayerState.value = expandMusicPlayer
-    applyIncomingToolActions(
-      intent = intent,
-      targetTool = resolvedTool,
-      incomingFile = incomingFile,
-      expandMusicPlayer = expandMusicPlayer,
-      notesQuickCaptureMode = notesQuickCaptureMode,
-      todoQuickActionMode = todoQuickActionMode,
-    )
+    expandMusicPlayerState.value = if (savedInstanceState == null) expandMusicPlayer else false
+    if (savedInstanceState == null) {
+      applyIncomingToolActions(
+        intent = intent,
+        targetTool = resolvedTool,
+        incomingFile = incomingFile,
+        expandMusicPlayer = expandMusicPlayer,
+        notesQuickCaptureMode = notesQuickCaptureMode,
+        todoQuickActionMode = todoQuickActionMode,
+      )
+    }
     syncStandaloneTaskDescription(
       activity = this,
       standaloneTool = resolvedTool,
@@ -455,6 +461,9 @@ class MainActivity : ComponentActivity() {
             if (audioRecorderQuickAction != null) {
               putExtra(EXTRA_AUDIO_RECORDER_QUICK_ACTION, audioRecorderQuickAction)
             }
+            if (screenRecorderQuickAction != null) {
+              putExtra(EXTRA_SCREEN_RECORDER_QUICK_ACTION, screenRecorderQuickAction)
+            }
             if (plantScheduleMonth != null) {
               putExtra(EXTRA_PLANT_SCHEDULE_MONTH, plantScheduleMonth)
             }
@@ -498,13 +507,13 @@ class MainActivity : ComponentActivity() {
     }
     setIntent(intent)
     initialFileState.value = incomingFile?.takeIf { it.isFile }
+    expandMusicPlayerState.value = expandMusicPlayer
     if (parsedFolder != null) {
       initialFolderState.value = parsedFolder
       standaloneToolState.value = parsedTool ?: Tool.FILES
     } else if (expandMusicPlayer) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.MUSIC
-      expandMusicPlayerState.value = true
     } else if (notesQuickCaptureMode != null || hasNotesNavigationExtras) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.NOTES
@@ -514,6 +523,9 @@ class MainActivity : ComponentActivity() {
     } else if (audioRecorderQuickAction != null) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.AUDIO_RECORDER
+    } else if (screenRecorderQuickAction != null) {
+      initialFolderState.value = null
+      standaloneToolState.value = parsedTool ?: Tool.SCREEN_RECORDER
     } else if (plantScheduleMonth != null || plantScheduleOpenSearch) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.PLANT_SCHEDULE

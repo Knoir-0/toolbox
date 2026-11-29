@@ -231,4 +231,28 @@ class CalculatorEngineTest {
       CalculatorEngine.resolveFamousConstantSubtextForExpression("123"),
     )
   }
+
+  @Test
+  fun scientificNotation_adjacentIdentifiers_prefixBinding_andIntegralEndpoints_evaluateAccurately() {
+    // 1. Scientific notation output ("1e+12", "1e-07") must NOT re-parse 'e' as Euler's 2.71828...
+    val tenPow12Str = CalculatorEngine.formatResult(CalculatorEngine.evaluate("10^12"))
+    assertEquals(1e12 + 1.0, CalculatorEngine.evaluate("$tenPow12Str+1"), 1.0)
+    assertEquals(1e-7, CalculatorEngine.evaluate("1e-07"), 1e-15)
+    assertEquals(2.0 * Math.E, CalculatorEngine.evaluate("2e"), 1e-9)
+
+    // 2. Adjacent constants, functions, and variable x split cleanly for implicit multiplication
+    assertEquals(Math.PI * Math.E, CalculatorEngine.evaluate("πe"), 1e-9)
+    assertEquals(Math.PI * 0.5, CalculatorEngine.evaluate("πsin(30)", isDegreeMode = true), 1e-9)
+    assertEquals(1.0, CalculatorEngine.evaluateAtOrNull("sin(πx)", 0.5, isDegreeMode = false)!!, 1e-9)
+
+    // 3. Parenthesis-less prefix calls bind tighter than + and *
+    assertEquals(4.0, CalculatorEngine.evaluate("√9+1"), 1e-9)
+    assertEquals(6.0, CalculatorEngine.evaluate("√4×3"), 1e-9)
+
+    // 4. compileFunctionOrNull rejects unknown functions even after domain errors, and definiteIntegral clamps endpoints
+    org.junit.Assert.assertNull(CalculatorEngine.compileFunctionOrNull("sqrt(-x) + unknownFn(x)"))
+    val integral = CalculatorEngine.definiteIntegral("sqrt(1-x)", 0.1, 1.0)
+    org.junit.Assert.assertNotNull("definiteIntegral(sqrt(1-x), 0.1, 1.0) must not fail with endpoint NaN", integral)
+    assertEquals((2.0 / 3.0) * Math.pow(0.9, 1.5), integral!!, 1e-3)
+  }
 }

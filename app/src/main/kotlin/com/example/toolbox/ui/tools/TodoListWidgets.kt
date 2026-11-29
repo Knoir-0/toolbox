@@ -524,7 +524,8 @@ object TodoListWidgets {
     if (task.notes.isNotBlank()) {
       parts.add(task.notes.trim().replace("\n", " "))
     } else if (task.subtasks.isNotEmpty()) {
-      val preview = task.subtasks.joinToString(" • ") { sub ->
+      val flattened = flattenTodoSubTasks(task.subtasks)
+      val preview = flattened.joinToString(" • ") { (sub, _) ->
         val mark = if (sub.isCompleted) "✓" else "○"
         "$mark ${sub.title}"
       }
@@ -538,9 +539,10 @@ object TodoListWidgets {
    * has no subtasks.
    */
   fun formatSubtaskBadgeText(task: TodoItem): String? {
-    if (task.subtasks.isEmpty()) return null
-    val completed = task.subtasks.count { it.isCompleted }
-    return "$completed/${task.subtasks.size}"
+    val flattened = flattenTodoSubTasks(task.subtasks)
+    if (flattened.isEmpty()) return null
+    val completed = flattened.count { it.subtask.isCompleted }
+    return "$completed/${flattened.size}"
   }
 
   /**
@@ -586,6 +588,7 @@ object TodoListWidgets {
       }
       TodoNotificationHelper.syncTaskAlarms(context, nextSnapshot.tasks)
       updateAllWidgets(context)
+      CalendarWidgets.updateAllWidgets(context)
     }
 
     return nextSnapshot
@@ -631,6 +634,7 @@ object TodoListWidgets {
       }
       TodoNotificationHelper.syncTaskAlarms(context, restored.tasks)
       updateAllWidgets(context)
+      CalendarWidgets.updateAllWidgets(context)
     }
 
     return restored
@@ -676,6 +680,7 @@ object TodoListWidgets {
       }
       TodoNotificationHelper.syncTaskAlarms(context, restored.tasks)
       updateAllWidgets(context)
+      CalendarWidgets.updateAllWidgets(context)
     }
 
     return restored

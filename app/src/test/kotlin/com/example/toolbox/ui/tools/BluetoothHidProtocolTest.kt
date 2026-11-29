@@ -239,4 +239,19 @@ class BluetoothHidProtocolTest {
     assertEquals("Demo Remote (HID Simulator)", connected.device.name)
     assertEquals(BluetoothRemoteViewModel.DEMO_DEVICE_ADDRESS, connected.device.address)
   }
+
+  @Test
+  fun splitMouseMovement_handlesExtremeIntBoundsWithoutOverflow_andKeyMapNormalizesSmartQuotes() {
+    val minSteps = HidProtocol.splitMouseMovement(Int.MIN_VALUE, 0)
+    assertTrue(minSteps.isNotEmpty())
+    assertTrue(minSteps.all { (dx, dy) -> dx in -127..127 && dy in -127..127 })
+
+    val maxSteps = HidProtocol.splitMouseMovement(Int.MAX_VALUE, Int.MIN_VALUE)
+    assertTrue(maxSteps.isNotEmpty())
+    assertTrue(maxSteps.all { (dx, dy) -> dx in -127..127 && dy in -127..127 })
+
+    // Smart curly apostrophes/quotes normalize to standard US HID strokes
+    assertEquals(HidKeyMap.strokeFor('\''), HidKeyMap.strokeFor('’'))
+    assertEquals(HidKeyMap.strokeFor('"'), HidKeyMap.strokeFor('”'))
+  }
 }

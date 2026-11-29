@@ -540,6 +540,16 @@ val ACCENT_PRESET_COLORS = listOf(
   ColorPreset("Gold", "#FFA000", Color(0xFFFFA000)),
 )
 
+internal fun resolveInitialCustomHexInput(pref: String?): String {
+  if (pref.isNullOrBlank()) return ""
+  return if (parseHexColor(pref) != null) pref else ""
+}
+
+internal fun sanitizeCustomHexFieldInput(input: String): String {
+  if (input.isEmpty()) return ""
+  return if (input.startsWith("#")) input else "#$input"
+}
+
 const val GITHUB_NEW_ISSUE_URL = "https://github.com/Knoir-0/toolbox/issues/new"
 const val GITHUB_REPORT_BUG_URL = GITHUB_NEW_ISSUE_URL
 const val GITHUB_REQUEST_FEATURE_URL = GITHUB_NEW_ISSUE_URL
@@ -2056,17 +2066,11 @@ fun SettingsScreen(
   }
 
   var customHexInput by rememberSaveable(themeColor) {
-    mutableStateOf(
-      if (themeColor != DEFAULT_THEME_COLOR_SYSTEM && !isMusicPlayerThemeColorSetting(themeColor)) {
-        themeColor
-      } else {
-        ""
-      }
-    )
+    mutableStateOf(resolveInitialCustomHexInput(themeColor))
   }
 
   var customAccentHexInput by rememberSaveable(accentColor) {
-    mutableStateOf(if (!isAutoAccentColorSetting(accentColor)) accentColor else "")
+    mutableStateOf(resolveInitialCustomHexInput(accentColor))
   }
 
   val scrollState = rememberScrollState()
@@ -3381,7 +3385,7 @@ fun SettingsScreen(
               OutlinedTextField(
                 value = customHexInput,
                 onValueChange = { input ->
-                  val sanitized = if (input.startsWith("#")) input else "#$input"
+                  val sanitized = sanitizeCustomHexFieldInput(input)
                   customHexInput = sanitized
                   val parsed = parseHexColor(sanitized)
                   if (parsed != null) {
@@ -3454,14 +3458,19 @@ fun SettingsScreen(
         defaultAutoAccentColor
       }
     }
+    val activeMusicAccentOption = remember(accentColor) {
+      MusicPlayerColorOption.fromPrefValue(accentColor)
+    }
     val activeAccentPreset = ACCENT_PRESET_COLORS.find { it.hex.equals(accentColor, ignoreCase = true) }
     val accentColorSummary = when {
       activeAutoHarmony != null -> activeAutoHarmony.label
+      activeMusicAccentOption != null -> activeMusicAccentOption.label
       activeAccentPreset != null -> "${activeAccentPreset.name} (${activeAccentPreset.hex})"
       else -> "Custom ($accentColor)"
     }
     val activeAccentColorBadge = when {
       activeAutoHarmony != null -> activeAutoHarmonyColor
+      activeMusicAccentOption != null -> activeMusicAccentOption.resolveColor(currentMusicPalette)
       else -> parseHexColor(accentColor) ?: defaultAutoAccentColor
     }
 
@@ -3869,7 +3878,7 @@ fun SettingsScreen(
               OutlinedTextField(
                 value = customAccentHexInput,
                 onValueChange = { input ->
-                  val sanitized = if (input.startsWith("#")) input else "#$input"
+                  val sanitized = sanitizeCustomHexFieldInput(input)
                   customAccentHexInput = sanitized
                   val parsed = parseHexColor(sanitized)
                   if (parsed != null) {
@@ -5181,15 +5190,8 @@ fun SettingsScreen(
           if (imported) {
             val restoredThemeColor = preferencesRepository.getThemeColor()
             val restoredAccentColor = preferencesRepository.getAccentColor()
-            customHexInput = if (
-              restoredThemeColor != DEFAULT_THEME_COLOR_SYSTEM &&
-              !isMusicPlayerThemeColorSetting(restoredThemeColor)
-            ) {
-              restoredThemeColor
-            } else {
-              ""
-            }
-            customAccentHexInput = if (!isAutoAccentColorSetting(restoredAccentColor)) restoredAccentColor else ""
+            customHexInput = resolveInitialCustomHexInput(restoredThemeColor)
+            customAccentHexInput = resolveInitialCustomHexInput(restoredAccentColor)
             AccentHarmonyOption.fromPrefValue(restoredAccentColor, darkTheme = isDarkTheme)?.let { restoredHarmony ->
               selectedHarmonyMode = restoredHarmony.harmonyMode
             }

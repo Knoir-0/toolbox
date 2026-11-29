@@ -39,6 +39,7 @@ import com.example.toolbox.ui.main.THEME_COLOR_MUSIC_ACCENT
 import com.example.toolbox.ui.main.THEME_COLOR_MUSIC_DOMINANT
 import com.example.toolbox.ui.main.THEME_COLOR_MUSIC_PLAYER
 import com.example.toolbox.ui.main.THEME_COLOR_MUSIC_SECONDARY
+import com.example.toolbox.ui.main.THEME_COLOR_STARS_SIGN
 import com.example.toolbox.ui.main.ThemeMode
 import com.example.toolbox.ui.main.Tool
 import com.example.toolbox.ui.main.ToolCategory
@@ -62,6 +63,7 @@ import com.example.toolbox.ui.theme.isMusicPlayerThemeColorSetting
 import com.example.toolbox.ui.theme.parseHexColor
 import com.example.toolbox.ui.theme.resolveEffectiveAccentColor
 import com.example.toolbox.ui.theme.resolveMusicPlayerHarmonyOption
+import com.example.toolbox.ui.theme.resolveToolboxColorScheme
 import junit.framework.TestCase.assertEquals
 import junit.framework.TestCase.assertFalse
 import junit.framework.TestCase.assertNotNull
@@ -2348,5 +2350,71 @@ class SettingsScreenTest {
       GoodWidgets.clearInMemoryStateForTesting()
       NavigationPreferencesBridge.hexagonIconButtons = false
     }
+  }
+
+  @Test
+  fun resolveToolboxColorScheme_supportsMusicPlayerColorOptionAccentPreferences() {
+    val sampleTrack = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS[0]
+    val samplePalette = MusicPlayerEngine.resolveTrackPalette(sampleTrack)
+
+    // 1. Dominant media accent with default harmony
+    val lightDominantScheme = resolveToolboxColorScheme(
+      context = null,
+      darkTheme = false,
+      themeColor = "#00668B",
+      accentColor = ACCENT_COLOR_MUSIC_PLAYER,
+      musicPlayerThemeEnabled = false,
+      isMusicPlaying = false,
+      musicPalette = samplePalette,
+    )
+    val expectedLightAccent = calculateAccentHarmonyColor(
+      samplePalette.dominantColor,
+      resolveMusicPlayerHarmonyOption(ACCENT_COLOR_MUSIC_PLAYER, darkTheme = false),
+    )
+    assertEquals(createTertiaryTokens(expectedLightAccent, darkTheme = false).tertiary, lightDominantScheme.tertiary)
+
+    // 2. Vibrant artwork accent with explicit Triadic harmony in dark theme
+    val triadicMusicAccentPref = buildMusicPlayerAccentPrefValue(
+      musicOption = MusicPlayerColorOption.ACCENT,
+      harmonyOption = AccentHarmonyOption.TRIADIC,
+    )
+    val darkTriadicScheme = resolveToolboxColorScheme(
+      context = null,
+      darkTheme = true,
+      themeColor = "#00668B",
+      accentColor = triadicMusicAccentPref,
+      musicPlayerThemeEnabled = false,
+      isMusicPlaying = false,
+      musicPalette = samplePalette,
+    )
+    val expectedDarkAccent = calculateAccentHarmonyColor(
+      samplePalette.accentColor,
+      AccentHarmonyOption.TRIADIC,
+    )
+    assertEquals(createTertiaryTokens(expectedDarkAccent, darkTheme = true).tertiary, darkTriadicScheme.tertiary)
+  }
+
+  @Test
+  fun customHexFieldHelpers_hideSentinelStringsAndAllowEmptyClearing() {
+    // Sentinel theme and accent strings must never populate custom hex text fields
+    assertEquals("", resolveInitialCustomHexInput(THEME_COLOR_STARS_SIGN))
+    assertEquals("", resolveInitialCustomHexInput(THEME_COLOR_MUSIC_PLAYER))
+    assertEquals("", resolveInitialCustomHexInput(THEME_COLOR_MUSIC_DOMINANT))
+    assertEquals("", resolveInitialCustomHexInput(THEME_COLOR_MUSIC_SECONDARY))
+    assertEquals("", resolveInitialCustomHexInput(THEME_COLOR_MUSIC_ACCENT))
+    assertEquals("", resolveInitialCustomHexInput("MUSIC_PLAYER_ACCENT:AUTO_TRIADIC"))
+    assertEquals("", resolveInitialCustomHexInput(DEFAULT_THEME_COLOR_SYSTEM))
+    assertEquals("", resolveInitialCustomHexInput(DEFAULT_ACCENT_COLOR_AUTO))
+    assertEquals("", resolveInitialCustomHexInput(null))
+
+    // Valid hex colors populate the custom hex field cleanly
+    assertEquals("#00668B", resolveInitialCustomHexInput("#00668B"))
+    assertEquals("#E65100", resolveInitialCustomHexInput("#E65100"))
+
+    // Clearing the text field to empty stays "" instead of forcing "#"
+    assertEquals("", sanitizeCustomHexFieldInput(""))
+    assertEquals("#", sanitizeCustomHexFieldInput("#"))
+    assertEquals("#8E66A6", sanitizeCustomHexFieldInput("8E66A6"))
+    assertEquals("#8E66A6", sanitizeCustomHexFieldInput("#8E66A6"))
   }
 }

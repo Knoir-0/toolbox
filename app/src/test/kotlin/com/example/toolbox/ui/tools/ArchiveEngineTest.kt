@@ -366,4 +366,80 @@ class ArchiveEngineTest {
     assertEquals("Initial secret 1", ArchiveEngine.readEntryText(zipFile, "one.txt"))
     assertEquals("Added secret 2", ArchiveEngine.readEntryText(zipFile, "Sub/renamed.txt"))
   }
+
+  @Test
+  fun tarMultiByteAndLongPaths_selfInclusion_flatCollisions_andZeroByteZipCrypto_workCorrectly() {
+    val srcDir = File(tempFolder.root, "tar_src").apply { mkdirs() }
+    val cjkName = "日本語のドキュメント_テストファイル名_長い名前_サンプルデータ_アーカイブ検証用ファイル_12345.txt"
+    File(srcDir, cjkName).writeText("CJK payload")
+
+    val deepDir = File(srcDir, "very_long_directory_segment_alpha_0123456789/very_long_directory_segment_beta_0123456789/very_long_directory_segment_gamma_0123456789").apply {
+      mkdirs()
+    }
+    File(deepDir, "deep_leaf_1.txt").writeText("Leaf One")
+    File(deepDir, "deep_leaf_2.txt").writeText("Leaf Two")
+
+    val tarFile = File(tempFolder.root, "unicode_long.tar")
+    val createTar = ArchiveEngine.createArchive(
+      sourceFiles = srcDir.listFiles()!!.toList(),
+      outputFile = tarFile,
+      format = ArchiveFormat.TAR,
+    )
+    assertTrue(createTar.success)
+
+    val extractDir = File(tempFolder.root, "tar_out").apply { mkdirs() }
+    val extractRes = ArchiveEngine.extractAll(tarFile, extractDir)
+    assertTrue(extractRes.success)
+    assertEquals("CJK payload", File(extractDir, cjkName).readText())
+    assertEquals(
+      "Leaf One",
+      File(extractDir, "very_long_directory_segment_alpha_0123456789/very_long_directory_segment_beta_0123456789/very_long_directory_segment_gamma_0123456789/deep_leaf_1.txt").readText(),
+    )
+    assertEquals(
+      "Leaf Two",
+      File(extractDir, "very_long_directory_segment_alpha_0123456789/very_long_directory_segment_beta_0123456789/very_long_directory_segment_gamma_0123456789/deep_leaf_2.txt").readText(),
+    )
+
+    // Self-inclusion guard when output zip lives inside source directory
+    val selfDir = File(tempFolder.root, "self_dir").apply { mkdirs() }
+    File(selfDir, "inside.txt").writeText("hello")
+    val selfZip = File(selfDir, "bundle.zip").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+    assertTrue(ArchiveEngine.createArchive(listOf(selfDir), selfZip, ArchiveFormat.ZIP).success)
+    val selfEntries = ArchiveEngine.readArchive(selfZip).getOrThrow().allEntries
+    assertFalse("Archive must never embed itself", selfEntries.any { it.name == "bundle.zip" || it.archivePath.endsWith("/bundle.zip") })
+
+    // Flattened extraction deduplicates colliding leaf filenames
+    val colDir = File(tempFolder.root, "col_src").apply { mkdirs() }
+    File(colDir, "a").apply { mkdirs() }.let { File(it, "config.json").writeText("A") }
+    File(colDir, "b").apply { mkdirs() }.let { File(it, "config.json").writeText("B") }
+    val colZip = File(tempFolder.root, "col.zip")
+    ArchiveEngine.createArchive(colDir.listFiles()!!.toList(), colZip, ArchiveFormat.ZIP)
+    val flatOut = File(tempFolder.root, "flat_out").apply { mkdirs() }
+    val colEntries = ArchiveEngine.readArchive(colZip).getOrThrow().allEntries.filter { !it.isDirectory }.map { it.archivePath }.toSet()
+    assertTrue(ArchiveEngine.extractEntries(colZip, colEntries, flatOut, preservePaths = false, overwrite = true).success)
+    val extractedFiles = flatOut.listFiles()!!.filter { it.isFile }
+    assertEquals("Expected both colliding config.json files to be preserved on flattened extract", 2, extractedFiles.size)
+
+    // 0-byte first entry in ZipCrypto archive must NOT cause false-positive wrong-password matches
+    val zcDir = File(tempFolder.root, "zc_src").apply { mkdirs() }
+    val emptyGitkeep = File(zcDir, ".gitkeep").apply { writeBytes(ByteArray(0)) }
+    val realSecret = File(zcDir, "secret.txt").apply { writeText("top secret payload 12345") }
+    val zcZip = File(tempFolder.root, "zc.zip")
+    assertTrue(
+      ArchiveEngine.createArchive(
+        sourceFiles = listOf(emptyGitkeep, realSecret),
+        outputFile = zcZip,
+        format = ArchiveFormat.ZIP,
+        password = "correct_horse_battery",
+        encryptionMethod = ArchiveEncryptionMethod.ZIP_CRYPTO,
+      ).success
+    )
+    assertTrue(ArchiveEngine.verifyArchivePassword(zcZip, "correct_horse_battery").getOrThrow())
+    for (i in 0 until 64) {
+      assertFalse(
+        "Wrong password wrong_$i must not verify true",
+        ArchiveEngine.verifyArchivePassword(zcZip, "wrong_pw_$i").getOrThrow(),
+      )
+    }
+  }
 }

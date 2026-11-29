@@ -2763,6 +2763,16 @@ private fun CalendarEventEditorDialog(
     source?.startDay ?: defaultDay
   }
   var eventDay by remember { mutableStateOf(initialDay) }
+  // Track the end day separately so editing a multi-day event never collapses it onto its start day.
+  var endDay by remember(source, defaultDay) {
+    mutableStateOf(source?.endDay?.let { maxOf(initialDay, it) } ?: initialDay)
+  }
+  val updateEventDay: (CalendarDay) -> Unit = { newDay ->
+    if (newDay != eventDay) {
+      endDay = CalendarEngine.shiftEndDayPreservingSpan(eventDay, endDay, newDay)
+      eventDay = newDay
+    }
+  }
 
   val initialStartCal = remember(source, defaultDay, defaultStartHour) {
     Calendar.getInstance().apply {
@@ -2793,11 +2803,12 @@ private fun CalendarEventEditorDialog(
   val startMillis = remember(eventDay, isAllDay, startHour, startMinute) {
     if (isAllDay) eventDay.toStartOfDayMillis() else eventDay.withTime(startHour, startMinute)
   }
-  val endMillis = remember(eventDay, isAllDay, endHour, endMinute, startMillis) {
+  val endMillis = remember(eventDay, endDay, isAllDay, endHour, endMinute, startMillis) {
+    val safeEndDay = maxOf(eventDay, endDay)
     if (isAllDay) {
-      eventDay.toEndOfDayMillis()
+      safeEndDay.toEndOfDayMillis()
     } else {
-      eventDay.withTime(endHour, endMinute)
+      safeEndDay.withTime(endHour, endMinute)
     }
   }
 
@@ -3016,7 +3027,11 @@ private fun CalendarEventEditorDialog(
                 modifier = Modifier.size(16.dp),
               )
               Text(
-                text = "${eventDay.monthShortName} ${eventDay.dayOfMonth}, ${eventDay.year}",
+                text = if (endDay > eventDay) {
+                  "${eventDay.monthShortName} ${eventDay.dayOfMonth} – ${endDay.monthShortName} ${endDay.dayOfMonth}, ${endDay.year}"
+                } else {
+                  "${eventDay.monthShortName} ${eventDay.dayOfMonth}, ${eventDay.year}"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -3401,7 +3416,7 @@ private fun CalendarEventEditorDialog(
       intervalInputTestTag = "calendar_custom_recurrence_interval_input",
       onDismiss = { showCustomRecurrenceDialog = false },
       onConfirm = { customRule ->
-        eventDay = CustomRecurrenceEngine.firstMatchingDayOnOrAfter(eventDay, customRule)
+        updateEventDay(CustomRecurrenceEngine.firstMatchingDayOnOrAfter(eventDay, customRule))
         selectedCustomRecurrence = customRule
         selectedRecurrence = CalendarRecurrence.NONE
         showCustomRecurrenceDialog = false
@@ -3411,7 +3426,9 @@ private fun CalendarEventEditorDialog(
 
   if (showDatePicker) {
     val datePickerState = rememberDatePickerState(
-      initialSelectedDateMillis = eventDay.toStartOfDayMillis(),
+      // Material 3 DatePicker interprets millis as UTC; local midnight would select the previous
+      // day in UTC+ timezones.
+      initialSelectedDateMillis = CalendarEngine.calendarDayToDatePickerUtcMillis(eventDay),
     )
     DatePickerDialog(
       onDismissRequest = { showDatePicker = false },
@@ -3420,14 +3437,7 @@ private fun CalendarEventEditorDialog(
         TextButton(
           onClick = {
             datePickerState.selectedDateMillis?.let { utcMillis ->
-              val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                timeInMillis = utcMillis
-              }
-              eventDay = CalendarDay(
-                year = utcCal.get(Calendar.YEAR),
-                month = utcCal.get(Calendar.MONTH) + 1,
-                dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH),
-              )
+              updateEventDay(CalendarEngine.datePickerUtcMillisToCalendarDay(utcMillis))
             }
             showDatePicker = false
           },
@@ -3563,7 +3573,7 @@ private fun CalendarEventEditorDialog(
               color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-              text = "Choose when this event finishes on ${eventDay.monthShortName} ${eventDay.dayOfMonth}",
+              text = "Choose when this event finishes on ${endDay.monthShortName} ${endDay.dayOfMonth}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

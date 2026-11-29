@@ -2,6 +2,7 @@ package com.example.toolbox.ui.tools
 
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 /**
@@ -225,22 +226,34 @@ object HidProtocol {
 
   fun emptyGamepadReport(): ByteArray = ByteArray(GAMEPAD_REPORT_SIZE)
 
+  private const val MAX_MOUSE_SPLIT_STEPS: Int = 512
+  private const val MAX_MOUSE_TOTAL_DELTA: Long = MAX_MOUSE_SPLIT_STEPS * 127L
+
   /**
    * Splits an arbitrarily large relative movement into a list of (dx, dy) steps that each
-   * fit within the signed 8-bit range of a single mouse report.
+   * fit within the signed 8-bit range (`-127..127`) of a single mouse report, using
+   * overflow-safe [Long] arithmetic and a bounded maximum step count.
    */
   fun splitMouseMovement(dx: Int, dy: Int): List<Pair<Int, Int>> {
     if (dx == 0 && dy == 0) return emptyList()
-    val steps = maxOf((abs(dx) + 126) / 127, (abs(dy) + 126) / 127, 1)
+    val clampedX = dx.toLong().coerceIn(-MAX_MOUSE_TOTAL_DELTA, MAX_MOUSE_TOTAL_DELTA)
+    val clampedY = dy.toLong().coerceIn(-MAX_MOUSE_TOTAL_DELTA, MAX_MOUSE_TOTAL_DELTA)
+    val steps = maxOf(
+      (abs(clampedX) + 126L) / 127L,
+      (abs(clampedY) + 126L) / 127L,
+      1L,
+    ).toInt()
     val result = ArrayList<Pair<Int, Int>>(steps)
-    var sentX = 0
-    var sentY = 0
+    var sentX = 0L
+    var sentY = 0L
     for (i in 1..steps) {
-      val targetX = (dx.toDouble() * i / steps).roundToInt()
-      val targetY = (dy.toDouble() * i / steps).roundToInt()
-      result += (targetX - sentX) to (targetY - sentY)
-      sentX = targetX
-      sentY = targetY
+      val targetX = (clampedX.toDouble() * i / steps).roundToLong()
+      val targetY = (clampedY.toDouble() * i / steps).roundToLong()
+      val stepX = (targetX - sentX).coerceIn(-127L, 127L).toInt()
+      val stepY = (targetY - sentY).coerceIn(-127L, 127L).toInt()
+      result += stepX to stepY
+      sentX += stepX
+      sentY += stepY
     }
     return result
   }
@@ -324,17 +337,26 @@ object HidKeyMap {
     ':' to 0x33, '"' to 0x34, '~' to 0x35, '<' to 0x36, '>' to 0x37, '?' to 0x38,
   )
 
+  private fun normalizeChar(c: Char): Char = when (c) {
+    '\u2018', '\u2019', '\u201B', '\u02BC' -> '\''
+    '\u201C', '\u201D', '\u201E', '\u201F' -> '"'
+    else -> c
+  }
+
   /** Returns the key stroke for [c], or null if the character can't be typed on a US keyboard. */
-  fun strokeFor(c: Char): HidKeyStroke? = when (c) {
-    in 'a'..'z' -> HidKeyStroke(0x04 + (c - 'a'))
-    in 'A'..'Z' -> HidKeyStroke(0x04 + (c - 'A'), SHIFT)
-    in '1'..'9' -> HidKeyStroke(0x1E + (c - '1'))
-    '0' -> HidKeyStroke(0x27)
-    ' ' -> HidKeyStroke(HidKey.SPACE)
-    '\n' -> HidKeyStroke(HidKey.ENTER)
-    '\t' -> HidKeyStroke(HidKey.TAB)
-    else -> unshiftedSymbols[c]?.let { HidKeyStroke(it) }
-      ?: shiftedSymbols[c]?.let { HidKeyStroke(it, SHIFT) }
+  fun strokeFor(c: Char): HidKeyStroke? {
+    val normalized = normalizeChar(c)
+    return when (normalized) {
+      in 'a'..'z' -> HidKeyStroke(0x04 + (normalized - 'a'))
+      in 'A'..'Z' -> HidKeyStroke(0x04 + (normalized - 'A'), SHIFT)
+      in '1'..'9' -> HidKeyStroke(0x1E + (normalized - '1'))
+      '0' -> HidKeyStroke(0x27)
+      ' ' -> HidKeyStroke(HidKey.SPACE)
+      '\n' -> HidKeyStroke(HidKey.ENTER)
+      '\t' -> HidKeyStroke(HidKey.TAB)
+      else -> unshiftedSymbols[normalized]?.let { HidKeyStroke(it) }
+        ?: shiftedSymbols[normalized]?.let { HidKeyStroke(it, SHIFT) }
+    }
   }
 
   /**

@@ -501,4 +501,59 @@ class ImageEditorEngineTest {
       tempFile.delete()
     }
   }
+
+  @Test
+  fun updateCropWithHandle_insideDragWithFloatSpanAboveOne_doesNotThrow() {
+    val drifted = NormalizedRect(left = 0f, top = 0f, right = 1.00001f, bottom = 1.00001f)
+    val moved = updateCropWithHandle(drifted, CropHandle.INSIDE, deltaX = 0.2f, deltaY = -0.3f)
+    assertEquals(0f, moved.left, 1e-6f)
+    assertEquals(0f, moved.top, 1e-6f)
+    assertEquals(drifted.width, moved.width, 1e-6f)
+    assertEquals(drifted.height, moved.height, 1e-6f)
+
+    val wide = NormalizedRect(left = 0.1f, top = 0.2f, right = 1.10001f, bottom = 0.5f)
+    val movedWide = updateCropWithHandle(wide, CropHandle.INSIDE, deltaX = 0.05f, deltaY = 0.1f)
+    assertEquals(0f, movedWide.left, 1e-6f)
+    assertEquals(0.3f, movedWide.top, 1e-5f)
+  }
+
+  @Test
+  fun annotationTextSize_isProportionalToImageHeight_matchingPreviewScale() {
+    val fontSp = 24f
+    // Preview canvas 600 px tall uses fontSizeSp * (600 / 600)
+    assertEquals(24f, annotationTextSizePx(fontSp, 600f), 1e-4f)
+    val small = annotationTextSizePx(fontSp, 480f)
+    val large = annotationTextSizePx(fontSp, 3840f)
+    // Text occupies the same fraction of the image height regardless of resolution
+    assertEquals(small / 480f, large / 3840f, 1e-6f)
+    assertEquals(fontSp / ANNOTATION_REFERENCE_HEIGHT, large / 3840f, 1e-6f)
+    // Width no longer influences size (old code used max(width, height) / 1000 * 1.8)
+    assertEquals(annotationScaleForHeight(1000f) * 2f, annotationScaleForHeight(2000f), 1e-6f)
+    assertEquals(0f, annotationScaleForHeight(0f), 0f)
+  }
+
+  @Test
+  fun writeImageMetadata_skipsRawTrailerForWebp() {
+    val webp = Files.createTempFile("test_image_meta_", ".webp").toFile()
+    val png = Files.createTempFile("test_image_meta_", ".png").toFile()
+    try {
+      val bytes = ByteArray(96) { (it * 7).toByte() }
+      webp.writeBytes(bytes)
+      png.writeBytes(bytes)
+      val meta = ImageMetadata(title = "Sunset", artist = "Jane").sanitized()
+
+      assertFalse(ImageMetadataOperations.supportsRawTrailer(webp))
+      assertTrue(ImageMetadataOperations.supportsRawTrailer(png))
+
+      assertTrue(ImageMetadataOperations.writeImageMetadata(webp, meta))
+      assertEquals(bytes.toList(), webp.readBytes().toList())
+
+      assertTrue(ImageMetadataOperations.writeImageMetadata(png, meta))
+      assertTrue(png.length() > bytes.size)
+      assertEquals(meta, ImageMetadataOperations.readImageMetadata(png))
+    } finally {
+      webp.delete()
+      png.delete()
+    }
+  }
 }

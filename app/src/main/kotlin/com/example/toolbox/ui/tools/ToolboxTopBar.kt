@@ -535,11 +535,13 @@ fun ToolboxViewModeCycleButton(
   gridContentDescription: String = "$columnsPerRow per row",
   tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
-  val coercedColumns = columnsPerRow.coerceIn(minColumns, maxColumns)
+  val safeMin = minColumns.coerceAtLeast(1)
+  val safeMax = maxColumns.coerceAtLeast(safeMin)
+  val coercedColumns = columnsPerRow.coerceIn(safeMin, safeMax)
   val cycleViewMode = {
     if (isListView) {
-      onSelectGridColumns(minColumns)
-    } else if (coercedColumns < maxColumns) {
+      onSelectGridColumns(safeMin)
+    } else if (coercedColumns < safeMax) {
       onSelectGridColumns(coercedColumns + 1)
     } else {
       onSelectListView()
@@ -613,20 +615,21 @@ fun Modifier.pinchToChangeColumns(
   onColumnsChange: (Int) -> Unit,
   onSelectListView: (() -> Unit)? = null,
 ): Modifier {
+  val safeMin = minColumns.coerceAtLeast(1)
+  val safeMax = maxColumns.coerceAtLeast(safeMin)
   val currentIsListView by rememberUpdatedState(isListView)
   val currentColumnsState by rememberUpdatedState(columnsPerRow)
   val currentOnColumnsChange by rememberUpdatedState(onColumnsChange)
   val currentOnSelectListView by rememberUpdatedState(onSelectListView)
-  return this.pointerInput(enabled, minColumns, maxColumns) {
+  return this.pointerInput(enabled, safeMin, safeMax) {
     if (!enabled) return@pointerInput
     awaitEachGesture {
       var cumulativeZoom = 1f
       val supportsListTransition = currentOnSelectListView != null
-      val minSlot = if (supportsListTransition) 1 else minColumns
       var liveSlot = if (supportsListTransition && currentIsListView) {
         1
       } else {
-        currentColumnsState.coerceIn(minColumns, maxColumns)
+        currentColumnsState.coerceIn(safeMin, safeMax)
       }
       var multiTouchStarted = false
 
@@ -640,19 +643,19 @@ fun Modifier.pinchToChangeColumns(
             liveSlot = if (currentOnSelectListView != null && currentIsListView) {
               1
             } else {
-              currentColumnsState.coerceIn(minColumns, maxColumns)
+              currentColumnsState.coerceIn(safeMin, safeMax)
             }
           }
           val zoomChange = event.calculateZoom()
           if (zoomChange != 1f && zoomChange > 0f && !zoomChange.isNaN()) {
             cumulativeZoom *= zoomChange
 
-            // Pinching in (fingers moving closer, zoom < 1f) -> transition List (1) -> minColumns -> ... -> maxColumns
+            // Pinching in (fingers moving closer, zoom < 1f) -> transition List (1) -> safeMin -> ... -> safeMax
             while (cumulativeZoom <= 0.82f) {
-              val nextSlot = if (liveSlot < minColumns) {
-                minColumns
+              val nextSlot = if (liveSlot < safeMin) {
+                safeMin
               } else {
-                (liveSlot + 1).coerceIn(minColumns, maxColumns)
+                (liveSlot + 1).coerceIn(safeMin, safeMax)
               }
               if (nextSlot != liveSlot) {
                 liveSlot = nextSlot
@@ -661,17 +664,17 @@ fun Modifier.pinchToChangeColumns(
               cumulativeZoom /= 0.82f
             }
 
-            // Pinching out (fingers spreading apart, zoom > 1f) -> decrease maxColumns -> ... -> minColumns -> List (1)
-            val effectiveMinSlot = if (currentOnSelectListView != null) 1 else minColumns
+            // Pinching out (fingers spreading apart, zoom > 1f) -> decrease safeMax -> ... -> safeMin -> List (1)
+            val effectiveMinSlot = if (currentOnSelectListView != null) 1 else safeMin
             while (cumulativeZoom >= 1.22f) {
-              val nextSlot = if (liveSlot <= minColumns) {
+              val nextSlot = if (liveSlot <= safeMin) {
                 effectiveMinSlot
               } else {
-                (liveSlot - 1).coerceIn(minColumns, maxColumns)
+                (liveSlot - 1).coerceIn(safeMin, safeMax)
               }
               if (nextSlot != liveSlot) {
                 liveSlot = nextSlot
-                if (nextSlot < minColumns) {
+                if (nextSlot < safeMin) {
                   currentOnSelectListView?.invoke()
                 } else {
                   currentOnColumnsChange(nextSlot)
@@ -1187,16 +1190,22 @@ fun <T> ToolboxPillHorizontalPager(
   key: ((index: Int, item: T) -> Any)? = null,
   pageContent: @Composable (item: T) -> Unit,
 ) {
-  val selectedIndex = items.indexOf(selectedItem)
-  if (items.size <= 1 || selectedIndex < 0) {
+  if (items.size <= 1) {
     Box(modifier = modifier) {
       pageContent(selectedItem)
     }
     return
   }
 
+  val selectedIndex = items.indexOf(selectedItem)
+  val clampedInitialPage = if (selectedIndex >= 0) {
+    selectedIndex.coerceIn(0, items.lastIndex)
+  } else {
+    0
+  }
+
   val pagerState = rememberPagerState(
-    initialPage = selectedIndex.coerceIn(0, items.lastIndex),
+    initialPage = clampedInitialPage,
   ) {
     items.size
   }
@@ -1212,16 +1221,20 @@ fun <T> ToolboxPillHorizontalPager(
 
   // Sync external pill tap / programmatic state changes -> HorizontalPager
   LaunchedEffect(selectedIndex, items.size, selectedItem) {
-    val target = selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    val target = if (selectedIndex >= 0) {
+      selectedIndex.coerceIn(0, items.lastIndex)
+    } else {
+      pagerState.currentPage.coerceIn(0, items.lastIndex)
+    }
     val itemChanged = lastSyncedItem != selectedItem
     lastSyncedItem = selectedItem
     if (pagerState.currentPage != target || pagerState.settledPage != target) {
       programmaticTargetPage = target
       try {
-        if (itemChanged) {
+        if (itemChanged && selectedIndex >= 0) {
           pagerState.animateScrollToPage(target)
         } else {
-          // Items reordered while keeping the same active item
+          // Items reordered while keeping the same active item, or clamping out-of-list selection
           pagerState.scrollToPage(target)
         }
       } finally {

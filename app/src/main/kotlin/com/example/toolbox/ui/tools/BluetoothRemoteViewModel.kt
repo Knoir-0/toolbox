@@ -525,8 +525,12 @@ class BluetoothRemoteViewModel(application: Application) : AndroidViewModel(appl
 
   /** Moves the cursor by a fractional delta; sub-pixel remainders are carried to the next call. */
   fun moveMouse(dx: Float, dy: Float) {
-    mouseRemainderX += dx
-    mouseRemainderY += dy
+    if (!dx.isFinite() || !dy.isFinite()) return
+    val nextX = mouseRemainderX + dx
+    val nextY = mouseRemainderY + dy
+    if (!nextX.isFinite() || !nextY.isFinite()) return
+    mouseRemainderX = nextX
+    mouseRemainderY = nextY
     val ix = mouseRemainderX.toInt()
     val iy = mouseRemainderY.toInt()
     if (ix == 0 && iy == 0) return
@@ -538,7 +542,10 @@ class BluetoothRemoteViewModel(application: Application) : AndroidViewModel(appl
   }
 
   fun scroll(amount: Float) {
-    scrollRemainder += amount
+    if (!amount.isFinite()) return
+    val nextScroll = scrollRemainder + amount
+    if (!nextScroll.isFinite()) return
+    scrollRemainder = nextScroll
     val steps = scrollRemainder.toInt()
     if (steps == 0) return
     scrollRemainder -= steps
@@ -579,6 +586,7 @@ class BluetoothRemoteViewModel(application: Application) : AndroidViewModel(appl
   }
 
   fun setLeftJoystick(x: Float, y: Float) {
+    if (!x.isFinite() || !y.isFinite()) return
     val ix = (x.coerceIn(-1f, 1f) * 127f).roundToInt().coerceIn(-127, 127)
     val iy = (y.coerceIn(-1f, 1f) * 127f).roundToInt().coerceIn(-127, 127)
     if (ix == leftStickX && iy == leftStickY) return
@@ -588,6 +596,7 @@ class BluetoothRemoteViewModel(application: Application) : AndroidViewModel(appl
   }
 
   fun setRightJoystick(x: Float, y: Float) {
+    if (!x.isFinite() || !y.isFinite()) return
     val ix = (x.coerceIn(-1f, 1f) * 127f).roundToInt().coerceIn(-127, 127)
     val iy = (y.coerceIn(-1f, 1f) * 127f).roundToInt().coerceIn(-127, 127)
     if (ix == rightStickX && iy == rightStickY) return

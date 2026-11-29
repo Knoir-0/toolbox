@@ -1983,4 +1983,32 @@ object PlantScheduleEngine {
       else -> plant.category.defaultIconType
     }
   }
+
+  /**
+   * Merges user-created and customized built-in plants over [builtIn] without duplicate IDs,
+   * preserving edits to built-in plants across catalog browsing and schedule toggles.
+   */
+  fun mergeCatalogPlants(
+    builtIn: List<PlantItem> = BUILT_IN_PLANTS,
+    customPlants: List<PlantItem>,
+    scheduledPlants: List<PlantItem> = emptyList(),
+  ): List<PlantItem> {
+    val builtInIds = builtIn.asSequence().map { it.id }.toSet()
+    val overridesById = LinkedHashMap<String, PlantItem>()
+    for (plant in scheduledPlants) {
+      if (plant.id in builtInIds) {
+        overridesById[plant.id] = plant
+      }
+    }
+    for (plant in customPlants) {
+      if (plant.id in builtInIds) {
+        overridesById[plant.id] = plant
+      }
+    }
+    val standaloneCustom = customPlants
+      .filter { it.id !in builtInIds }
+      .distinctBy { it.id }
+    val mergedBuiltIn = builtIn.map { overridesById[it.id] ?: it }
+    return standaloneCustom + mergedBuiltIn
+  }
 }

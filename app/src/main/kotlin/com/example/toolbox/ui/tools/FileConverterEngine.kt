@@ -47,6 +47,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -972,11 +974,33 @@ object FileConverterEngine {
     forceEditedPostfix: Boolean = false,
   ): File {
     val cleanExt = extension.trim().removePrefix(".").lowercase(Locale.ROOT).ifEmpty { "dat" }
-    val sanitizedStem = desiredStem
+    val rawStem = desiredStem
       .replace(Regex("[\\\\/:*?\"<>|]"), "_")
       .trim()
-      .removeSuffix(".$cleanExt")
-      .ifEmpty { "converted" }
+    val strippedStem =
+      if (rawStem.length > cleanExt.length + 1 && rawStem.endsWith(".$cleanExt", ignoreCase = true)) {
+        rawStem.dropLast(cleanExt.length + 1)
+      } else {
+        rawStem
+      }
+    val sanitizedStem = strippedStem.ifEmpty { "converted" }
+
+    val sourceCanonical = sourceFile?.let {
+      try {
+        it.canonicalPath
+      } catch (_: Exception) {
+        it.absoluteFile.normalize().path
+      }
+    }
+    fun isSameAsSource(file: File): Boolean {
+      if (sourceCanonical == null) return false
+      val candidateCanonical = try {
+        file.canonicalPath
+      } catch (_: Exception) {
+        file.absoluteFile.normalize().path
+      }
+      return candidateCanonical == sourceCanonical
+    }
 
     var currentStem = if (forceEditedPostfix) {
       nextEditedStem(sanitizedStem)
@@ -984,7 +1008,7 @@ object FileConverterEngine {
       sanitizedStem
     }
     var candidate = File(outputDir, "$currentStem.$cleanExt")
-    while (candidate.exists() || (sourceFile != null && candidate.absolutePath == sourceFile.absolutePath)) {
+    while (candidate.exists() || isSameAsSource(candidate)) {
       currentStem = nextEditedStem(currentStem)
       candidate = File(outputDir, "$currentStem.$cleanExt")
     }
@@ -1160,6 +1184,14 @@ object FileConverterEngine {
       outputDir = outputFile.parentFile ?: File("."),
       desiredStem = extractFileStem(outputFile.name),
     )
+    val sameAsSource = try {
+      outputFile.canonicalPath == sourceFile.canonicalPath
+    } catch (_: Exception) {
+      outputFile.absoluteFile.normalize().path == sourceFile.absoluteFile.normalize().path
+    }
+    if (sameAsSource) {
+      return result
+    }
     if (result.success && result.outputFile != null && result.outputFile.absolutePath != outputFile.absolutePath) {
       result.outputFile.copyTo(outputFile, overwrite = true)
       result.outputFile.delete()
@@ -1246,6 +1278,11 @@ object FileConverterEngine {
         ocrRunner = ocrRunner,
         speechToTextRunner = speechToTextRunner,
       )
+    } catch (e: CancellationException) {
+      if (outputFile.exists()) {
+        outputFile.delete()
+      }
+      throw e
     } catch (e: Throwable) {
       primaryError = e.message ?: e::class.java.simpleName
       false
@@ -1286,6 +1323,11 @@ object FileConverterEngine {
           ocrRunner = ocrRunner,
           speechToTextRunner = speechToTextRunner,
         )
+      } catch (e: CancellationException) {
+        if (outputFile.exists()) {
+          outputFile.delete()
+        }
+        throw e
       } catch (e: Throwable) {
         fallbackError = e.message ?: e::class.java.simpleName
         false
@@ -2246,6 +2288,7 @@ object FileConverterEngine {
         val bufferInfo = MediaCodec.BufferInfo()
         var inputDone = false
         var outputDone = false
+        var multiChannelCarry = ByteArray(0)
 
         try {
           while (!outputDone) {
@@ -2289,8 +2332,32 @@ object FileConverterEngine {
                   outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
                   val chunk = ByteArray(bufferInfo.size)
                   outputBuffer.get(chunk)
-                  raf.write(chunk)
-                  totalPcmBytes += chunk.size
+                  if (channelCount > 2) {
+                    val combined = if (multiChannelCarry.isEmpty()) {
+                      chunk
+                    } else {
+                      multiChannelCarry + chunk
+                    }
+                    val srcFrameBytes = channelCount * 2
+                    val completeBytes = (combined.size / srcFrameBytes) * srcFrameBytes
+                    if (completeBytes > 0) {
+                      val stereoBytes = downmixMultiChannelPcm16LeToStereo(
+                        pcmBytes = combined,
+                        byteCount = completeBytes,
+                        sourceChannels = channelCount,
+                      )
+                      raf.write(stereoBytes)
+                      totalPcmBytes += stereoBytes.size
+                    }
+                    multiChannelCarry = if (completeBytes < combined.size) {
+                      combined.copyOfRange(completeBytes, combined.size)
+                    } else {
+                      ByteArray(0)
+                    }
+                  } else {
+                    raf.write(chunk)
+                    totalPcmBytes += chunk.size
+                  }
                 }
                 codec.releaseOutputBuffer(outIndex, false)
                 if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -2411,6 +2478,144 @@ object FileConverterEngine {
     }
   }
 
+  internal data class WavFormatChunkInfo(
+    val audioFormat: Int,
+    val channels: Int,
+    val sampleRate: Int,
+    val bitsPerSample: Int,
+    val blockAlign: Int,
+    val dataOffset: Long,
+    val dataSize: Long,
+  )
+
+  internal fun parseWavFileInfo(raf: RandomAccessFile): WavFormatChunkInfo? {
+    val fileLen = raf.length()
+    if (fileLen < 36L) return null
+    raf.seek(0L)
+    val riffHeader = ByteArray(12)
+    raf.readFully(riffHeader)
+    val riffTag = String(riffHeader, 0, 4, Charsets.US_ASCII)
+    val waveTag = String(riffHeader, 8, 4, Charsets.US_ASCII)
+    if (riffTag != "RIFF" || waveTag != "WAVE") return null
+
+    var audioFormat = -1
+    var channels = 0
+    var sampleRate = 0
+    var blockAlign = 0
+    var bitsPerSample = 0
+    var dataOffset = -1L
+    var dataSize = 0L
+
+    val chunkHeader = ByteArray(8)
+    while (raf.filePointer + 8L <= fileLen) {
+      raf.readFully(chunkHeader)
+      val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+      val chunkSizeUnsigned =
+        ByteBuffer.wrap(chunkHeader, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+      val chunkDataStart = raf.filePointer
+
+      when (chunkId) {
+        "fmt " -> {
+          if (chunkSizeUnsigned >= 16L) {
+            val fmtReadLen = minOf(chunkSizeUnsigned, 64L, fileLen - chunkDataStart).toInt()
+            if (fmtReadLen >= 16) {
+              val fmtBytes = ByteArray(fmtReadLen)
+              raf.readFully(fmtBytes)
+              val fb = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
+              var fmtCode = fb.getShort(0).toInt() and 0xFFFF
+              channels = (fb.getShort(2).toInt() and 0xFFFF).coerceAtLeast(1)
+              sampleRate = fb.getInt(4)
+              blockAlign = fb.getShort(12).toInt() and 0xFFFF
+              bitsPerSample = fb.getShort(14).toInt() and 0xFFFF
+              if (fmtCode == 0xFFFE && fmtReadLen >= 40) {
+                val validBits = fb.getShort(18).toInt() and 0xFFFF
+                val subFormatCode = fb.getShort(24).toInt() and 0xFFFF
+                fmtCode = subFormatCode
+                if (bitsPerSample <= 0 && validBits > 0) {
+                  bitsPerSample = validBits
+                }
+              }
+              audioFormat = fmtCode
+            }
+          }
+        }
+        "data" -> {
+          val available = (fileLen - chunkDataStart).coerceAtLeast(0L)
+          dataOffset = chunkDataStart
+          dataSize = minOf(chunkSizeUnsigned, available)
+          if (audioFormat > 0 && sampleRate > 0) {
+            break
+          }
+        }
+      }
+
+      val paddedSize = chunkSizeUnsigned + (chunkSizeUnsigned and 1L)
+      val nextOffset = chunkDataStart + paddedSize
+      if (nextOffset <= chunkDataStart || nextOffset > fileLen) {
+        break
+      }
+      raf.seek(nextOffset)
+    }
+
+    if (audioFormat <= 0 || channels <= 0 || sampleRate <= 0 || dataOffset < 0L) {
+      return null
+    }
+    return WavFormatChunkInfo(
+      audioFormat = audioFormat,
+      channels = channels,
+      sampleRate = sampleRate,
+      bitsPerSample = bitsPerSample,
+      blockAlign = blockAlign,
+      dataOffset = dataOffset,
+      dataSize = dataSize,
+    )
+  }
+
+  internal fun downmixMultiChannelPcm16LeToStereo(
+    pcmBytes: ByteArray,
+    byteCount: Int = pcmBytes.size,
+    sourceChannels: Int,
+  ): ByteArray {
+    if (sourceChannels <= 2 || byteCount <= 0) {
+      return if (byteCount == pcmBytes.size) pcmBytes else pcmBytes.copyOf(byteCount)
+    }
+    val srcFrameBytes = sourceChannels * 2
+    val frameCount = byteCount / srcFrameBytes
+    val out = ByteArray(frameCount * 4)
+    for (f in 0 until frameCount) {
+      val base = f * srcFrameBytes
+      var leftAcc = 0
+      var leftCount = 0
+      var rightAcc = 0
+      var rightCount = 0
+      for (ch in 0 until sourceChannels) {
+        val sampleIdx = base + ch * 2
+        val sample = ((pcmBytes[sampleIdx].toInt() and 0xFF) or (pcmBytes[sampleIdx + 1].toInt() shl 8)).toShort().toInt()
+        if (sourceChannels >= 3 && ch == 2) {
+          // Center channel contributes to both L and R
+          leftAcc += sample
+          leftCount++
+          rightAcc += sample
+          rightCount++
+        } else if (ch % 2 == 0) {
+          leftAcc += sample
+          leftCount++
+        } else {
+          rightAcc += sample
+          rightCount++
+        }
+      }
+      val left = (if (leftCount > 0) leftAcc / leftCount else 0).coerceIn(-32768, 32767).toShort().toInt()
+      val right = (if (rightCount > 0) rightAcc / rightCount else left).coerceIn(-32768, 32767).toShort().toInt()
+      val outBase = f * 4
+      out[outBase] = (left and 0xFF).toByte()
+      out[outBase + 1] = ((left shr 8) and 0xFF).toByte()
+      out[outBase + 2] = (right and 0xFF).toByte()
+      out[outBase + 3] = ((right shr 8) and 0xFF).toByte()
+    }
+    return out
+  }
+
   internal fun encodeWavToAacOrM4aNative(
     wavFile: File,
     outputFile: File,
@@ -2418,11 +2623,11 @@ object FileConverterEngine {
   ): Boolean {
     if (wavFile.length() <= 44L) return false
     RandomAccessFile(wavFile, "r").use { raf ->
-      val header = ByteArray(44)
-      raf.readFully(header)
-      val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-      val channels = bb.getShort(22).toInt().coerceIn(1, 2)
-      val sampleRate = bb.getInt(24).coerceIn(8000, 48000)
+      val wavInfo = parseWavFileInfo(raf) ?: return false
+      if (wavInfo.dataSize <= 0L) return false
+      val channels = wavInfo.channels.coerceIn(1, 2)
+      val sampleRate = wavInfo.sampleRate.coerceIn(8000, 48000)
+      raf.seek(wavInfo.dataOffset)
 
       val aacFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
         setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -2459,8 +2664,9 @@ object FileConverterEngine {
             if (inIdx >= 0) {
               val inBuf = encoder.getInputBuffer(inIdx)!!
               inBuf.clear()
-              val maxToRead = minOf(readBuf.size, inBuf.remaining())
-              val read = raf.read(readBuf, 0, maxToRead)
+              val remainingDataBytes = (wavInfo.dataSize - totalReadBytes).coerceAtLeast(0L)
+              val maxToRead = minOf(readBuf.size.toLong(), inBuf.remaining().toLong(), remainingDataBytes).toInt()
+              val read = if (maxToRead > 0) raf.read(readBuf, 0, maxToRead) else -1
               if (read <= 0) {
                 val ptsUs = (totalReadBytes * 1_000_000L) / bytesPerSec
                 encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -2686,48 +2892,112 @@ object FileConverterEngine {
   }
 
   private fun parseDelimitedTable(content: String, delimiter: Char): List<Map<String, String>> {
-    val lines = content.replace("\r\n", "\n").lines().filter { it.isNotBlank() }
-    if (lines.isEmpty()) return emptyList()
-    val headers = splitDelimitedLine(lines.first(), delimiter).mapIndexed { i, h ->
-      h.ifBlank { "col_${i + 1}" }
+    val clean = content.removePrefix("\uFEFF")
+    if (clean.isBlank()) return emptyList()
+    val records = lexDelimitedRecords(clean, delimiter)
+    if (records.isEmpty()) return emptyList()
+    val headers = records.first().mapIndexed { i, (rawHeader, wasQuoted) ->
+      val headerText = if (wasQuoted) rawHeader else rawHeader.trim()
+      headerText.ifBlank { "col_${i + 1}" }
     }
-    if (lines.size == 1) {
+    if (records.size == 1) {
       return listOf(headers.associateWith { "" })
     }
-    return lines.drop(1).map { line ->
-      val values = splitDelimitedLine(line, delimiter)
+    return records.drop(1).map { rowCells ->
       headers.mapIndexed { idx, header ->
-        header to (values.getOrNull(idx) ?: "")
+        val cellPair = rowCells.getOrNull(idx)
+        val cellValue = if (cellPair == null) {
+          ""
+        } else if (cellPair.second) {
+          cellPair.first
+        } else {
+          cellPair.first.trim()
+        }
+        header to cellValue
       }.toMap(linkedMapOf())
     }
   }
 
-  private fun splitDelimitedLine(line: String, delimiter: Char): List<String> {
-    val result = mutableListOf<String>()
-    val sb = StringBuilder()
+  /**
+   * RFC 4180 quote-aware state-machine lexer.
+   * Returns rows of `(cellValue, wasQuoted)` pairs, preserving embedded newlines and spaces inside quotes.
+   */
+  private fun lexDelimitedRecords(
+    content: String,
+    delimiter: Char,
+  ): List<List<Pair<String, Boolean>>> {
+    val records = mutableListOf<List<Pair<String, Boolean>>>()
+    var currentRow = mutableListOf<Pair<String, Boolean>>()
+    val cellSb = StringBuilder()
     var inQuotes = false
+    var cellWasQuoted = false
     var i = 0
-    while (i < line.length) {
-      val ch = line[i]
-      when {
-        ch == '"' -> {
-          if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
-            sb.append('"')
-            i++
+
+    while (i < content.length) {
+      val ch = content[i]
+      if (inQuotes) {
+        if (ch == '"') {
+          if (i + 1 < content.length && content[i + 1] == '"') {
+            cellSb.append('"')
+            i += 2
+            continue
           } else {
-            inQuotes = !inQuotes
+            inQuotes = false
+            i++
+            continue
+          }
+        } else {
+          cellSb.append(ch)
+          i++
+          continue
+        }
+      } else {
+        when (ch) {
+          '"' -> {
+            if (cellSb.isEmpty() && !cellWasQuoted) {
+              inQuotes = true
+              cellWasQuoted = true
+            } else {
+              inQuotes = true
+              cellWasQuoted = true
+            }
+          }
+          delimiter -> {
+            currentRow.add(cellSb.toString() to cellWasQuoted)
+            cellSb.setLength(0)
+            cellWasQuoted = false
+          }
+          '\r', '\n' -> {
+            if (ch == '\r' && i + 1 < content.length && content[i + 1] == '\n') {
+              i++
+            }
+            currentRow.add(cellSb.toString() to cellWasQuoted)
+            cellSb.setLength(0)
+            val isBlankSingleUnquoted =
+              currentRow.size == 1 && !currentRow[0].second && currentRow[0].first.isBlank()
+            if (!isBlankSingleUnquoted) {
+              records.add(currentRow)
+            }
+            currentRow = mutableListOf()
+            cellWasQuoted = false
+          }
+          else -> {
+            cellSb.append(ch)
           }
         }
-        ch == delimiter && !inQuotes -> {
-          result.add(sb.toString().trim())
-          sb.setLength(0)
-        }
-        else -> sb.append(ch)
+        i++
       }
-      i++
     }
-    result.add(sb.toString().trim())
-    return result
+
+    if (currentRow.isNotEmpty() || cellSb.isNotEmpty() || cellWasQuoted) {
+      currentRow.add(cellSb.toString() to cellWasQuoted)
+      val isBlankSingleUnquoted =
+        currentRow.size == 1 && !currentRow[0].second && currentRow[0].first.isBlank()
+      if (!isBlankSingleUnquoted) {
+        records.add(currentRow)
+      }
+    }
+    return records
   }
 
   private fun parseJsonRecords(content: String): List<Map<String, String>> {
@@ -2765,7 +3035,7 @@ object FileConverterEngine {
   private fun parseXmlRecords(content: String): List<Map<String, String>> {
     val rows = mutableListOf<Map<String, String>>()
     val rowRegex = Regex("<(?:row|item|record|entry)>([\\s\\S]*?)</(?:row|item|record|entry)>", RegexOption.IGNORE_CASE)
-    val fieldRegex = Regex("<([a-zA-Z0-9_\\-]+)>([\\s\\S]*?)</\\1>")
+    val fieldRegex = Regex("<([a-zA-Z_][a-zA-Z0-9_\\-.]*)>([\\s\\S]*?)</\\1>")
     val matches = rowRegex.findAll(content).toList()
     if (matches.isNotEmpty()) {
       for (match in matches) {
@@ -2850,6 +3120,173 @@ object FileConverterEngine {
   }
 
   /**
+   * Reads PCM or IEEE-Float RIFF WAV audio samples (including files with `JUNK`, `bext`, `LIST`,
+   * or `WAVE_FORMAT_EXTENSIBLE` chunks), downmixes stereo/multi-channel frames to mono, and
+   * linearly resamples non-16kHz audio to [targetSampleRate] (`16_000 Hz` by default) as normalized
+   * `[-1.0f, 1.0f]` floats suitable for Whisper speech recognition.
+   */
+  @JvmOverloads
+  fun readWavSamplesAsFloatForWhisper(
+    wavFile: File,
+    targetSampleRate: Int = 16_000,
+  ): FloatArray {
+    if (!wavFile.exists() || wavFile.length() < 44L || targetSampleRate <= 0) {
+      return FloatArray(0)
+    }
+    return try {
+      RandomAccessFile(wavFile, "r").use { raf ->
+        val info = parseWavFileInfo(raf) ?: return FloatArray(0)
+        if (info.sampleRate <= 0 || info.channels <= 0 || info.dataSize <= 0L) {
+          return FloatArray(0)
+        }
+        val bytesPerSample = when {
+          info.bitsPerSample >= 8 -> info.bitsPerSample / 8
+          info.blockAlign >= info.channels -> info.blockAlign / info.channels
+          else -> return FloatArray(0)
+        }
+        val validEncoding =
+          (info.audioFormat == 1 && bytesPerSample in 1..4) ||
+            (info.audioFormat == 3 && (bytesPerSample == 4 || bytesPerSample == 8))
+        if (!validEncoding) return FloatArray(0)
+
+        val minFrameSize = bytesPerSample * info.channels
+        val frameSize = if (info.blockAlign >= minFrameSize) info.blockAlign else minFrameSize
+        val totalFramesLong = info.dataSize / frameSize
+        if (totalFramesLong <= 0L || totalFramesLong > 64_000_000L) return FloatArray(0)
+        val totalFrames = totalFramesLong.toInt()
+
+        val monoSamples = FloatArray(totalFrames)
+        raf.seek(info.dataOffset)
+        val chunkFrames = 4096
+        val buf = ByteArray(chunkFrames * frameSize)
+        var decodedFrames = 0
+        while (decodedFrames < totalFrames) {
+          val framesToRead = minOf(chunkFrames, totalFrames - decodedFrames)
+          val bytesNeeded = framesToRead * frameSize
+          var bytesReadTotal = 0
+          while (bytesReadTotal < bytesNeeded) {
+            val read = raf.read(buf, bytesReadTotal, bytesNeeded - bytesReadTotal)
+            if (read <= 0) break
+            bytesReadTotal += read
+          }
+          val actualFrames = bytesReadTotal / frameSize
+          if (actualFrames <= 0) break
+          for (f in 0 until actualFrames) {
+            val frameBase = f * frameSize
+            var sum = 0f
+            for (ch in 0 until info.channels) {
+              val sampleOffset = frameBase + ch * bytesPerSample
+              sum += decodeWavSampleToFloat(buf, sampleOffset, info.audioFormat, bytesPerSample)
+            }
+            monoSamples[decodedFrames++] = (sum / info.channels).coerceIn(-1f, 1f)
+          }
+          if (actualFrames < framesToRead) break
+        }
+
+        val effectiveMono =
+          if (decodedFrames == monoSamples.size) monoSamples else monoSamples.copyOf(decodedFrames)
+        if (effectiveMono.isEmpty() || info.sampleRate == targetSampleRate) {
+          return effectiveMono
+        }
+
+        val outLength =
+          ((effectiveMono.size.toLong() * targetSampleRate.toLong()) / info.sampleRate.toLong())
+            .toInt()
+            .coerceAtLeast(1)
+        val resampled = FloatArray(outLength)
+        if (effectiveMono.size == 1 || outLength == 1) {
+          resampled[0] = effectiveMono[0]
+          return resampled
+        }
+        val step = info.sampleRate.toDouble() / targetSampleRate.toDouble()
+        val lastIdx = effectiveMono.size - 1
+        for (i in 0 until outLength) {
+          val srcPos = i * step
+          val idx0 = srcPos.toInt().coerceIn(0, lastIdx)
+          val idx1 = (idx0 + 1).coerceAtMost(lastIdx)
+          val frac = (srcPos - idx0).toFloat()
+          resampled[i] =
+            (effectiveMono[idx0] * (1f - frac) + effectiveMono[idx1] * frac).coerceIn(-1f, 1f)
+        }
+        resampled
+      }
+    } catch (_: Exception) {
+      FloatArray(0)
+    }
+  }
+
+  private fun decodeWavSampleToFloat(
+    buf: ByteArray,
+    offset: Int,
+    audioFormat: Int,
+    bytesPerSample: Int,
+  ): Float {
+    return when (audioFormat) {
+      1 -> when (bytesPerSample) {
+        1 -> (((buf[offset].toInt() and 0xFF) - 128) / 128f).coerceIn(-1f, 1f)
+        2 -> {
+          val s = ((buf[offset].toInt() and 0xFF) or (buf[offset + 1].toInt() shl 8)).toShort()
+          (s.toInt() / 32768f).coerceIn(-1f, 1f)
+        }
+        3 -> {
+          val int24 =
+            (buf[offset].toInt() and 0xFF) or
+              ((buf[offset + 1].toInt() and 0xFF) shl 8) or
+              (buf[offset + 2].toInt() shl 16)
+          (int24 / 8388608f).coerceIn(-1f, 1f)
+        }
+        4 -> {
+          val int32 =
+            (buf[offset].toInt() and 0xFF) or
+              ((buf[offset + 1].toInt() and 0xFF) shl 8) or
+              ((buf[offset + 2].toInt() and 0xFF) shl 16) or
+              (buf[offset + 3].toInt() shl 24)
+          (int32 / 2147483648f).coerceIn(-1f, 1f)
+        }
+        else -> 0f
+      }
+      3 -> when (bytesPerSample) {
+        4 -> {
+          val bits =
+            (buf[offset].toInt() and 0xFF) or
+              ((buf[offset + 1].toInt() and 0xFF) shl 8) or
+              ((buf[offset + 2].toInt() and 0xFF) shl 16) or
+              (buf[offset + 3].toInt() shl 24)
+          val v = Float.fromBits(bits)
+          if (v.isNaN()) 0f else v.coerceIn(-1f, 1f)
+        }
+        8 -> {
+          val bits = ByteBuffer.wrap(buf, offset, 8).order(ByteOrder.LITTLE_ENDIAN).long
+          val v = Double.fromBits(bits).toFloat()
+          if (v.isNaN()) 0f else v.coerceIn(-1f, 1f)
+        }
+        else -> 0f
+      }
+      else -> 0f
+    }
+  }
+
+  private fun writeNormalizedWhisperWavFile(samples16kMono: FloatArray, targetFile: File) {
+    val pcmBytes = ByteArray(samples16kMono.size * 2)
+    for (i in samples16kMono.indices) {
+      val s = (samples16kMono[i].coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767)
+      pcmBytes[i * 2] = (s and 0xFF).toByte()
+      pcmBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+    }
+    FileOutputStream(targetFile).use { fos ->
+      fos.write(
+        buildWavHeader(
+          pcmDataLength = pcmBytes.size.toLong(),
+          sampleRate = 16_000,
+          channels = 1,
+          bitsPerSample = 16,
+        )
+      )
+      fos.write(pcmBytes)
+    }
+  }
+
+  /**
    * Runs on-device Whisper speech recognition on a PCM `.wav` file using the bundled
    * `ggml-tiny-q5_1.bin` quantized model.
    */
@@ -2861,7 +3298,31 @@ object FileConverterEngine {
   ): SpeechTranscriptDocument? {
     if (!wavFile.exists() || wavFile.length() <= 44L) return null
     val model = getOrLoadWhisperModel(context) ?: return null
+    var normalizedTempWav: File? = null
     return try {
+      val wavInfo = RandomAccessFile(wavFile, "r").use { parseWavFileInfo(it) }
+      val effectiveWavFile =
+        if (
+          wavInfo != null &&
+          wavInfo.audioFormat == 1 &&
+          wavInfo.channels == 1 &&
+          wavInfo.sampleRate == 16_000 &&
+          wavInfo.bitsPerSample == 16 &&
+          wavInfo.dataOffset == 44L
+        ) {
+          wavFile
+        } else {
+          val samples = readWavSamplesAsFloatForWhisper(wavFile, targetSampleRate = 16_000)
+          if (samples.isNotEmpty()) {
+            File.createTempFile("whisper_16k_", ".wav", context.cacheDir).also { tmp ->
+              writeNormalizedWhisperWavFile(samples, tmp)
+              normalizedTempWav = tmp
+            }
+          } else {
+            wavFile
+          }
+        }
+
       val cpuCores = (threadsOverride ?: Runtime.getRuntime().availableProcessors()).coerceIn(1, 6)
       val config = WhisperConfig(
         language = "auto",
@@ -2871,7 +3332,7 @@ object FileConverterEngine {
       val result = whisperInferenceMutex.withLock {
         Whisper.transcribe(
           model = model,
-          audioPath = wavFile.absolutePath,
+          audioPath = effectiveWavFile.absolutePath,
           config = config,
         )
       }
@@ -2901,8 +3362,12 @@ object FileConverterEngine {
         },
         title = defaultTitle.ifBlank { "Audio Transcript" },
       )
+    } catch (e: CancellationException) {
+      throw e
     } catch (_: Throwable) {
       null
+    } finally {
+      normalizedTempWav?.delete()
     }
   }
 
@@ -3112,6 +3577,19 @@ object FileConverterEngine {
     return hours * 3_600_000L + minutes * 60_000L + seconds * 1_000L + millis
   }
 
+  internal fun sanitizeXmlElementName(rawKey: String): String {
+    val cleaned = rawKey.trim().replace(Regex("[^a-zA-Z0-9_\\-.]"), "_")
+    if (cleaned.isEmpty()) return "field"
+    val first = cleaned[0]
+    val startsInvalid = !first.isLetter() && first != '_'
+    val startsWithReservedXml = cleaned.startsWith("xml", ignoreCase = true)
+    return if (startsInvalid || startsWithReservedXml) {
+      "_$cleaned"
+    } else {
+      cleaned
+    }
+  }
+
   private fun formatStructuredRows(
     rows: List<Map<String, String>>,
     targetFormat: ConvertibleFormat,
@@ -3138,7 +3616,7 @@ object FileConverterEngine {
           for (row in rows) {
             appendLine("  <record>")
             for ((k, v) in row) {
-              val safeTag = k.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "field" }
+              val safeTag = sanitizeXmlElementName(k)
               appendLine("    <$safeTag>${escapeXml(v)}</$safeTag>")
             }
             appendLine("  </record>")
@@ -3168,11 +3646,18 @@ object FileConverterEngine {
       }
       ConvertibleFormat.MD -> {
         if (headers.isEmpty()) return ""
+        fun escapeMdCell(cell: String): String {
+          return cell
+            .replace("|", "\\|")
+            .replace("\r\n", "<br/>")
+            .replace("\n", "<br/>")
+            .replace("\r", "<br/>")
+        }
         buildString {
-          appendLine("| " + headers.joinToString(" | ") + " |")
+          appendLine("| " + headers.joinToString(" | ") { escapeMdCell(it) } + " |")
           appendLine("| " + headers.joinToString(" | ") { "---" } + " |")
           for (row in rows) {
-            appendLine("| " + headers.joinToString(" | ") { (row[it] ?: "").replace("|", "\\|") } + " |")
+            appendLine("| " + headers.joinToString(" | ") { escapeMdCell(row[it] ?: "") } + " |")
           }
         }
       }
@@ -3191,7 +3676,14 @@ object FileConverterEngine {
   ): String {
     if (headers.isEmpty()) return "\n"
     fun escapeCell(cell: String): String {
-      return if (cell.contains(delimiter) || cell.contains('"') || cell.contains('\n')) {
+      val needsQuoting =
+        cell.contains(delimiter) ||
+          cell.contains('"') ||
+          cell.contains('\n') ||
+          cell.contains('\r') ||
+          cell.startsWith(' ') ||
+          cell.endsWith(' ')
+      return if (needsQuoting) {
         "\"${cell.replace("\"", "\"\"")}\""
       } else {
         cell
@@ -3567,6 +4059,8 @@ object FileConverterEngine {
           try {
             val session = FFmpegKit.executeWithArguments(sttWavArgs.toTypedArray())
             ReturnCode.isSuccess(session.returnCode) && tempWav.exists() && tempWav.length() > 44L
+          } catch (e: CancellationException) {
+            throw e
           } catch (_: Throwable) {
             false
           }
@@ -3600,6 +4094,8 @@ object FileConverterEngine {
     return try {
       val session = FFmpegKit.executeWithArguments(args.toTypedArray())
       ReturnCode.isSuccess(session.returnCode) && outputFile.exists() && outputFile.length() > 0L
+    } catch (e: CancellationException) {
+      throw e
     } catch (_: Throwable) {
       false
     }

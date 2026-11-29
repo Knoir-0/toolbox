@@ -80,17 +80,21 @@ class BluetoothHidSession(
     }
   }
 
+  private fun tryRegisterApp(hid: BluetoothHidDevice) {
+    val ok = runCatching {
+      hid.registerApp(sdpSettings, null, null, mainExecutor, callback)
+    }.getOrDefault(false)
+    if (!ok) {
+      listener.onError("Couldn't register as a Bluetooth remote. Another app may already be acting as a Bluetooth keyboard.")
+    }
+  }
+
   private val serviceListener = object : BluetoothProfile.ServiceListener {
     override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
       if (profile != BluetoothProfile.HID_DEVICE) return
       val hid = proxy as BluetoothHidDevice
       hidDevice = hid
-      val ok = runCatching {
-        hid.registerApp(sdpSettings, null, null, mainExecutor, callback)
-      }.getOrDefault(false)
-      if (!ok) {
-        listener.onError("Couldn't register as a Bluetooth remote. Another app may already be acting as a Bluetooth keyboard.")
-      }
+      tryRegisterApp(hid)
     }
 
     override fun onServiceDisconnected(profile: Int) {
@@ -106,6 +110,13 @@ class BluetoothHidSession(
 
   /** Binds to the HID Device profile service and registers the HID app. Idempotent. */
   fun open() {
+    val existing = hidDevice
+    if (existing != null) {
+      if (!isRegistered) {
+        tryRegisterApp(existing)
+      }
+      return
+    }
     if (proxyRequested) return
     proxyRequested = adapter.getProfileProxy(context, serviceListener, BluetoothProfile.HID_DEVICE)
     if (!proxyRequested) {

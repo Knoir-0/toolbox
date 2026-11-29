@@ -104,6 +104,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // =================================================================================================
@@ -795,7 +796,18 @@ private fun GamepadDPad(
   val coroutineScope = rememberCoroutineScope()
   val currentActions by rememberUpdatedState(actions)
   var activeButtons by remember { mutableStateOf<Set<GamepadButton>>(emptySet()) }
+  val heldButtonsRef = remember { arrayOf<Set<GamepadButton>>(emptySet()) }
   var touchOffset by remember { mutableStateOf<Offset?>(null) }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      val held = heldButtonsRef[0]
+      if (held.isNotEmpty()) {
+        heldButtonsRef[0] = emptySet()
+        currentActions.updateDpad(held, emptySet())
+      }
+    }
+  }
 
   val upPressed = GamepadButton.DPAD_UP in activeButtons
   val downPressed = GamepadButton.DPAD_DOWN in activeButtons
@@ -824,7 +836,7 @@ private fun GamepadDPad(
           releaseJob?.cancel()
           releaseJob = null
           val sizePx = this.size.width.toFloat()
-          val previouslyActive = activeButtons
+          val previouslyActive = heldButtonsRef[0]
           val initial = gamepadDpadButtonsForOffset(
             offset = down.position,
             sizePx = sizePx,
@@ -832,6 +844,7 @@ private fun GamepadDPad(
             previousButtons = emptySet(),
           )
           var current: Set<GamepadButton> = initial
+          heldButtonsRef[0] = initial
           activeButtons = initial
           touchOffset = down.position
           if (initial != previouslyActive) {
@@ -841,48 +854,61 @@ private fun GamepadDPad(
             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
           }
           val pressStartTime = System.currentTimeMillis()
+          var completedNormally = false
 
-          while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) {
+          try {
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull { it.id == down.id } ?: break
+              if (!change.pressed) {
+                change.consume()
+                break
+              }
               change.consume()
-              break
-            }
-            change.consume()
-            touchOffset = change.position
-            val next = gamepadDpadButtonsForOffset(
-              offset = change.position,
-              sizePx = sizePx,
-              allowOutsideBounds = true,
-              previousButtons = current,
-            )
-            if (next != current) {
-              currentActions.updateDpad(current, next)
-              current = next
-              activeButtons = next
-              if (next.isNotEmpty()) {
-                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+              touchOffset = change.position
+              val next = gamepadDpadButtonsForOffset(
+                offset = change.position,
+                sizePx = sizePx,
+                allowOutsideBounds = true,
+                previousButtons = current,
+              )
+              if (next != current) {
+                currentActions.updateDpad(current, next)
+                current = next
+                heldButtonsRef[0] = next
+                activeButtons = next
+                if (next.isNotEmpty()) {
+                  haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                }
               }
             }
-          }
-
-          touchOffset = null
-          val releasedButtons = current
-          if (releasedButtons.isNotEmpty()) {
-            val elapsed = System.currentTimeMillis() - pressStartTime
-            if (elapsed < 45L) {
-              releaseJob = coroutineScope.launch {
-                delay(45L - elapsed)
+            completedNormally = true
+          } finally {
+            touchOffset = null
+            val releasedButtons = heldButtonsRef[0]
+            if (releasedButtons.isNotEmpty()) {
+              val elapsed = System.currentTimeMillis() - pressStartTime
+              if (completedNormally && elapsed < 45L && coroutineScope.isActive) {
+                // No try/finally here: if a new gesture cancels this job it already reconciles
+                // heldButtonsRef synchronously, and DisposableEffect releases on dispose. A finally
+                // block would run after the new press and wrongly release it.
+                releaseJob = coroutineScope.launch {
+                  delay(45L - elapsed)
+                  activeButtons = emptySet()
+                  val stillHeld = heldButtonsRef[0]
+                  if (stillHeld.isNotEmpty()) {
+                    heldButtonsRef[0] = emptySet()
+                    currentActions.updateDpad(stillHeld, emptySet())
+                  }
+                }
+              } else {
                 activeButtons = emptySet()
+                heldButtonsRef[0] = emptySet()
                 currentActions.updateDpad(releasedButtons, emptySet())
               }
             } else {
               activeButtons = emptySet()
-              currentActions.updateDpad(releasedButtons, emptySet())
             }
-          } else {
-            activeButtons = emptySet()
           }
         }
       },
@@ -1346,6 +1372,16 @@ private fun GamepadJoystick(
   val currentOnMove by rememberUpdatedState(onMove)
   var stickVector by remember { mutableStateOf(0f to 0f) }
   var isDragging by remember { mutableStateOf(false) }
+  val isDeflectedRef = remember { booleanArrayOf(false) }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      if (isDeflectedRef[0]) {
+        isDeflectedRef[0] = false
+        currentOnMove(0f, 0f)
+      }
+    }
+  }
 
   val animatedX by animateFloatAsState(
     targetValue = stickVector.first,
@@ -1390,30 +1426,34 @@ private fun GamepadJoystick(
           val down = awaitFirstDown(requireUnconsumed = false)
           down.consume()
           isDragging = true
+          isDeflectedRef[0] = true
           haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-          val sizePx = minOf(this.size.width, this.size.height).toFloat()
-          val initial = joystickVectorForOffset(down.position, sizePx)
-          stickVector = initial
-          currentOnMove(initial.first, initial.second)
+          try {
+            val sizePx = minOf(this.size.width, this.size.height).toFloat()
+            val initial = joystickVectorForOffset(down.position, sizePx)
+            stickVector = initial
+            currentOnMove(initial.first, initial.second)
 
-          while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) {
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull { it.id == down.id } ?: break
+              if (!change.pressed) {
+                change.consume()
+                break
+              }
               change.consume()
-              break
+              val next = joystickVectorForOffset(change.position, sizePx)
+              if (next != stickVector) {
+                stickVector = next
+                currentOnMove(next.first, next.second)
+              }
             }
-            change.consume()
-            val next = joystickVectorForOffset(change.position, sizePx)
-            if (next != stickVector) {
-              stickVector = next
-              currentOnMove(next.first, next.second)
-            }
+          } finally {
+            isDragging = false
+            stickVector = 0f to 0f
+            isDeflectedRef[0] = false
+            currentOnMove(0f, 0f)
           }
-
-          isDragging = false
-          stickVector = 0f to 0f
-          currentOnMove(0f, 0f)
         }
       },
     contentAlignment = Alignment.Center,

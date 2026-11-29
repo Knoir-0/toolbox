@@ -3883,14 +3883,9 @@ internal fun RenameFileDialog(
   onConfirm: (String) -> Unit,
 ) {
   val isFolder = item.isDirectory
-  val initialStem = if (!isFolder && item.name.contains(".")) {
-    item.name.substringBeforeLast(".")
-  } else {
-    item.name
+  val (initialStem, extension) = remember(item.name, isFolder) {
+    FileManagerEngine.splitFileStemAndExtension(item.name, isDirectory = isFolder)
   }
-  val extension = if (!isFolder && item.name.contains(".")) {
-    ".${item.name.substringAfterLast(".")}"
-  } else ""
 
   // Use TextFieldValue to pre-select just the filename stem, leaving extension unselected
   var textFieldValue by remember {
@@ -3909,7 +3904,11 @@ internal fun RenameFileDialog(
   val focusRequester = remember { FocusRequester() }
   val currentText = textFieldValue.text
   val validationError = remember(currentText) {
-    if (currentText == item.name) null else FileManagerEngine.validateFileName(currentText, item.file.parentFile)
+    if (currentText.trim() == item.name) {
+      null
+    } else {
+      FileManagerEngine.validateFileName(currentText, item.file.parentFile, existingFile = item.file)
+    }
   }
 
   val isChanged = currentText.trim() != item.name
@@ -3918,7 +3917,7 @@ internal fun RenameFileDialog(
 
   // Show a helper if the file originally had an extension, but the user stripped it
   val missingExtensionWarning = remember(currentText) {
-    if (!isFolder && extension.isNotEmpty() && !currentText.endsWith(extension)) {
+    if (!isFolder && extension.isNotEmpty() && !currentText.endsWith(extension, ignoreCase = true)) {
       "Missing extension $extension"
     } else null
   }
@@ -4859,6 +4858,9 @@ internal fun TextEditorDialog(
   onSaved: () -> Unit,
 ) {
   val context = LocalContext.current
+  val isTruncatedPreview = remember(file.absolutePath) {
+    FileManagerEngine.isTextFileTruncated(file)
+  }
   var textContent by remember(file.absolutePath) {
     mutableStateOf(FileManagerEngine.readTextContent(file) ?: "")
   }
@@ -4866,9 +4868,10 @@ internal fun TextEditorDialog(
     mutableStateOf(textContent)
   }
   var isSaving by remember(file.absolutePath) { mutableStateOf(false) }
-  val hasChanges = textContent != originalContent
+  val hasChanges = !isTruncatedPreview && textContent != originalContent
   val formatBadge = remember(file.name) {
-    file.extension.uppercase(Locale.ROOT).ifEmpty { "TXT" }
+    val (_, ext) = FileManagerEngine.splitFileStemAndExtension(file.name, isDirectory = false)
+    ext.removePrefix(".").uppercase(Locale.ROOT).ifEmpty { "TXT" }
   }
   val sizeFormatted = remember(file.absolutePath, textContent, hasChanges) {
     val byteCount = if (file.exists() && !hasChanges) {
@@ -4878,7 +4881,11 @@ internal fun TextEditorDialog(
     }
     FileManagerEngine.formatFileSize(byteCount)
   }
-  val statusText = if (hasChanges) "Unsaved changes*" else "Saved"
+  val statusText = when {
+    isTruncatedPreview -> "Read-only (>2 MB preview)"
+    hasChanges -> "Unsaved changes*"
+    else -> "Saved"
+  }
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -4962,10 +4969,37 @@ internal fun TextEditorDialog(
           }
         }
 
+        if (isTruncatedPreview) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Info,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = "Read-only preview: file exceeds 2 MB limit, so saving is disabled to prevent data loss.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+              )
+            }
+          }
+        }
+
         // Editor Body (resizes to fit content, or scrolls if there is too much content)
         OutlinedTextField(
           value = textContent,
-          onValueChange = { textContent = it },
+          onValueChange = { if (!isTruncatedPreview) textContent = it },
+          readOnly = isTruncatedPreview,
           shape = RoundedCornerShape(14.dp),
           minLines = 1,
           maxLines = 14,
@@ -5016,6 +5050,7 @@ internal fun TextEditorDialog(
 
             Button(
               onClick = {
+                if (isTruncatedPreview || FileManagerEngine.isTextFileTruncated(file)) return@Button
                 isSaving = true
                 if (FileManagerEngine.writeTextContent(file, textContent)) {
                   originalContent = textContent
@@ -5026,7 +5061,7 @@ internal fun TextEditorDialog(
                 }
                 isSaving = false
               },
-              enabled = hasChanges && !isSaving,
+              enabled = !isTruncatedPreview && hasChanges && !isSaving,
               shape = CircleShape,
               modifier = Modifier.testTag("text_editor_save_button"),
             ) {

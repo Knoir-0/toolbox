@@ -212,4 +212,35 @@ class HomeScreenShortcutsTest {
     assertNull(com.example.toolbox.ui.tools.inferExtensionFromMimeType("image/*"))
     assertNull(com.example.toolbox.ui.tools.inferExtensionFromMimeType(null))
   }
+
+  @Test
+  fun isProtectedAppPrivateFile_rejectsSharedPrefsAndDatabasesWhileAllowingPublicAndExportFiles() {
+    val appDataDir = java.io.File("/data/user/0/com.example.toolbox")
+    val appDirs = listOf(appDataDir)
+
+    assertTrue(
+      isProtectedAppPrivateFile(
+        java.io.File(appDataDir, "shared_prefs/navigation_preferences.xml"),
+        appDirs,
+      )
+    )
+    assertTrue(
+      isProtectedAppPrivateFile(
+        java.io.File(appDataDir, "files/../databases/toolbox.db"),
+        appDirs,
+      )
+    )
+    junit.framework.TestCase.assertFalse(
+      isProtectedAppPrivateFile(
+        java.io.File(appDataDir, "files/Documents/note.txt"),
+        appDirs,
+      )
+    )
+    junit.framework.TestCase.assertFalse(
+      isProtectedAppPrivateFile(
+        java.io.File("/storage/emulated/0/Download/note.txt"),
+        appDirs,
+      )
+    )
+  }
 }

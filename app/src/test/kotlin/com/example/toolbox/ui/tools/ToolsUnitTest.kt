@@ -386,4 +386,28 @@ class ToolsUnitTest {
     assertEquals("+2.5 dB", DecibelMeterMath.formatCalibrationOffset(2.5f))
     assertEquals("-1.5 dB", DecibelMeterMath.formatCalibrationOffset(-1.5f))
   }
+
+  @Test
+  fun unitCatalog_preservesBitVsByteCaseSensitivity_andHighPrecisionLocaleIndependentFormatting() {
+    assertEquals("Byte", UnitCatalog.findUnit("B")?.name)
+    assertEquals("Bit", UnitCatalog.findUnit("b")?.name)
+    assertEquals("Megabyte", UnitCatalog.findUnit("MB")?.name)
+    assertEquals("Megabit", UnitCatalog.findUnit("Mb")?.name)
+    assertEquals("Kilobit", UnitCatalog.findUnit("kb")?.name)
+    assertEquals("Kilobyte", UnitCatalog.findUnit("KB")?.name)
+
+    // 1 Byte = 8 bits; 80 Mb = 10 MB
+    val mbUnit = UnitCatalog.findUnit("MB")!!
+    val mbitUnit = UnitCatalog.findUnit("Mb")!!
+    assertEquals(10.0, UnitCatalog.convert(80.0, mbitUnit, mbUnit), 1e-6)
+
+    val savedLocale = java.util.Locale.getDefault()
+    try {
+      java.util.Locale.setDefault(java.util.Locale.GERMANY)
+      assertEquals("123456.7891", UnitCatalog.formatNumber(123456.7891))
+      assertTrue("Scientific notation must use dot decimal separator in Locale.GERMANY", !UnitCatalog.formatNumber(1e-5).contains(','))
+    } finally {
+      java.util.Locale.setDefault(savedLocale)
+    }
+  }
 }
