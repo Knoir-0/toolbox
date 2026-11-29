@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -272,7 +273,9 @@ fun PlantScheduleScreen(
     }
   }
 
-  BackHandler(enabled = isFabExpanded || isSelectionMode || isSearchActive) {
+  val isEditorActive = showEditorDialog || editingPlant != null || prefillPlant != null
+
+  BackHandler(enabled = !isEditorActive && (isFabExpanded || isSelectionMode || isSearchActive)) {
     when {
       isFabExpanded -> isFabExpanded = false
       isSelectionMode -> {
@@ -405,6 +408,37 @@ fun PlantScheduleScreen(
         )
       },
     )
+  }
+
+  // Full-screen Add / Edit Custom Plant view
+  if (isEditorActive) {
+    PlantEditorFullScreenView(
+      modifier = modifier,
+      existingPlant = editingPlant,
+      prefillPlant = prefillPlant,
+      initialName = initialCustomName,
+      onDismiss = {
+        showEditorDialog = false
+        editingPlant = null
+        prefillPlant = null
+      },
+      onConfirm = { savedPlant ->
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val updatedCustom = listOf(savedPlant) + customPlants.filterNot { it.id == savedPlant.id }
+        customPlants = updatedCustom
+        repo.saveCustomPlants(updatedCustom)
+        val updatedSchedule = if (scheduledPlants.any { it.id == savedPlant.id }) {
+          PlantScheduleEngine.updateScheduledPlant(scheduledPlants, savedPlant)
+        } else {
+          PlantScheduleEngine.addPlantToSchedule(scheduledPlants, savedPlant)
+        }
+        updateSchedule(updatedSchedule)
+        showEditorDialog = false
+        editingPlant = null
+        prefillPlant = null
+      },
+    )
+    return
   }
 
   CompositionLocalProvider(LocalPlantCardActions provides plantCardDispatcher) {
@@ -877,35 +911,6 @@ fun PlantScheduleScreen(
       }
     }
   }
-  }
-
-  // Section 5.2: Add / Edit Custom Plant Dialog
-  if (showEditorDialog) {
-    PlantEditorDialog(
-      existingPlant = editingPlant,
-      prefillPlant = prefillPlant,
-      initialName = initialCustomName,
-      onDismiss = {
-        showEditorDialog = false
-        editingPlant = null
-        prefillPlant = null
-      },
-      onConfirm = { savedPlant ->
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        val updatedCustom = listOf(savedPlant) + customPlants.filterNot { it.id == savedPlant.id }
-        customPlants = updatedCustom
-        repo.saveCustomPlants(updatedCustom)
-        val updatedSchedule = if (scheduledPlants.any { it.id == savedPlant.id }) {
-          PlantScheduleEngine.updateScheduledPlant(scheduledPlants, savedPlant)
-        } else {
-          PlantScheduleEngine.addPlantToSchedule(scheduledPlants, savedPlant)
-        }
-        updateSchedule(updatedSchedule)
-        showEditorDialog = false
-        editingPlant = null
-        prefillPlant = null
-      },
-    )
   }
 
   // Section 5.2: Inspect Plant Details Dialog
@@ -2329,12 +2334,13 @@ private fun MonthActivitySummaryCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlantEditorDialog(
+private fun PlantEditorFullScreenView(
   existingPlant: PlantItem?,
   prefillPlant: PlantItem? = null,
   initialName: String,
   onDismiss: () -> Unit,
   onConfirm: (PlantItem) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val isEditing = existingPlant != null
   val templatePlant = existingPlant ?: prefillPlant
@@ -2362,9 +2368,11 @@ private fun PlantEditorDialog(
 
   // Section 5.2 & Section 6: Autofocus and pre-select text on both create AND edit
   val focusRequester = remember { FocusRequester() }
+  val keyboardController = LocalSoftwareKeyboardController.current
   LaunchedEffect(Unit) {
     try {
       focusRequester.requestFocus()
+      keyboardController?.show()
     } catch (_: Exception) {}
   }
 
@@ -2398,257 +2406,247 @@ private fun PlantEditorDialog(
   // Section 6: Disable confirm buttons when inputs are invalid OR unchanged
   val canConfirm = !isNameBlank && !hasNoMonthsSelected && !isUnchanged
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+  BackHandler(onBack = onDismiss)
+
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("plant_editor_screen"),
+  ) {
+    ToolboxTopBar(
+      title = if (isEditing) "Customize Schedule" else "Add Plant",
+      subtext = "Select planting (theme) and harvest (accent) months",
+      icon = previewPlant.iconVector(),
+      onNavigateBack = onDismiss,
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      // Section 5.2: Context / Preview Card showing live Year Bar
+      Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        ),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Box(
+        Column(
           modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(
-            imageVector = previewPlant.iconVector(),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
-          Text(
-            text = if (isEditing) "Customize Schedule" else "Add Plant",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Select planting (theme) and harvest (accent) months",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        // Section 5.2: Context / Preview Card showing live Year Bar
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
           ) {
             Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.weight(1f),
             ) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
+              Box(
+                modifier = Modifier
+                  .size(28.dp)
+                  .clip(CircleShape)
+                  .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
               ) {
-                Box(
-                  modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Icon(
-                    imageVector = previewPlant.iconVector(),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-                Text(
-                  text = previewPlant.name,
-                  style = MaterialTheme.typography.bodyMedium,
-                  fontWeight = FontWeight.SemiBold,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
+                Icon(
+                  imageVector = previewPlant.iconVector(),
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
                 )
               }
               Text(
-                text = "${selectedCategory.displayName} • Plant: ${previewPlant.plantingSummary()} • Harvest: ${previewPlant.harvestSummary()}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = previewPlant.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
             }
-            PlantYearMonthBar(plant = previewPlant)
-          }
-        }
-
-        // Plant Name Input with inline validation (Section 5.2 & Section 6)
-        OutlinedTextField(
-          value = nameField,
-          onValueChange = { nameField = it },
-          label = { Text("Plant name") },
-          singleLine = true,
-          isError = nameField.text.isNotEmpty() && isNameBlank,
-          supportingText = if (nameField.text.isNotEmpty() && isNameBlank) {
-            { Text("Plant name cannot be blank") }
-          } else if (hasNoMonthsSelected) {
-            {
-              Text(
-                text = "Select at least one planting or harvesting month",
-                color = MaterialTheme.colorScheme.error,
-              )
-            }
-          } else {
-            null
-          },
-          shape = RoundedCornerShape(14.dp),
-          leadingIcon = {
-            Icon(previewPlant.iconVector(), contentDescription = null)
-          },
-          trailingIcon = {
-            if (nameField.text.isNotEmpty()) {
-              IconButton(onClick = { nameField = TextFieldValue("") }) {
-                Icon(Icons.Default.Clear, contentDescription = "Clear name")
-              }
-            }
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .focusRequester(focusRequester)
-            .testTag("custom_plant_name_input"),
-        )
-
-        // Category Selection
-        Text(
-          text = "Category",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.SemiBold,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          PlantCategory.entries.forEach { cat ->
-            FilterChip(
-              selected = selectedCategory == cat,
-              onClick = { selectedCategory = cat },
-              leadingIcon = {
-                Icon(
-                  imageVector = cat.iconVector(),
-                  contentDescription = null,
-                  modifier = Modifier.size(16.dp),
-                )
-              },
-              label = {
-                Text(
-                  text = cat.displayName,
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.Medium,
-                )
-              },
-              modifier = Modifier.height(FilterChipDefaults.Height),
-              shape = RoundedCornerShape(20.dp),
+            Text(
+              text = "${selectedCategory.displayName} • Plant: ${previewPlant.plantingSummary()} • Harvest: ${previewPlant.harvestSummary()}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
+          PlantYearMonthBar(plant = previewPlant)
+        }
+      }
+
+      // Plant Name Input with inline validation (Section 5.2 & Section 6)
+      OutlinedTextField(
+        value = nameField,
+        onValueChange = { nameField = it },
+        label = { Text("Plant name") },
+        singleLine = true,
+        isError = nameField.text.isNotEmpty() && isNameBlank,
+        supportingText = if (nameField.text.isNotEmpty() && isNameBlank) {
+          { Text("Plant name cannot be blank") }
+        } else if (hasNoMonthsSelected) {
+          {
+            Text(
+              text = "Select at least one planting or harvesting month",
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+        } else {
+          null
+        },
+        shape = RoundedCornerShape(14.dp),
+        leadingIcon = {
+          Icon(previewPlant.iconVector(), contentDescription = null)
+        },
+        trailingIcon = {
+          if (nameField.text.isNotEmpty()) {
+            IconButton(onClick = { nameField = TextFieldValue("") }) {
+              Icon(Icons.Default.Clear, contentDescription = "Clear name")
+            }
+          }
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .focusRequester(focusRequester)
+          .testTag("custom_plant_name_input"),
+      )
+
+      // Category Selection
+      Text(
+        text = "Category",
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        PlantCategory.entries.forEach { cat ->
+          FilterChip(
+            selected = selectedCategory == cat,
+            onClick = { selectedCategory = cat },
+            leadingIcon = {
+              Icon(
+                imageVector = cat.iconVector(),
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            label = {
+              Text(
+                text = cat.displayName,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+              )
+            },
+            modifier = Modifier.height(FilterChipDefaults.Height),
+            shape = RoundedCornerShape(20.dp),
+          )
+        }
+      }
+
+      // Planting Months Selector (Theme Color)
+      Text(
+        text = "Planting Months (Theme Color)",
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+      )
+      MonthMultiSelectorRow(
+        selectedMonths = plantingMonths,
+        activeContainerColor = MaterialTheme.colorScheme.primary,
+        activeContentColor = MaterialTheme.colorScheme.onPrimary,
+        tagPrefix = "dialog_planting_month",
+        onToggleMonth = { m ->
+          plantingMonths = if (m in plantingMonths) plantingMonths - m else plantingMonths + m
+        },
+      )
+
+      // Harvesting Months Selector (Accent Color)
+      Text(
+        text = "Harvesting Months (Accent Color)",
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.tertiary,
+      )
+      MonthMultiSelectorRow(
+        selectedMonths = harvestMonths,
+        activeContainerColor = MaterialTheme.colorScheme.tertiary,
+        activeContentColor = MaterialTheme.colorScheme.onTertiary,
+        tagPrefix = "dialog_harvest_month",
+        onToggleMonth = { m ->
+          harvestMonths = if (m in harvestMonths) harvestMonths - m else harvestMonths + m
+        },
+      )
+
+      // Optional Notes
+      OutlinedTextField(
+        value = notesText,
+        onValueChange = { notesText = it },
+        label = { Text("Growing tips / notes (optional)") },
+        shape = RoundedCornerShape(14.dp),
+        minLines = 3,
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("custom_plant_notes_input"),
+      )
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        TextButton(
+          onClick = onDismiss,
+          shape = CircleShape,
+        ) {
+          Text("Cancel")
         }
 
-        // Planting Months Selector (Theme Color)
-        Text(
-          text = "Planting Months (Theme Color)",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.SemiBold,
-          color = MaterialTheme.colorScheme.primary,
-        )
-        MonthMultiSelectorRow(
-          selectedMonths = plantingMonths,
-          activeContainerColor = MaterialTheme.colorScheme.primary,
-          activeContentColor = MaterialTheme.colorScheme.onPrimary,
-          tagPrefix = "dialog_planting_month",
-          onToggleMonth = { m ->
-            plantingMonths = if (m in plantingMonths) plantingMonths - m else plantingMonths + m
+        Button(
+          onClick = {
+            onConfirm(
+              previewPlant.copy(
+                name = trimmedName,
+              ),
+            )
           },
-        )
-
-        // Harvesting Months Selector (Accent Color)
-        Text(
-          text = "Harvesting Months (Accent Color)",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.SemiBold,
-          color = MaterialTheme.colorScheme.tertiary,
-        )
-        MonthMultiSelectorRow(
-          selectedMonths = harvestMonths,
-          activeContainerColor = MaterialTheme.colorScheme.tertiary,
-          activeContentColor = MaterialTheme.colorScheme.onTertiary,
-          tagPrefix = "dialog_harvest_month",
-          onToggleMonth = { m ->
-            harvestMonths = if (m in harvestMonths) harvestMonths - m else harvestMonths + m
-          },
-        )
-
-        // Optional Notes
-        OutlinedTextField(
-          value = notesText,
-          onValueChange = { notesText = it },
-          label = { Text("Growing tips / notes (optional)") },
-          shape = RoundedCornerShape(14.dp),
-          maxLines = 3,
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("custom_plant_notes_input"),
-        )
+          enabled = canConfirm,
+          shape = CircleShape,
+          modifier = Modifier.testTag("confirm_custom_plant_button"),
+        ) {
+          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(if (isEditing) "Save" else "Add to Schedule")
+        }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          onConfirm(
-            previewPlant.copy(
-              name = trimmedName,
-            ),
-          )
-        },
-        enabled = canConfirm,
-        shape = CircleShape,
-        modifier = Modifier.testTag("confirm_custom_plant_button"),
-      ) {
-        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(if (isEditing) "Save" else "Add to Schedule")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 /**

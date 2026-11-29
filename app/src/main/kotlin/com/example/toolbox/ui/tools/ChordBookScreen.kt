@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.toolbox.ui.theme.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -269,10 +270,6 @@ fun ChordBookScreen(
     }
   }
 
-  BackHandler(enabled = isSearchActive) {
-    closeSearch()
-  }
-
   fun toggleFavoriteTuning(tuning: ChordTuning) {
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     val updated = ChordBookEngine.toggleFavoriteTuning(favoriteTuningIds, tuning)
@@ -319,6 +316,10 @@ fun ChordBookScreen(
   var allowInversions by rememberSaveable { mutableStateOf(false) }
   var allowMutedInside by rememberSaveable { mutableStateOf(false) }
   var inspectedVoicing by remember { mutableStateOf<ChordVoicing?>(null) }
+
+  BackHandler(enabled = isSearchActive && inspectedVoicing == null) {
+    closeSearch()
+  }
 
   // --- Tab 2: Reverse Finder State ---
   var reverseSearchMode by rememberSaveable { mutableStateOf(ReverseSearchMode.CHORDS) }
@@ -409,6 +410,27 @@ fun ChordBookScreen(
   }
 
   CompositionLocalProvider(LocalChordBookActions provides chordBookDispatcher) {
+  val activeInspectedVoicing = inspectedVoicing
+  if (activeInspectedVoicing != null) {
+    VoicingInspectorFullScreenView(
+      voicing = activeInspectedVoicing,
+      tuning = activeTuning,
+      capoFret = capoFret,
+      enharmonicPref = enharmonicPref,
+      dotLabelMode = dotLabelMode,
+      onPinVoicing = {
+        pinChordToActiveProgression(
+          root = activeInspectedVoicing.rootPitchClass,
+          quality = activeInspectedVoicing.quality,
+          bass = activeInspectedVoicing.bassPitchClass,
+          preferredFrets = activeInspectedVoicing.frets,
+        )
+        inspectedVoicing = null
+      },
+      onDismiss = { inspectedVoicing = null },
+      modifier = modifier,
+    )
+  } else {
   Column(
     modifier = modifier
       .fillMaxSize()
@@ -922,28 +944,9 @@ fun ChordBookScreen(
     }
   }
   }
+  }
 
   // --- Dialogs ---
-
-  inspectedVoicing?.let { voicing ->
-    VoicingInspectorDialog(
-      voicing = voicing,
-      tuning = activeTuning,
-      capoFret = capoFret,
-      enharmonicPref = enharmonicPref,
-      dotLabelMode = dotLabelMode,
-      onPinVoicing = {
-        pinChordToActiveProgression(
-          root = voicing.rootPitchClass,
-          quality = voicing.quality,
-          bass = voicing.bassPitchClass,
-          preferredFrets = voicing.frets,
-        )
-        inspectedVoicing = null
-      },
-      onDismiss = { inspectedVoicing = null },
-    )
-  }
 
   if (showNewProgressionDialog) {
     ProgressionNameDialog(
@@ -4539,7 +4542,7 @@ private fun ChordTuningSearchCard(
 }
 
 @Composable
-private fun VoicingInspectorDialog(
+private fun VoicingInspectorFullScreenView(
   voicing: ChordVoicing,
   tuning: ChordTuning,
   capoFret: Int,
@@ -4547,7 +4550,10 @@ private fun VoicingInspectorDialog(
   dotLabelMode: DotLabelMode,
   onPinVoicing: () -> Unit,
   onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
+  BackHandler(onBack = onDismiss)
+
   val chordTitle = ChordBookEngine.formatChordSymbol(
     rootPitchClass = voicing.rootPitchClass,
     quality = voicing.quality,
@@ -4555,139 +4561,181 @@ private fun VoicingInspectorDialog(
     preference = enharmonicPref,
   )
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .testTag("voicing_inspector_screen"),
+  ) {
+    ToolboxTopBar(
+      title = "$chordTitle Voicing",
+      subtext = "${voicing.quality.fullName} • Shape ${voicing.compactNotation}",
+      icon = Icons.Default.MusicNote,
+      onNavigateBack = onDismiss,
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Box(
+        ChordDiagramCanvas(
+          voicing = voicing,
+          tuning = tuning,
+          capoFret = capoFret,
+          enharmonicPref = enharmonicPref,
+          dotLabelMode = dotLabelMode,
           modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.MusicNote,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
-          Text(
-            text = "$chordTitle Voicing",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "${voicing.quality.fullName} • Shape ${voicing.compactNotation}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
+            .fillMaxWidth()
+            .height(240.dp)
+            .padding(12.dp),
+        )
       }
-    },
-    text = {
+
+      // String-by-string anatomical breakdown
       Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          ChordDiagramCanvas(
-            voicing = voicing,
-            tuning = tuning,
-            capoFret = capoFret,
-            enharmonicPref = enharmonicPref,
-            dotLabelMode = dotLabelMode,
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(190.dp)
-              .padding(12.dp),
-          )
-        }
+        Text(
+          text = "String-by-String Breakdown",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        for (s in 0 until tuning.stringCount) {
+          val fret = voicing.frets.getOrElse(s) { -1 }
+          val finger = voicing.fingers.getOrElse(s) { 0 }
+          val stringNumber = tuning.stringCount - s
+          val openNote = ChordBookEngine.formatMidiNote(tuning.effectiveMidi(s, capoFret), enharmonicPref)
+          val isPlayed = fret >= 0
 
-        // String-by-string anatomical breakdown
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(
-            text = "String-by-String Breakdown",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          for (s in 0 until tuning.stringCount) {
-            val fret = voicing.frets.getOrElse(s) { -1 }
-            val finger = voicing.fingers.getOrElse(s) { 0 }
-            val stringNumber = tuning.stringCount - s
-            val openNote = ChordBookEngine.formatMidiNote(tuning.effectiveMidi(s, capoFret), enharmonicPref)
+          val detail = if (!isPlayed) {
+            "Muted (X)"
+          } else {
+            val midi = tuning.effectiveMidi(s, capoFret) + fret
+            val noteName = ChordBookEngine.formatMidiNote(midi, enharmonicPref)
+            val interval = ChordBookEngine.intervalName(
+              (midi.mod(12) - voicing.rootPitchClass).mod(12),
+              voicing.quality,
+            )
+            val fingerStr = if (fret == 0) "Open" else "Fret $fret (Finger $finger)"
+            "$noteName • Interval $interval • $fingerStr"
+          }
 
-            val detail = if (fret < 0) {
-              "Muted (X)"
-            } else {
-              val midi = tuning.effectiveMidi(s, capoFret) + fret
-              val noteName = ChordBookEngine.formatMidiNote(midi, enharmonicPref)
-              val interval = ChordBookEngine.intervalName(
-                (midi.mod(12) - voicing.rootPitchClass).mod(12),
-                voicing.quality,
-              )
-              val fingerStr = if (fret == 0) "Open" else "Fret $fret (Finger $finger)"
-              "$noteName • Interval $interval • $fingerStr"
-            }
-
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isPlayed) 0.45f else 0.25f),
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
             Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-              Text(
-                text = "Str $stringNumber ($openNote)",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = if (fret >= 0) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (fret >= 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+              Box(
+                modifier = Modifier
+                  .size(34.dp)
+                  .clip(CircleShape)
+                  .background(
+                    if (isPlayed) {
+                      MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                      MaterialTheme.colorScheme.surfaceVariant
+                    },
+                  ),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = stringNumber.toString(),
+                  style = MaterialTheme.typography.labelMedium,
+                  fontFamily = FontFamily.Monospace,
+                  fontWeight = FontWeight.Bold,
+                  color = if (isPlayed) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+                )
+              }
+
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text = "Str $stringNumber ($openNote)",
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontFamily = FontFamily.Monospace,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = detail,
+                  style = MaterialTheme.typography.bodySmall,
+                  fontWeight = if (isPlayed) FontWeight.Medium else FontWeight.Normal,
+                  color = if (isPlayed) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                  },
+                )
+              }
             }
           }
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = onPinVoicing,
-        shape = CircleShape,
-        modifier = Modifier.testTag("inspector_pin_voicing_button"),
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Pin Shape to Songbook")
+        TextButton(
+          onClick = onDismiss,
+          shape = CircleShape,
+        ) {
+          Text("Close")
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Button(
+          onClick = onPinVoicing,
+          shape = CircleShape,
+          modifier = Modifier.testTag("inspector_pin_voicing_button"),
+        ) {
+          Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Pin Shape to Songbook")
+        }
       }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Close")
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable

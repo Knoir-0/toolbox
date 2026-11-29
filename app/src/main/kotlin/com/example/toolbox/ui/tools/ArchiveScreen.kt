@@ -5,7 +5,6 @@ import com.example.toolbox.ui.theme.toolboxScreenBackground
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
@@ -17,11 +16,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -31,6 +28,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -47,7 +46,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,19 +62,16 @@ import com.example.toolbox.ui.theme.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
-import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -88,7 +84,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Inventory2
@@ -98,7 +93,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
@@ -108,6 +102,7 @@ import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.ZoomInMap
 import androidx.compose.material3.AlertDialog
 import com.example.toolbox.ui.theme.Button
 import androidx.compose.material3.ButtonDefaults
@@ -119,7 +114,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import com.example.toolbox.ui.theme.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import com.example.toolbox.ui.theme.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -131,14 +125,13 @@ import com.example.toolbox.ui.theme.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.example.toolbox.ui.theme.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -148,16 +141,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -165,14 +166,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.zIndex
-import androidx.core.content.FileProvider
 import com.example.toolbox.ui.theme.ToolboxTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -603,11 +602,14 @@ fun ArchiveScreen(
   }
 
   BackHandler(
-    enabled = isFabExpanded ||
-      isSelectionMode ||
-      isSearchActive ||
-      canGoUpInArchive ||
-      onNavigateBack != null,
+    enabled = entryForTextPreview == null &&
+      entryForImagePreview == null &&
+      !showCreateZipDialog &&
+      (isFabExpanded ||
+        isSelectionMode ||
+        isSearchActive ||
+        canGoUpInArchive ||
+        onNavigateBack != null),
   ) {
     when {
       isFabExpanded -> {
@@ -639,7 +641,81 @@ fun ArchiveScreen(
     ) {
     val currentInfo = archiveInfo
     val loadingFile = activeArchiveFile
-    if (currentInfo == null && loadingFile != null && isLoadingArchive) {
+    val activeTextEntry = entryForTextPreview
+    val activeImageEntry = entryForImagePreview
+    if (activeTextEntry != null && currentInfo != null) {
+      ArchiveTextPreviewFullScreenView(
+        archiveFile = currentInfo.file,
+        entry = activeTextEntry,
+        password = activeArchivePassword,
+        onDismiss = { entryForTextPreview = null },
+        onExtract = {
+          entryForTextPreview = null
+          runWithUnlockedArchive(currentInfo) {
+            extractPathsTarget = setOf(activeTextEntry.archivePath)
+          }
+        },
+      )
+    } else if (activeImageEntry != null && currentInfo != null) {
+      ArchiveImagePreviewFullScreenView(
+        archiveFile = currentInfo.file,
+        entry = activeImageEntry,
+        password = activeArchivePassword,
+        onDismiss = { entryForImagePreview = null },
+        onExtract = {
+          entryForImagePreview = null
+          runWithUnlockedArchive(currentInfo) {
+            extractPathsTarget = setOf(activeImageEntry.archivePath)
+          }
+        },
+        onShare = {
+          shareArchiveEntry(currentInfo, activeImageEntry)
+        },
+      )
+    } else if (showCreateZipDialog) {
+      CreateZipArchiveFullScreenView(
+        initialDirectory = activeArchiveFile?.parentFile ?: defaultBrowseDir,
+        initialSelectedFiles = preselectedFilesForZip,
+        onDismiss = {
+          showCreateZipDialog = false
+          preselectedFilesForZip = emptyList()
+        },
+        onCreateArchive = { sourceFiles, outputFile, format, compressionLevel, password, encryptionMethod ->
+          showCreateZipDialog = false
+          preselectedFilesForZip = emptyList()
+          coroutineScope.launch {
+            isBusy = true
+            val result = withContext(Dispatchers.IO) {
+              ArchiveEngine.createArchive(
+                sourceFiles = sourceFiles,
+                outputFile = outputFile,
+                format = format,
+                compressionLevel = compressionLevel,
+                password = password,
+                encryptionMethod = encryptionMethod,
+              )
+            }
+            isBusy = false
+            lastOperationBanner = result
+            if (result.success && result.outputFile != null) {
+              if (!password.isNullOrEmpty()) {
+                unlockedPasswords = unlockedPasswords + (result.outputFile.absolutePath to password)
+              } else {
+                unlockedPasswords = unlockedPasswords - result.outputFile.absolutePath
+              }
+              activeArchiveFile = result.outputFile
+              currentVirtualDir = ""
+              selectedArchivePaths = emptySet()
+              isSelectionMode = false
+              archiveRevision++
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            } else {
+              Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+            }
+          }
+        },
+      )
+    } else if (currentInfo == null && loadingFile != null && isLoadingArchive) {
       Column(
         modifier = Modifier
           .fillMaxSize()
@@ -1322,54 +1398,8 @@ fun ArchiveScreen(
   // DIALOGS
   // ============================================================================
 
-  // 1. Create / Zip Archive Dialog
-  if (showCreateZipDialog) {
-    CreateZipArchiveDialog(
-      initialDirectory = activeArchiveFile?.parentFile ?: defaultBrowseDir,
-      initialSelectedFiles = preselectedFilesForZip,
-      onDismiss = {
-        showCreateZipDialog = false
-        preselectedFilesForZip = emptyList()
-      },
-      onCreateArchive = { sourceFiles, outputFile, format, compressionLevel, password, encryptionMethod ->
-        showCreateZipDialog = false
-        preselectedFilesForZip = emptyList()
-        coroutineScope.launch {
-          isBusy = true
-          val result = withContext(Dispatchers.IO) {
-            ArchiveEngine.createArchive(
-              sourceFiles = sourceFiles,
-              outputFile = outputFile,
-              format = format,
-              compressionLevel = compressionLevel,
-              password = password,
-              encryptionMethod = encryptionMethod,
-            )
-          }
-          isBusy = false
-          lastOperationBanner = result
-          if (result.success && result.outputFile != null) {
-            if (!password.isNullOrEmpty()) {
-              unlockedPasswords = unlockedPasswords + (result.outputFile.absolutePath to password)
-            } else {
-              unlockedPasswords = unlockedPasswords - result.outputFile.absolutePath
-            }
-            activeArchiveFile = result.outputFile
-            currentVirtualDir = ""
-            selectedArchivePaths = emptySet()
-            isSelectionMode = false
-            archiveRevision++
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          } else {
-            Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
-          }
-        }
-      },
-    )
-  }
-
   // 2. Unlock Encrypted Archive Password Dialog
-  if (showUnlockPasswordDialog && archiveInfo != null && archiveInfo.isEncrypted) {
+  if (showUnlockPasswordDialog && archiveInfo != null && archiveInfo.isEncrypted && !showCreateZipDialog) {
     UnlockArchivePasswordDialog(
       archiveInfo = archiveInfo,
       onDismiss = {
@@ -1661,43 +1691,6 @@ fun ArchiveScreen(
       onShareArchive = {
         showArchiveInfoDialog = false
         shareConvertedFile(context, archiveInfo.file, archiveInfo.format.mimeType)
-      },
-    )
-  }
-
-  // 12. In-Archive Text Viewer Dialog
-  val activeTextEntry = entryForTextPreview
-  if (activeTextEntry != null && archiveInfo != null) {
-    ArchiveTextPreviewDialog(
-      archiveFile = archiveInfo.file,
-      entry = activeTextEntry,
-      password = activeArchivePassword,
-      onDismiss = { entryForTextPreview = null },
-      onExtract = {
-        entryForTextPreview = null
-        runWithUnlockedArchive(archiveInfo) {
-          extractPathsTarget = setOf(activeTextEntry.archivePath)
-        }
-      },
-    )
-  }
-
-  // 13. In-Archive Image Preview Dialog
-  val activeImageEntry = entryForImagePreview
-  if (activeImageEntry != null && archiveInfo != null) {
-    ArchiveImagePreviewDialog(
-      archiveFile = archiveInfo.file,
-      entry = activeImageEntry,
-      password = activeArchivePassword,
-      onDismiss = { entryForImagePreview = null },
-      onExtract = {
-        entryForImagePreview = null
-        runWithUnlockedArchive(archiveInfo) {
-          extractPathsTarget = setOf(activeImageEntry.archivePath)
-        }
-      },
-      onShare = {
-        shareArchiveEntry(archiveInfo, activeImageEntry)
       },
     )
   }
@@ -3419,7 +3412,7 @@ private fun ExtractArchiveDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CreateZipArchiveDialog(
+internal fun CreateZipArchiveFullScreenView(
   initialDirectory: File,
   initialSelectedFiles: List<File> = emptyList(),
   onDismiss: () -> Unit,
@@ -3498,6 +3491,7 @@ internal fun CreateZipArchiveDialog(
         }
         if (imported.isNotEmpty()) {
           selectedFiles = (selectedFiles + imported).distinctBy { it.absolutePath }
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         } else {
           Toast.makeText(context, "Could not load selected files", Toast.LENGTH_SHORT).show()
         }
@@ -3515,111 +3509,127 @@ internal fun CreateZipArchiveDialog(
     .ifEmpty { "archive" }
   val outputFile = File(outputDir, "$sanitizedStem.${selectedFormat.extension}")
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    modifier = Modifier.testTag("create_zip_dialog"),
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = if (encryptWithPassword) Icons.Default.Lock else Icons.Default.FolderZip,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
+  BackHandler(onBack = onDismiss)
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("create_zip_dialog"),
+  ) {
+    ToolboxTopBar(
+      title = "Create Archive",
+      subtext = buildString {
+        append("${selectedFiles.size} ${if (selectedFiles.size == 1) "item" else "items"} selected")
+        if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) {
+          append(" • ${encryptionMethod.shortLabel} encrypted")
         }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Create Archive",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = buildString {
-              append("${selectedFiles.size} ${if (selectedFiles.size == 1) "item" else "items"} selected")
-              if (encryptWithPassword) append(" • ${encryptionMethod.shortLabel} encrypted")
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 480.dp)
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        // 1. Archive filename input
+      },
+      icon = if (encryptWithPassword) Icons.Default.Lock else Icons.Default.FolderZip,
+      onNavigateBack = onDismiss,
+      backContentDescription = "Close create archive",
+    )
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    LazyColumn(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth(),
+      contentPadding = PaddingValues(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      // 1. Archive filename input
+      item(key = "zip_name_field") {
         OutlinedTextField(
           value = archiveNameInput,
           onValueChange = { archiveNameInput = it },
           label = { Text("Archive name (.${selectedFormat.extension})") },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Default.FolderZip,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+          },
+          trailingIcon = if (archiveNameInput.isNotEmpty()) {
+            {
+              IconButton(
+                onClick = { archiveNameInput = "" },
+                modifier = Modifier.size(32.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Clear,
+                  contentDescription = "Clear archive name",
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          } else {
+            null
+          },
           singleLine = true,
           shape = RoundedCornerShape(14.dp),
           modifier = Modifier
             .fillMaxWidth()
             .testTag("zip_name_input"),
         )
+      }
 
-        // 2. Format & Compression Chips
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically,
+      // 2. Format & Compression Chips
+      item(key = "zip_format_and_compression") {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          for (fmt in writableFormats) {
-            FilterChip(
-              selected = selectedFormat == fmt,
-              onClick = {
-                selectedFormat = fmt
-                if (!fmt.supportsPasswordEncryption && encryptWithPassword) {
-                  encryptWithPassword = false
-                }
-              },
-              label = { Text(fmt.displayName) },
-              shape = RoundedCornerShape(20.dp),
-              modifier = Modifier.testTag("zip_format_chip_${fmt.name}"),
-            )
-          }
-        }
-
-        if (selectedFormat == ArchiveFormat.ZIP) {
-          FlowRow(
-            modifier = Modifier.fillMaxWidth(),
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            for (level in ArchiveCompressionLevel.entries) {
+            for (fmt in writableFormats) {
               FilterChip(
-                selected = compressionLevel == level,
-                onClick = { compressionLevel = level },
-                label = { Text(level.shortLabel, fontSize = 12.sp) },
-                shape = RoundedCornerShape(16.dp),
+                selected = selectedFormat == fmt,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  selectedFormat = fmt
+                  if (!fmt.supportsPasswordEncryption && encryptWithPassword) {
+                    encryptWithPassword = false
+                  }
+                },
+                label = { Text(fmt.displayName) },
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.testTag("zip_format_chip_${fmt.name}"),
               )
             }
           }
-        }
 
-        // 2b. Password Encryption Toggle & Fields
+          if (selectedFormat == ArchiveFormat.ZIP) {
+            FlowRow(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              for (level in ArchiveCompressionLevel.entries) {
+                FilterChip(
+                  selected = compressionLevel == level,
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    compressionLevel = level
+                  },
+                  label = { Text(level.shortLabel, fontSize = 12.sp) },
+                  shape = RoundedCornerShape(20.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // 2b. Password Encryption Toggle & Fields
+      item(key = "zip_password_card") {
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(
@@ -3792,10 +3802,14 @@ internal fun CreateZipArchiveDialog(
             }
           }
         }
+      }
 
+      item(key = "zip_files_divider") {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+      }
 
-        // 3. System File Picker header & selected files list
+      // 3. System File Picker header & selected files list
+      item(key = "zip_files_header") {
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
@@ -3805,10 +3819,12 @@ internal fun CreateZipArchiveDialog(
             text = "Files to include",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
           )
 
           TextButton(
             onClick = { pickFilesForZipLauncher.launch(arrayOf("*/*")) },
+            shape = CircleShape,
             modifier = Modifier.testTag("zip_pick_files_button"),
           ) {
             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -3816,17 +3832,19 @@ internal fun CreateZipArchiveDialog(
             Text("Pick Files", fontSize = 12.sp)
           }
         }
+      }
 
-        if (selectedFiles.isEmpty()) {
+      if (selectedFiles.isEmpty()) {
+        item(key = "zip_files_empty") {
           Card(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(
-              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
             ),
             modifier = Modifier
               .fillMaxWidth()
               .height(96.dp)
-              .clip(RoundedCornerShape(12.dp))
+              .clip(RoundedCornerShape(14.dp))
               .clickable { pickFilesForZipLauncher.launch(arrayOf("*/*")) },
           ) {
             Box(
@@ -3840,102 +3858,146 @@ internal fun CreateZipArchiveDialog(
               )
             }
           }
-        } else {
-          Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        }
+      } else {
+        items(
+          items = selectedFiles,
+          key = { it.absolutePath },
+        ) { item ->
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(14.dp))
+              .testTag("zip_pick_item_${item.name}"),
           ) {
-            for (item in selectedFiles) {
-              Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(
-                  containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                ),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clip(RoundedCornerShape(12.dp))
-                  .testTag("zip_pick_item_${item.name}"),
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Icon(
+                imageVector = if (item.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                contentDescription = null,
+                tint = if (item.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = item.name,
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = if (item.isDirectory) "Folder" else FileManagerEngine.formatFileSize(item.length()),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              IconButton(
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  selectedFiles = selectedFiles.filterNot { it.absolutePath == item.absolutePath }
+                },
+                modifier = Modifier.size(32.dp),
               ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Icon(
-                    imageVector = if (item.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
-                    contentDescription = null,
-                    tint = if (item.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                  )
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = item.name,
-                      style = MaterialTheme.typography.bodyMedium,
-                      fontWeight = FontWeight.SemiBold,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                      text = if (item.isDirectory) "Folder" else FileManagerEngine.formatFileSize(item.length()),
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
-                  IconButton(
-                    onClick = {
-                      selectedFiles = selectedFiles.filterNot { it.absolutePath == item.absolutePath }
-                    },
-                    modifier = Modifier.size(28.dp),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.Close,
-                      contentDescription = "Remove ${item.name}",
-                      modifier = Modifier.size(16.dp),
-                    )
-                  }
-                }
+                Icon(
+                  imageVector = Icons.Default.Close,
+                  contentDescription = "Remove ${item.name}",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp),
+                )
               }
             }
           }
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          onCreateArchive(
-            selectedFiles,
-            outputFile,
-            selectedFormat,
-            compressionLevel,
-            if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) passwordInput else null,
-            if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) encryptionMethod else ArchiveEncryptionMethod.NONE,
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Folder,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
           )
-        },
-        enabled = selectedFiles.isNotEmpty() && sanitizedStem.isNotEmpty() && isPasswordConfigValid,
-        shape = CircleShape,
-        modifier = Modifier.testTag("confirm_create_zip_button"),
-      ) {
-        Icon(
-          imageVector = if (encryptWithPassword) Icons.Default.Lock else Icons.Default.FolderZip,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(if (encryptWithPassword) "Encrypt & Zip (${selectedFiles.size})" else "Zip (${selectedFiles.size})")
+          Text(
+            text = "${outputDir.name.ifEmpty { outputDir.absolutePath }}/${outputFile.name}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          TextButton(
+            onClick = onDismiss,
+            shape = CircleShape,
+          ) {
+            Text("Cancel")
+          }
+          Button(
+            onClick = {
+              onCreateArchive(
+                selectedFiles,
+                outputFile,
+                selectedFormat,
+                compressionLevel,
+                if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) passwordInput else null,
+                if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) encryptionMethod else ArchiveEncryptionMethod.NONE,
+              )
+            },
+            enabled = selectedFiles.isNotEmpty() && sanitizedStem.isNotEmpty() && isPasswordConfigValid,
+            shape = CircleShape,
+            modifier = Modifier.testTag("confirm_create_zip_button"),
+          ) {
+            Icon(
+              imageVector = if (encryptWithPassword) Icons.Default.Lock else Icons.Default.FolderZip,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              if (encryptWithPassword) {
+                "Encrypt & Zip (${selectedFiles.size})"
+              } else {
+                "Zip (${selectedFiles.size})"
+              }
+            )
+          }
+        }
       }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable
@@ -4956,7 +5018,7 @@ private fun ArchiveDetailRow(label: String, value: String) {
 }
 
 @Composable
-private fun ArchiveTextPreviewDialog(
+private fun ArchiveTextPreviewFullScreenView(
   archiveFile: File,
   entry: ArchiveEntryItem,
   password: String? = null,
@@ -4964,9 +5026,17 @@ private fun ArchiveTextPreviewDialog(
   onExtract: () -> Unit,
 ) {
   val context = LocalContext.current
+  val haptic = LocalHapticFeedback.current
   var loadedTextContent by remember(archiveFile.absolutePath, entry.archivePath, password) {
     mutableStateOf<String?>(null)
   }
+  var isSearchActive by rememberSaveable(archiveFile.absolutePath, entry.archivePath) {
+    mutableStateOf(false)
+  }
+  var searchQuery by rememberSaveable(archiveFile.absolutePath, entry.archivePath) {
+    mutableStateOf("")
+  }
+
   LaunchedEffect(archiveFile.absolutePath, entry.archivePath, password) {
     loadedTextContent = withContext(Dispatchers.IO) {
       ArchiveEngine.readEntryText(archiveFile, entry.archivePath, password = password) ?: ""
@@ -4974,93 +5044,213 @@ private fun ArchiveTextPreviewDialog(
   }
   val textContent = loadedTextContent.orEmpty()
 
-  Dialog(
-    onDismissRequest = onDismiss,
-    properties = DialogProperties(usePlatformDefaultWidth = false),
+  val lineCount = remember(textContent) {
+    if (textContent.isEmpty()) 0 else textContent.count { it == '\n' } + 1
+  }
+  val charCount = textContent.length
+
+  val highlightBackground = MaterialTheme.colorScheme.tertiaryContainer
+  val highlightForeground = MaterialTheme.colorScheme.onTertiaryContainer
+  val (highlightedText, matchCount) = remember(
+    textContent,
+    searchQuery,
+    highlightBackground,
+    highlightForeground,
   ) {
-    Surface(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(16.dp)
-        .testTag("archive_text_preview_dialog"),
-      shape = RoundedCornerShape(24.dp),
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 6.dp,
-    ) {
-      Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          IconButton(onClick = onDismiss) {
-            Icon(Icons.Default.Close, contentDescription = "Close")
+    val needle = searchQuery.trim()
+    if (needle.isEmpty() || textContent.isEmpty()) {
+      buildAnnotatedString { append(textContent) } to 0
+    } else {
+      var count = 0
+      val annotated = buildAnnotatedString {
+        var cursor = 0
+        while (cursor < textContent.length) {
+          val foundIdx = textContent.indexOf(needle, startIndex = cursor, ignoreCase = true)
+          if (foundIdx < 0) {
+            append(textContent.substring(cursor))
+            break
           }
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = entry.name,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-              text = "${entry.archivePath} • ${FileManagerEngine.formatFileSize(entry.sizeBytes)}",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+          if (foundIdx > cursor) {
+            append(textContent.substring(cursor, foundIdx))
           }
-          IconButton(
-            onClick = {
-              val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-              clipboard?.setPrimaryClip(ClipData.newPlainText(entry.name, textContent))
-              Toast.makeText(context, "Copied text to clipboard", Toast.LENGTH_SHORT).show()
-            },
-            enabled = loadedTextContent != null,
-          ) {
-            Icon(Icons.Default.ContentCopy, contentDescription = "Copy text")
+          val endIdx = foundIdx + needle.length
+          if (count < 2000) {
+            withStyle(
+              SpanStyle(
+                background = highlightBackground,
+                color = highlightForeground,
+                fontWeight = FontWeight.Bold,
+              )
+            ) {
+              append(textContent.substring(foundIdx, endIdx))
+            }
+          } else {
+            append(textContent.substring(foundIdx, endIdx))
           }
-          Button(
-            onClick = onExtract,
-            shape = CircleShape,
-            modifier = Modifier.padding(start = 4.dp),
-          ) {
-            Icon(Icons.Default.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Extract")
-          }
+          count++
+          cursor = endIdx
         }
+      }
+      annotated to count
+    }
+  }
 
-        HorizontalDivider()
+  BackHandler {
+    if (isSearchActive) {
+      isSearchActive = false
+      searchQuery = ""
+    } else {
+      onDismiss()
+    }
+  }
 
-        if (loadedTextContent == null) {
-          Box(
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxWidth(),
-            contentAlignment = Alignment.Center,
-          ) {
-            CircularProgressIndicator()
-          }
-        } else {
-          Box(
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxWidth()
-              .verticalScroll(rememberScrollState())
-              .padding(16.dp),
-          ) {
-            Text(
-              text = textContent,
-              style = MaterialTheme.typography.bodyMedium.copy(
-                fontFamily = FontFamily.Monospace,
-              ),
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-          }
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("archive_text_preview_screen"),
+  ) {
+    ToolboxTopBar(
+      title = entry.name,
+      subtext = "${entry.archivePath} • ${FileManagerEngine.formatFileSize(entry.sizeBytes)}",
+      icon = Icons.Default.Description,
+      onNavigateBack = onDismiss,
+      backContentDescription = "Close text preview",
+      actions = {
+        IconButton(
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText(entry.name, textContent))
+            Toast.makeText(context, "Copied text to clipboard", Toast.LENGTH_SHORT).show()
+          },
+          enabled = loadedTextContent != null,
+          modifier = Modifier.size(36.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.ContentCopy,
+            contentDescription = "Copy text",
+            tint = if (loadedTextContent != null) {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+        IconButton(
+          onClick = onExtract,
+          modifier = Modifier.size(36.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Unarchive,
+            contentDescription = "Extract file",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
+      searchState = ToolboxTopBarSearchState(
+        isActive = isSearchActive,
+        query = searchQuery,
+        onQueryChange = { searchQuery = it },
+        onOpenSearch = { isSearchActive = true },
+        onCloseSearch = {
+          isSearchActive = false
+          searchQuery = ""
+        },
+        placeholder = "Find in file...",
+      ),
+    )
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    if (loadedTextContent == null) {
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+      ) {
+        CircularProgressIndicator()
+      }
+    } else if (textContent.isEmpty()) {
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+      ) {
+        Text(
+          text = "Empty file",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    } else {
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(16.dp),
+      ) {
+        SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+          Text(
+            text = highlightedText,
+            style = MaterialTheme.typography.bodyMedium.copy(
+              fontFamily = FontFamily.Monospace,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+      }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = buildString {
+              append("$lineCount ${if (lineCount == 1) "line" else "lines"}")
+              append(" • ")
+              append("$charCount ${if (charCount == 1) "char" else "chars"}")
+              if (searchQuery.trim().isNotEmpty()) {
+                append(" • ")
+                append("$matchCount ${if (matchCount == 1) "match" else "matches"}")
+              }
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Button(
+          onClick = onExtract,
+          shape = CircleShape,
+        ) {
+          Icon(
+            imageVector = Icons.Default.Unarchive,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Extract")
         }
       }
     }
@@ -5068,7 +5258,7 @@ private fun ArchiveTextPreviewDialog(
 }
 
 @Composable
-private fun ArchiveImagePreviewDialog(
+private fun ArchiveImagePreviewFullScreenView(
   archiveFile: File,
   entry: ArchiveEntryItem,
   password: String? = null,
@@ -5076,12 +5266,21 @@ private fun ArchiveImagePreviewDialog(
   onExtract: () -> Unit,
   onShare: () -> Unit,
 ) {
+  val haptic = LocalHapticFeedback.current
   var loadedBitmap by remember(archiveFile.absolutePath, entry.archivePath, password) {
     mutableStateOf<android.graphics.Bitmap?>(null)
   }
   var isLoadingPreview by remember(archiveFile.absolutePath, entry.archivePath, password) {
     mutableStateOf(true)
   }
+  var zoomScale by remember(archiveFile.absolutePath, entry.archivePath) {
+    mutableFloatStateOf(1f)
+  }
+  var panOffset by remember(archiveFile.absolutePath, entry.archivePath) {
+    mutableStateOf(Offset.Zero)
+  }
+  var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+
   LaunchedEffect(archiveFile.absolutePath, entry.archivePath, password) {
     isLoadingPreview = true
     loadedBitmap = withContext(Dispatchers.IO) {
@@ -5100,87 +5299,209 @@ private fun ArchiveImagePreviewDialog(
   }
   val bitmap = loadedBitmap
 
-  Dialog(
-    onDismissRequest = onDismiss,
-    properties = DialogProperties(usePlatformDefaultWidth = false),
+  val dimensionsAndSizeSubtext = buildString {
+    if (bitmap != null) {
+      append("${bitmap.width} × ${bitmap.height} px • ")
+    }
+    append(FileManagerEngine.formatFileSize(entry.sizeBytes))
+  }
+
+  BackHandler(onBack = onDismiss)
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .testTag("archive_image_preview_screen"),
   ) {
-    Surface(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(16.dp)
-        .testTag("archive_image_preview_dialog"),
-      shape = RoundedCornerShape(24.dp),
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 6.dp,
-    ) {
-      Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
+    ToolboxTopBar(
+      title = entry.name,
+      subtext = dimensionsAndSizeSubtext,
+      icon = Icons.Default.Image,
+      onNavigateBack = onDismiss,
+      backContentDescription = "Close image preview",
+      actions = {
+        IconButton(
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onShare()
+          },
+          enabled = bitmap != null,
+          modifier = Modifier.size(36.dp),
         ) {
-          IconButton(onClick = onDismiss) {
-            Icon(Icons.Default.Close, contentDescription = "Close")
+          Icon(
+            imageVector = Icons.Default.Share,
+            contentDescription = "Share image",
+            tint = if (bitmap != null) {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+        IconButton(
+          onClick = onExtract,
+          modifier = Modifier.size(36.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Unarchive,
+            contentDescription = "Extract image",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
+    )
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Box(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .clipToBounds()
+        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+        .onSizeChanged { viewportSize = it }
+        .pointerInput(archiveFile.absolutePath, entry.archivePath, bitmap != null) {
+          if (bitmap == null) return@pointerInput
+          detectTapGestures(
+            onDoubleTap = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              if (zoomScale > 1.05f) {
+                zoomScale = 1f
+                panOffset = Offset.Zero
+              } else {
+                zoomScale = 2.5f
+                panOffset = Offset.Zero
+              }
+            },
+          )
+        }
+        .pointerInput(archiveFile.absolutePath, entry.archivePath, bitmap != null) {
+          if (bitmap == null) return@pointerInput
+          detectTransformGestures { _, pan, zoom, _ ->
+            val nextScale = (zoomScale * zoom).coerceIn(1f, 5f)
+            zoomScale = nextScale
+            if (nextScale <= 1.01f) {
+              zoomScale = 1f
+              panOffset = Offset.Zero
+            } else {
+              val maxPanX = (viewportSize.width * (nextScale - 1f)) / 2f
+              val maxPanY = (viewportSize.height * (nextScale - 1f)) / 2f
+              panOffset = Offset(
+                x = (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
+                y = (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY),
+              )
+            }
           }
+        },
+      contentAlignment = Alignment.Center,
+    ) {
+      if (isLoadingPreview) {
+        CircularProgressIndicator()
+      } else if (bitmap != null) {
+        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+        Image(
+          bitmap = imageBitmap,
+          contentDescription = entry.name,
+          contentScale = ContentScale.Fit,
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(12.dp)
+            .graphicsLayer {
+              scaleX = zoomScale
+              scaleY = zoomScale
+              translationX = panOffset.x
+              translationY = panOffset.y
+            },
+        )
+      } else {
+        Text(
+          text = "Unable to decode image from archive",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.error,
+        )
+      }
+
+      if (zoomScale > 1.02f) {
+        OutlinedButton(
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            zoomScale = 1f
+            panOffset = Offset.Zero
+          },
+          shape = CircleShape,
+          colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+          ),
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 12.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.ZoomInMap,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text = entry.name,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f),
+            text = "${(zoomScale * 100).toInt()}% • Reset",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+          )
+        }
+      }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = if (bitmap != null) {
+              "${bitmap.width} × ${bitmap.height} px"
+            } else {
+              entry.extension.uppercase(Locale.getDefault()).ifEmpty { "Image" }
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          IconButton(onClick = onShare) {
-            Icon(Icons.Default.Share, contentDescription = "Share")
-          }
-          Button(
-            onClick = onExtract,
-            shape = CircleShape,
-          ) {
-            Icon(Icons.Default.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Extract")
-          }
-        }
-
-        HorizontalDivider()
-
-        Box(
-          modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.05f))
-            .padding(12.dp),
-          contentAlignment = Alignment.Center,
-        ) {
-          if (isLoadingPreview) {
-            CircularProgressIndicator()
-          } else if (bitmap != null) {
-            Image(
-              bitmap = bitmap.asImageBitmap(),
-              contentDescription = entry.name,
-              modifier = Modifier.fillMaxSize(),
-            )
-          } else {
-            Text("Unable to decode image from archive", color = MaterialTheme.colorScheme.error)
-          }
-        }
-
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
           Text(
-            text = if (bitmap != null) "${bitmap.width} × ${bitmap.height} px" else "",
-            style = MaterialTheme.typography.labelMedium,
+            text = "${entry.archivePath} • ${FileManagerEngine.formatFileSize(entry.sizeBytes)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
-          Text(
-            text = FileManagerEngine.formatFileSize(entry.sizeBytes),
-            style = MaterialTheme.typography.labelMedium,
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Button(
+          onClick = onExtract,
+          shape = CircleShape,
+        ) {
+          Icon(
+            imageVector = Icons.Default.Unarchive,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
           )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Extract")
         }
       }
     }

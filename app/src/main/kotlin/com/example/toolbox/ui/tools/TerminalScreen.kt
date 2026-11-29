@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -223,8 +224,25 @@ fun TerminalScreen(
     keyboardController?.hide()
   }
 
-  BackHandler(enabled = isSearchActive) {
+  BackHandler(enabled = isSearchActive && !showAdbSetupDialog) {
     closeSearch()
+  }
+
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted) {
+      val started = controller.startNotificationPairingSession()
+      if (started) {
+        openDeveloperOptionsSettings(context)
+      }
+    } else {
+      Toast.makeText(
+        context,
+        "Notification permission is needed for notification-shade pairing (split-screen still works).",
+        Toast.LENGTH_LONG,
+      ).show()
+    }
   }
 
   val subtext = remember(backendMode, workingDirectory, adbConnectionState, isRunning, activeCommandText) {
@@ -250,6 +268,61 @@ fun TerminalScreen(
     )
   }
 
+  if (showAdbSetupDialog) {
+    WirelessAdbSetupFullScreenView(
+      connectionState = adbConnectionState,
+      statusMessage = adbStatusMessage,
+      initialHost = adbHost,
+      initialConnectPort = adbConnectPort,
+      initialPairPort = adbPairPort,
+      isAlreadyPaired = controller.repository.loadAdbPaired(),
+      discoveredEndpoints = discoveredEndpoints,
+      onConnect = { host, port ->
+        controller.connectWirelessAdb(host = host, connectPort = port) { success, _ ->
+          if (success) showAdbSetupDialog = false
+        }
+      },
+      onPair = { host, pairPort, code, onPairedCallback ->
+        controller.pairWirelessAdb(host = host, pairPort = pairPort, pairingCode = code) { success, _ ->
+          onPairedCallback(success)
+          if (success && controller.adbConnectionState.value == AdbConnectionState.CONNECTED) {
+            showAdbSetupDialog = false
+          }
+        }
+      },
+      onStartNotificationPairing = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (TodoNotificationHelper.hasNotificationPermission(context)) {
+          val started = controller.startNotificationPairingSession()
+          if (started) {
+            openDeveloperOptionsSettings(context)
+          } else {
+            Toast.makeText(
+              context,
+              "Enable Notifications in Settings to pair from the notification shade.",
+              Toast.LENGTH_SHORT,
+            ).show()
+          }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+          Toast.makeText(
+            context,
+            "Enable Notifications in Toolbox Settings → Permissions first, or use split-screen.",
+            Toast.LENGTH_LONG,
+          ).show()
+        }
+      },
+      onDisconnect = {
+        controller.disconnectWirelessAdb()
+      },
+      onOpenDeveloperOptions = {
+        openDeveloperOptionsSettings(context)
+      },
+      onDismiss = { showAdbSetupDialog = false },
+      modifier = modifier,
+    )
+  } else {
   Column(
     modifier = modifier
       .fillMaxSize()
@@ -949,78 +1022,6 @@ fun TerminalScreen(
       }
     }
   }
-
-  val notificationPermissionLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    if (granted) {
-      val started = controller.startNotificationPairingSession()
-      if (started) {
-        openDeveloperOptionsSettings(context)
-      }
-    } else {
-      Toast.makeText(
-        context,
-        "Notification permission is needed for notification-shade pairing (split-screen still works).",
-        Toast.LENGTH_LONG,
-      ).show()
-    }
-  }
-
-  // Dialog 1: Option 3 Wireless ADB Pairing & Loopback Connection Dialog (DESIGN_LANGUAGE.md Section 5.2)
-  if (showAdbSetupDialog) {
-    WirelessAdbSetupDialog(
-      connectionState = adbConnectionState,
-      statusMessage = adbStatusMessage,
-      initialHost = adbHost,
-      initialConnectPort = adbConnectPort,
-      initialPairPort = adbPairPort,
-      isAlreadyPaired = controller.repository.loadAdbPaired(),
-      discoveredEndpoints = discoveredEndpoints,
-      onConnect = { host, port ->
-        controller.connectWirelessAdb(host = host, connectPort = port) { success, _ ->
-          if (success) showAdbSetupDialog = false
-        }
-      },
-      onPair = { host, pairPort, code, onPairedCallback ->
-        controller.pairWirelessAdb(host = host, pairPort = pairPort, pairingCode = code) { success, _ ->
-          onPairedCallback(success)
-          if (success && controller.adbConnectionState.value == AdbConnectionState.CONNECTED) {
-            showAdbSetupDialog = false
-          }
-        }
-      },
-      onStartNotificationPairing = {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        if (TodoNotificationHelper.hasNotificationPermission(context)) {
-          val started = controller.startNotificationPairingSession()
-          if (started) {
-            openDeveloperOptionsSettings(context)
-          } else {
-            Toast.makeText(
-              context,
-              "Enable Notifications in Settings to pair from the notification shade.",
-              Toast.LENGTH_SHORT,
-            ).show()
-          }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-          Toast.makeText(
-            context,
-            "Enable Notifications in Toolbox Settings → Permissions first, or use split-screen.",
-            Toast.LENGTH_LONG,
-          ).show()
-        }
-      },
-      onDisconnect = {
-        controller.disconnectWirelessAdb()
-      },
-      onOpenDeveloperOptions = {
-        openDeveloperOptionsSettings(context)
-      },
-      onDismiss = { showAdbSetupDialog = false },
-    )
   }
 
   // Dialog 2: Font Size Adjustment Dialog with SlimDotSlider (DESIGN_LANGUAGE.md Section 5.2 & 5.6)
@@ -1510,11 +1511,12 @@ private fun TerminalPresetCatalogCard(
 }
 
 /**
- * Dialog for configuring & pairing Option 3 (Wireless ADB Loopback) in compliance with
- * `DESIGN_LANGUAGE.md` Section 5.2 (28.dp corners, 44.dp icon badge, context card, 14.dp inputs, CircleShape buttons).
+ * Full-screen view for configuring & pairing Option 3 (Wireless ADB Loopback) in compliance with
+ * `DESIGN_LANGUAGE.md` Section 5.1 (`ToolboxTopBar` 68.dp fixed height, 14.dp cards/inputs, `CircleShape` buttons,
+ * scrollable body for split-screen mode, and `.imePadding()`).
  */
 @Composable
-private fun WirelessAdbSetupDialog(
+private fun WirelessAdbSetupFullScreenView(
   connectionState: AdbConnectionState,
   statusMessage: String,
   initialHost: String,
@@ -1528,7 +1530,10 @@ private fun WirelessAdbSetupDialog(
   onDisconnect: () -> Unit,
   onOpenDeveloperOptions: () -> Unit,
   onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
+  BackHandler(onBack = onDismiss)
+
   var isPairingMode by rememberSaveable { mutableStateOf(!isAlreadyPaired && connectionState != AdbConnectionState.CONNECTED) }
   var hostField by remember {
     mutableStateOf(TextFieldValue(initialHost, TextRange(0, initialHost.length)))
@@ -1588,381 +1593,374 @@ private fun WirelessAdbSetupDialog(
     isHostValid && isConnectPortValid
   }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("wireless_adb_setup_screen"),
+  ) {
+    ToolboxTopBar(
+      title = "Wireless ADB Shell",
+      subtext = "Built-in SPAKE2 pairing • uid=2000",
+      icon = Icons.Default.AdminPanelSettings,
+      onNavigateBack = onDismiss,
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      // Context / Status Preview Card
+      Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Box(
+        Column(
           modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          Icon(
-            imageVector = Icons.Default.AdminPanelSettings,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = connectionState.label,
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = if (connectionState == AdbConnectionState.CONNECTED) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurface
+              },
+            )
+            TextButton(
+              onClick = onOpenDeveloperOptions,
+              shape = CircleShape,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+              modifier = Modifier.height(28.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Settings,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = "Developer Options",
+                style = MaterialTheme.typography.labelSmall,
+              )
+            }
+          }
           Text(
-            text = "Wireless ADB Shell",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Built-in SPAKE2 pairing • uid=2000",
+            text = statusMessage,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        // Context / Status Preview Card
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Text(
-                text = connectionState.label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (connectionState == AdbConnectionState.CONNECTED) {
-                  MaterialTheme.colorScheme.primary
-                } else {
-                  MaterialTheme.colorScheme.onSurface
-                },
-              )
-              TextButton(
-                onClick = onOpenDeveloperOptions,
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                modifier = Modifier.height(28.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Default.Settings,
-                  contentDescription = null,
-                  modifier = Modifier.size(14.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                  text = "Developer Options",
-                  style = MaterialTheme.typography.labelSmall,
-                )
-              }
-            }
-            Text(
-              text = statusMessage,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
-            if (discoveredEndpoints.isNotEmpty()) {
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                discoveredEndpoints.forEach { ep ->
-                  FilterChip(
-                    selected = false,
-                    onClick = {
-                      val p = ep.port.toString()
-                      if (ep.isPairingService) {
-                        isPairingMode = true
-                        pairPortField = TextFieldValue(p, TextRange(p.length))
-                      } else {
-                        isPairingMode = false
-                        connectPortField = TextFieldValue(p, TextRange(p.length))
-                      }
-                    },
-                    label = {
-                      Text(
-                        text = if (ep.isPairingService) "Pair :${ep.port}" else "Connect :${ep.port}",
-                        style = MaterialTheme.typography.labelSmall,
-                      )
-                    },
-                    shape = RoundedCornerShape(20.dp),
-                  )
-                }
+          if (discoveredEndpoints.isNotEmpty()) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              discoveredEndpoints.forEach { ep ->
+                FilterChip(
+                  selected = false,
+                  onClick = {
+                    val p = ep.port.toString()
+                    if (ep.isPairingService) {
+                      isPairingMode = true
+                      pairPortField = TextFieldValue(p, TextRange(p.length))
+                    } else {
+                      isPairingMode = false
+                      connectPortField = TextFieldValue(p, TextRange(p.length))
+                    }
+                  },
+                  label = {
+                    Text(
+                      text = if (ep.isPairingService) "Pair :${ep.port}" else "Connect :${ep.port}",
+                      style = MaterialTheme.typography.labelSmall,
+                    )
+                  },
+                  shape = RoundedCornerShape(20.dp),
+                )
               }
             }
           }
         }
+      }
 
-        // Mode switcher: Connect vs Pair with 6-Digit Code
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+      // Mode switcher: Connect vs Pair with 6-Digit Code
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilterChip(
+          selected = !isPairingMode,
+          onClick = { isPairingMode = false },
+          label = { Text("1. Connect Port", style = MaterialTheme.typography.labelMedium) },
+          leadingIcon = {
+            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+          },
+          shape = RoundedCornerShape(20.dp),
+          modifier = Modifier.weight(1f),
+        )
+        FilterChip(
+          selected = isPairingMode,
+          onClick = { isPairingMode = true },
+          label = { Text("2. Pair Code", style = MaterialTheme.typography.labelMedium) },
+          leadingIcon = {
+            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+          },
+          shape = RoundedCornerShape(20.dp),
+          modifier = Modifier.weight(1f),
+        )
+      }
+
+      if (isPairingMode) {
+        FilledTonalButton(
+          onClick = onStartNotificationPairing,
+          shape = CircleShape,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("action_pair_via_notification"),
         ) {
-          FilterChip(
-            selected = !isPairingMode,
-            onClick = { isPairingMode = false },
-            label = { Text("1. Connect Port", style = MaterialTheme.typography.labelMedium) },
-            leadingIcon = {
-              Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-            },
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.weight(1f),
+          Icon(
+            imageVector = Icons.Default.Notifications,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
           )
-          FilterChip(
-            selected = isPairingMode,
-            onClick = { isPairingMode = true },
-            label = { Text("2. Pair Code", style = MaterialTheme.typography.labelMedium) },
-            leadingIcon = {
-              Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-            },
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.weight(1f),
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = "Pair via Notification & Open Settings",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
           )
         }
+      }
 
-        if (isPairingMode) {
-          FilledTonalButton(
-            onClick = onStartNotificationPairing,
+      OutlinedTextField(
+        value = hostField,
+        onValueChange = { next ->
+          val txt = next.text.trim()
+          if (txt.count { it == ':' } == 1 && !txt.endsWith(':')) {
+            val h = txt.substringBefore(':').trim()
+            val p = txt.substringAfter(':').trim().toIntOrNull()
+            if (h.isNotEmpty() && p != null && p in 1..65535) {
+              hostField = TextFieldValue(h, TextRange(h.length))
+              val pStr = p.toString()
+              if (isPairingMode) {
+                pairPortField = TextFieldValue(pStr, TextRange(pStr.length))
+              } else {
+                connectPortField = TextFieldValue(pStr, TextRange(pStr.length))
+              }
+              return@OutlinedTextField
+            }
+          }
+          hostField = next
+        },
+        label = { Text("Host (127.0.0.1 or Wi-Fi IP)") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        isError = !isHostValid,
+        leadingIcon = {
+          Icon(Icons.Default.Wifi, contentDescription = null)
+        },
+        trailingIcon = {
+          if (hostField.text.isNotEmpty()) {
+            IconButton(onClick = { hostField = TextFieldValue("") }) {
+              Icon(Icons.Default.Clear, contentDescription = "Clear host")
+            }
+          }
+        },
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      if (!isPairingMode) {
+        OutlinedTextField(
+          value = connectPortField,
+          onValueChange = { connectPortField = it },
+          label = { Text("Wireless Debugging Port (e.g. 5555 or 38xxx)") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          isError = !isConnectPortValid,
+          keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            imeAction = ImeAction.Done,
+          ),
+          keyboardActions = KeyboardActions(
+            onDone = {
+              if (canSubmit) {
+                onConnect(parsedHost, parsedConnectPort ?: DEFAULT_TERMINAL_ADB_PORT)
+              }
+            },
+          ),
+          leadingIcon = {
+            Icon(Icons.Default.Terminal, contentDescription = null)
+          },
+          trailingIcon = {
+            if (connectPortField.text.isNotEmpty()) {
+              IconButton(onClick = { connectPortField = TextFieldValue("") }) {
+                Icon(Icons.Default.Clear, contentDescription = "Clear port")
+              }
+            }
+          },
+          supportingText = {
+            Text(
+              text = if (!isConnectPortValid) {
+                "Enter a valid TCP port between 1 and 65535"
+              } else {
+                "Shown under Wireless Debugging → IP address & Port (auto-detected via mDNS)"
+              },
+            )
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .testTag("adb_connect_port_input"),
+        )
+      } else {
+        OutlinedTextField(
+          value = pairPortField,
+          onValueChange = { pairPortField = it },
+          label = { Text("Pairing Port") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          isError = !isPairPortValid,
+          keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            imeAction = ImeAction.Next,
+          ),
+          leadingIcon = {
+            Icon(Icons.Default.Link, contentDescription = null)
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester),
+        )
+
+        OutlinedTextField(
+          value = pairingCodeField,
+          onValueChange = { pairingCodeField = it },
+          label = { Text("6-Digit Wi-Fi Pairing Code") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          isError = pairingCodeField.text.isNotEmpty() && !isPairingCodeValid,
+          keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            imeAction = ImeAction.Done,
+          ),
+          keyboardActions = KeyboardActions(
+            onDone = {
+              if (canSubmit) {
+                onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode) { paired ->
+                  if (paired) {
+                    pairingCodeField = TextFieldValue("")
+                    isPairingMode = false
+                  }
+                }
+              }
+            },
+          ),
+          leadingIcon = {
+            Icon(Icons.Default.Key, contentDescription = null)
+          },
+          trailingIcon = {
+            if (pairingCodeField.text.isNotEmpty()) {
+              IconButton(onClick = { pairingCodeField = TextFieldValue("") }) {
+                Icon(Icons.Default.Clear, contentDescription = "Clear pairing code")
+              }
+            }
+          },
+          supportingText = {
+            Text("Use 'Pair via Notification' above, or split-screen with Wireless Debugging")
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("adb_pairing_code_input"),
+        )
+      }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (connectionState == AdbConnectionState.CONNECTED) {
+            TextButton(
+              onClick = {
+                onDisconnect()
+                onDismiss()
+              },
+              shape = CircleShape,
+            ) {
+              Text("Disconnect", color = MaterialTheme.colorScheme.error)
+            }
+          }
+        }
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          TextButton(
+            onClick = onDismiss,
             shape = CircleShape,
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("action_pair_via_notification"),
+          ) {
+            Text("Close")
+          }
+          Button(
+            onClick = {
+              if (isPairingMode) {
+                onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode) { paired ->
+                  if (paired) {
+                    pairingCodeField = TextFieldValue("")
+                    isPairingMode = false
+                  }
+                }
+              } else {
+                onConnect(parsedHost, parsedConnectPort ?: DEFAULT_TERMINAL_ADB_PORT)
+              }
+            },
+            enabled = canSubmit,
+            shape = CircleShape,
+            modifier = Modifier.testTag("action_confirm_adb_dialog"),
           ) {
             Icon(
-              imageVector = Icons.Default.Notifications,
+              imageVector = if (isPairingMode) Icons.Default.Key else Icons.Default.Check,
               contentDescription = null,
               modifier = Modifier.size(18.dp),
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = "Pair via Notification & Open Settings",
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.SemiBold,
-            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(if (isPairingMode) "Pair Device" else "Connect Shell")
           }
         }
-
-        OutlinedTextField(
-          value = hostField,
-          onValueChange = { next ->
-            val txt = next.text.trim()
-            if (txt.count { it == ':' } == 1 && !txt.endsWith(':')) {
-              val h = txt.substringBefore(':').trim()
-              val p = txt.substringAfter(':').trim().toIntOrNull()
-              if (h.isNotEmpty() && p != null && p in 1..65535) {
-                hostField = TextFieldValue(h, TextRange(h.length))
-                val pStr = p.toString()
-                if (isPairingMode) {
-                  pairPortField = TextFieldValue(pStr, TextRange(pStr.length))
-                } else {
-                  connectPortField = TextFieldValue(pStr, TextRange(pStr.length))
-                }
-                return@OutlinedTextField
-              }
-            }
-            hostField = next
-          },
-          label = { Text("Host (127.0.0.1 or Wi-Fi IP)") },
-          singleLine = true,
-          shape = RoundedCornerShape(14.dp),
-          isError = !isHostValid,
-          leadingIcon = {
-            Icon(Icons.Default.Wifi, contentDescription = null)
-          },
-          trailingIcon = {
-            if (hostField.text.isNotEmpty()) {
-              IconButton(onClick = { hostField = TextFieldValue("") }) {
-                Icon(Icons.Default.Clear, contentDescription = "Clear host")
-              }
-            }
-          },
-          modifier = Modifier.fillMaxWidth(),
-        )
-
-        if (!isPairingMode) {
-          OutlinedTextField(
-            value = connectPortField,
-            onValueChange = { connectPortField = it },
-            label = { Text("Wireless Debugging Port (e.g. 5555 or 38xxx)") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            isError = !isConnectPortValid,
-            keyboardOptions = KeyboardOptions(
-              keyboardType = KeyboardType.Number,
-              imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(
-              onDone = {
-                if (canSubmit) {
-                  onConnect(parsedHost, parsedConnectPort ?: DEFAULT_TERMINAL_ADB_PORT)
-                }
-              },
-            ),
-            leadingIcon = {
-              Icon(Icons.Default.Terminal, contentDescription = null)
-            },
-            trailingIcon = {
-              if (connectPortField.text.isNotEmpty()) {
-                IconButton(onClick = { connectPortField = TextFieldValue("") }) {
-                  Icon(Icons.Default.Clear, contentDescription = "Clear port")
-                }
-              }
-            },
-            supportingText = {
-              Text(
-                text = if (!isConnectPortValid) {
-                  "Enter a valid TCP port between 1 and 65535"
-                } else {
-                  "Shown under Wireless Debugging → IP address & Port (auto-detected via mDNS)"
-                },
-              )
-            },
-            modifier = Modifier
-              .fillMaxWidth()
-              .focusRequester(focusRequester)
-              .testTag("adb_connect_port_input"),
-          )
-        } else {
-          OutlinedTextField(
-            value = pairPortField,
-            onValueChange = { pairPortField = it },
-            label = { Text("Pairing Port") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            isError = !isPairPortValid,
-            keyboardOptions = KeyboardOptions(
-              keyboardType = KeyboardType.Number,
-              imeAction = ImeAction.Next,
-            ),
-            leadingIcon = {
-              Icon(Icons.Default.Link, contentDescription = null)
-            },
-            modifier = Modifier
-              .fillMaxWidth()
-              .focusRequester(focusRequester),
-          )
-
-          OutlinedTextField(
-            value = pairingCodeField,
-            onValueChange = { pairingCodeField = it },
-            label = { Text("6-Digit Wi-Fi Pairing Code") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            isError = pairingCodeField.text.isNotEmpty() && !isPairingCodeValid,
-            keyboardOptions = KeyboardOptions(
-              keyboardType = KeyboardType.Number,
-              imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(
-              onDone = {
-                if (canSubmit) {
-                  onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode) { paired ->
-                    if (paired) {
-                      pairingCodeField = TextFieldValue("")
-                      isPairingMode = false
-                    }
-                  }
-                }
-              },
-            ),
-            leadingIcon = {
-              Icon(Icons.Default.Key, contentDescription = null)
-            },
-            trailingIcon = {
-              if (pairingCodeField.text.isNotEmpty()) {
-                IconButton(onClick = { pairingCodeField = TextFieldValue("") }) {
-                  Icon(Icons.Default.Clear, contentDescription = "Clear pairing code")
-                }
-              }
-            },
-            supportingText = {
-              Text("Use 'Pair via Notification' above, or split-screen with Wireless Debugging")
-            },
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("adb_pairing_code_input"),
-          )
-        }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          if (isPairingMode) {
-            onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode) { paired ->
-              if (paired) {
-                pairingCodeField = TextFieldValue("")
-                isPairingMode = false
-              }
-            }
-          } else {
-            onConnect(parsedHost, parsedConnectPort ?: DEFAULT_TERMINAL_ADB_PORT)
-          }
-        },
-        enabled = canSubmit,
-        shape = CircleShape,
-        modifier = Modifier.testTag("action_confirm_adb_dialog"),
-      ) {
-        Icon(
-          imageVector = if (isPairingMode) Icons.Default.Key else Icons.Default.Check,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(if (isPairingMode) "Pair Device" else "Connect Shell")
-      }
-    },
-    dismissButton = {
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (connectionState == AdbConnectionState.CONNECTED) {
-          TextButton(
-            onClick = {
-              onDisconnect()
-              onDismiss()
-            },
-            shape = CircleShape,
-          ) {
-            Text("Disconnect", color = MaterialTheme.colorScheme.error)
-          }
-        }
-        TextButton(
-          onClick = onDismiss,
-          shape = CircleShape,
-        ) {
-          Text("Close")
-        }
-      }
-    },
-  )
+    }
+  }
 }
 
 /**

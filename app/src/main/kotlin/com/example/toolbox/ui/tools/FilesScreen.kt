@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -127,6 +128,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import com.example.toolbox.ui.theme.Button
 import androidx.compose.material3.ButtonDefaults
@@ -917,6 +919,41 @@ fun FilesScreen(
       onNavigateBack = {
         colorHexForColorPicker = null
       },
+    )
+    return
+  }
+
+  val editingTextFile = fileForTextEdit
+  if (editingTextFile != null) {
+    TextEditorFullScreenView(
+      file = editingTextFile.file,
+      onDismiss = { fileForTextEdit = null },
+      onSaved = {
+        refreshTrigger++
+      },
+      modifier = modifier,
+    )
+    return
+  }
+
+  val itemsForMoveDialog = itemsToMove
+  if (!itemsForMoveDialog.isNullOrEmpty()) {
+    MoveDestinationFullScreenView(
+      itemsToMove = itemsForMoveDialog,
+      initialDirectory = currentDirectory,
+      storageVolumes = storageVolumes,
+      onDismiss = { itemsToMove = null },
+      onConfirmMove = { destinationDir ->
+        val count = FileManagerEngine.moveMultipleFiles(itemsForMoveDialog.map { it.file }, destinationDir)
+        itemsToMove = null
+        isSelectionMode = false
+        selectedPaths = emptySet()
+        refreshTrigger++
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val label = if (count == 1) "1 item" else "$count items"
+        Toast.makeText(context, "Moved $label to ${destinationDir.name.ifEmpty { destinationDir.absolutePath }}", Toast.LENGTH_SHORT).show()
+      },
+      modifier = modifier,
     )
     return
   }
@@ -1992,16 +2029,6 @@ fun FilesScreen(
       )
     }
 
-    fileForTextEdit?.let { item ->
-      TextEditorDialog(
-        file = item.file,
-        onDismiss = { fileForTextEdit = null },
-        onSaved = {
-          refreshTrigger++
-        },
-      )
-    }
-
     if (showBulkInfoDialog) {
       BulkInfoDialog(
         items = selectedItems,
@@ -2021,25 +2048,6 @@ fun FilesScreen(
           refreshTrigger++
           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
           Toast.makeText(context, "Deleted $count items", Toast.LENGTH_SHORT).show()
-        },
-      )
-    }
-
-    itemsToMove?.let { moveList ->
-      MoveDestinationDialog(
-        itemsToMove = moveList,
-        initialDirectory = currentDirectory,
-        storageVolumes = storageVolumes,
-        onDismiss = { itemsToMove = null },
-        onConfirmMove = { destinationDir ->
-          val count = FileManagerEngine.moveMultipleFiles(moveList.map { it.file }, destinationDir)
-          itemsToMove = null
-          isSelectionMode = false
-          selectedPaths = emptySet()
-          refreshTrigger++
-          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          val label = if (count == 1) "1 item" else "$count items"
-          Toast.makeText(context, "Moved $label to ${destinationDir.name.ifEmpty { destinationDir.absolutePath }}", Toast.LENGTH_SHORT).show()
         },
       )
     }
@@ -4435,13 +4443,15 @@ internal fun BulkDeleteConfirmDialog(
 }
 
 @Composable
-internal fun MoveDestinationDialog(
+internal fun MoveDestinationFullScreenView(
   itemsToMove: List<FileItem>,
   initialDirectory: File,
   storageVolumes: List<StorageVolumeInfo>,
   onDismiss: () -> Unit,
   onConfirmMove: (File) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
+  val haptic = LocalHapticFeedback.current
   val rootDir = remember { FileManagerEngine.getUserRootDirectory() }
   var currentDir by remember {
     mutableStateOf(
@@ -4452,7 +4462,17 @@ internal fun MoveDestinationDialog(
       }
     )
   }
-  var searchQuery by remember { mutableStateOf("") }
+  var isSearchActive by rememberSaveable { mutableStateOf(false) }
+  var searchQuery by rememberSaveable { mutableStateOf("") }
+
+  BackHandler {
+    if (isSearchActive) {
+      isSearchActive = false
+      searchQuery = ""
+    } else {
+      onDismiss()
+    }
+  }
 
   val movingDirectories = remember(itemsToMove) {
     itemsToMove.filter { it.isDirectory }.map { it.file }
@@ -4492,193 +4512,212 @@ internal fun MoveDestinationDialog(
       }
   }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    modifier = Modifier.testTag("move_destination_dialog"),
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.DriveFileMove,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = if (itemsToMove.size == 1) "Move \"${itemsToMove.first().name}\"" else "Move ${itemsToMove.size} Items",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = currentDir.absolutePath,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("move_destination_dialog"),
+  ) {
+    ToolboxTopBar(
+      title = if (itemsToMove.size == 1) "Move \"${itemsToMove.first().name}\"" else "Move ${itemsToMove.size} Items",
+      subtext = currentDir.absolutePath,
+      icon = Icons.AutoMirrored.Filled.DriveFileMove,
+      onNavigateBack = onDismiss,
+      searchState = ToolboxTopBarSearchState(
+        isActive = isSearchActive,
+        query = searchQuery,
+        onQueryChange = { searchQuery = it },
+        onOpenSearch = { isSearchActive = true },
+        onCloseSearch = {
+          isSearchActive = false
+          searchQuery = ""
+        },
+        placeholder = "Filter folders...",
+      ),
+    )
+
+    ToolboxPillNavigationBar {
+      for ((label, folder) in quickFolders) {
+        ToolboxPillNavigationItem(
+          selected = currentDir.absolutePath == folder.absolutePath,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (folder.exists() || folder.mkdirs()) {
+              currentDir = folder
+            }
+          },
+          label = label,
+          leadingIcon = Icons.Default.Folder,
+        )
       }
-    },
-    text = {
-      Column(
+    }
+
+    val parent = currentDir.parentFile
+    val canGoParent = parent != null && parent.canRead()
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      IconButton(
+        onClick = {
+          if (parent != null && parent.canRead()) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            currentDir = parent
+          }
+        },
+        enabled = canGoParent,
         modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 420.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+          .size(36.dp)
+          .testTag("move_dialog_navigate_up"),
+      ) {
+        Icon(
+          imageVector = Icons.Default.ArrowUpward,
+          contentDescription = "Parent folder",
+          tint = if (canGoParent) {
+            MaterialTheme.colorScheme.onSurface
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+          },
+          modifier = Modifier.size(20.dp),
+        )
+      }
+
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.weight(1f),
       ) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          for ((label, folder) in quickFolders) {
-            FilterChip(
-              selected = currentDir.absolutePath == folder.absolutePath,
-              onClick = {
-                if (folder.exists() || folder.mkdirs()) {
-                  currentDir = folder
-                }
-              },
-              label = { Text(label) },
-              shape = RoundedCornerShape(20.dp),
-            )
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          val parent = currentDir.parentFile
-          IconButton(
-            onClick = { if (parent != null && parent.canRead()) currentDir = parent },
-            enabled = parent != null && parent.canRead(),
-            modifier = Modifier.testTag("move_dialog_navigate_up"),
-          ) {
-            Icon(Icons.Default.ArrowUpward, contentDescription = "Parent folder")
-          }
-
-          OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Filter folders...") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            trailingIcon = if (searchQuery.isNotEmpty()) {
-              {
-                IconButton(onClick = { searchQuery = "" }) {
-                  Icon(Icons.Default.Clear, contentDescription = "Clear search")
-                }
-              }
-            } else null,
+          Icon(
+            imageVector = Icons.Default.FolderOpen,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = currentDir.name.ifEmpty { currentDir.absolutePath },
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
           )
         }
+      }
+    }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-        if (subfolders.isEmpty()) {
-          Box(
+    if (subfolders.isEmpty()) {
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+      ) {
+        Text(
+          text = "No subfolders in this directory",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    } else {
+      LazyColumn(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        items(subfolders, key = { it.absolutePath }) { folder ->
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
             modifier = Modifier
               .fillMaxWidth()
-              .height(140.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = "No subfolders in this directory",
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        } else {
-          LazyColumn(
-            modifier = Modifier
-              .fillMaxWidth()
-              .weight(1f, fill = false),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            items(subfolders, key = { it.absolutePath }) { folder ->
-              Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(
-                  containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                ),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clip(RoundedCornerShape(12.dp))
-                  .clickable { currentDir = folder }
-                  .testTag("move_folder_item_${folder.name}"),
-              ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Default.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                  )
-                  Text(
-                    text = folder.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                }
+              .clip(RoundedCornerShape(14.dp))
+              .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                currentDir = folder
               }
+              .testTag("move_folder_item_${folder.name}"),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
+              )
+              Text(
+                text = folder.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
             }
           }
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = { onConfirmMove(currentDir) },
-        enabled = canMoveHere,
-        shape = CircleShape,
-        modifier = Modifier.testTag("confirm_move_here_button"),
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 3.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Move here")
+        TextButton(
+          onClick = onDismiss,
+          shape = CircleShape,
+        ) {
+          Text("Cancel")
+        }
+
+        Button(
+          onClick = { onConfirmMove(currentDir) },
+          enabled = canMoveHere,
+          shape = CircleShape,
+          modifier = Modifier.testTag("confirm_move_here_button"),
+        ) {
+          Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Move here")
+        }
       }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable
@@ -4852,12 +4891,14 @@ internal fun DetailRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TextEditorDialog(
+internal fun TextEditorFullScreenView(
   file: File,
   onDismiss: () -> Unit,
   onSaved: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val haptic = LocalHapticFeedback.current
   val isTruncatedPreview = remember(file.absolutePath) {
     FileManagerEngine.isTextFileTruncated(file)
   }
@@ -4868,7 +4909,17 @@ internal fun TextEditorDialog(
     mutableStateOf(textContent)
   }
   var isSaving by remember(file.absolutePath) { mutableStateOf(false) }
+  var showDiscardConfirmDialog by remember(file.absolutePath) { mutableStateOf(false) }
   val hasChanges = !isTruncatedPreview && textContent != originalContent
+
+  fun requestClose() {
+    if (hasChanges) {
+      showDiscardConfirmDialog = true
+    } else {
+      onDismiss()
+    }
+  }
+
   val formatBadge = remember(file.name) {
     val (_, ext) = FileManagerEngine.splitFileStemAndExtension(file.name, isDirectory = false)
     ext.removePrefix(".").uppercase(Locale.ROOT).ifEmpty { "TXT" }
@@ -4887,188 +4938,205 @@ internal fun TextEditorDialog(
     else -> "Saved"
   }
 
-  Dialog(
-    onDismissRequest = onDismiss,
-    properties = DialogProperties(usePlatformDefaultWidth = false),
-  ) {
-    Surface(
-      shape = RoundedCornerShape(28.dp),
-      color = MaterialTheme.colorScheme.surfaceContainerHigh,
-      tonalElevation = 6.dp,
-      shadowElevation = 8.dp,
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 24.dp, vertical = 24.dp)
-        .testTag("text_editor_modal"),
-    ) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        // Modal Header: Icon Badge + File Name & Metadata/Status + Close Button
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = if (FileManagerEngine.isCodeFile(file)) Icons.Default.Code else Icons.Default.Description,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-              )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = file.name,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("text_editor_modal_title"),
-              )
-              Text(
-                text = "$formatBadge • $sizeFormatted • $statusText",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (hasChanges) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("text_editor_modal_subtitle"),
-              )
-            }
-          }
+  BackHandler {
+    requestClose()
+  }
 
-          IconButton(
-            onClick = onDismiss,
+  if (showDiscardConfirmDialog) {
+    AlertDialog(
+      onDismissRequest = { showDiscardConfirmDialog = false },
+      shape = RoundedCornerShape(28.dp),
+      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+      tonalElevation = 6.dp,
+      title = {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Box(
             modifier = Modifier
-              .size(32.dp)
-              .testTag("text_editor_close_button"),
+              .size(44.dp)
+              .clip(CircleShape)
+              .background(MaterialTheme.colorScheme.errorContainer),
+            contentAlignment = Alignment.Center,
           ) {
             Icon(
-              imageVector = Icons.Default.Close,
-              contentDescription = "Close",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
+              imageVector = Icons.Default.Warning,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(24.dp),
+            )
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Discard Unsaved Changes?",
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = file.name,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
         }
-
-        if (isTruncatedPreview) {
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Default.Info,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(16.dp),
-              )
-              Text(
-                text = "Read-only preview: file exceeds 2 MB limit, so saving is disabled to prevent data loss.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-              )
-            }
-          }
+      },
+      text = {
+        Text("You have uncommitted modifications that will be lost.")
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDiscardConfirmDialog = false
+            onDismiss()
+          },
+          shape = CircleShape,
+        ) {
+          Text("Discard")
         }
+      },
+      dismissButton = {
+        OutlinedButton(
+          onClick = { showDiscardConfirmDialog = false },
+          shape = CircleShape,
+        ) {
+          Text("Keep Editing")
+        }
+      },
+    )
+  }
 
-        // Editor Body (resizes to fit content, or scrolls if there is too much content)
-        OutlinedTextField(
-          value = textContent,
-          onValueChange = { if (!isTruncatedPreview) textContent = it },
-          readOnly = isTruncatedPreview,
-          shape = RoundedCornerShape(14.dp),
-          minLines = 1,
-          maxLines = 14,
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("text_editor_modal"),
+  ) {
+    ToolboxTopBar(
+      title = file.name,
+      subtext = "$formatBadge • $sizeFormatted • $statusText",
+      subtextColor = if (hasChanges) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+      icon = if (FileManagerEngine.isCodeFile(file)) Icons.Default.Code else Icons.Default.Description,
+      onNavigateBack = { requestClose() },
+      additionalBackButtonTestTag = "text_editor_close_button",
+      titleTestTag = "text_editor_modal_title",
+      subtextTestTag = "text_editor_modal_subtitle",
+    )
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    if (isTruncatedPreview) {
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 8.dp),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Info,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = "Read-only preview: file exceeds 2 MB limit, so saving is disabled to prevent data loss.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+          )
+        }
+      }
+    }
+
+    OutlinedTextField(
+      value = textContent,
+      onValueChange = { if (!isTruncatedPreview) textContent = it },
+      readOnly = isTruncatedPreview,
+      shape = RoundedCornerShape(14.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .weight(1f)
+        .padding(horizontal = 16.dp, vertical = 10.dp)
+        .testTag("text_editor_input"),
+      textStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontFamily = FontFamily.Monospace,
+      ),
+      placeholder = { Text("Enter text here...") },
+    )
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 3.dp,
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("text_editor_action_bar"),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        val lines = textContent.lines().size
+        val chars = textContent.length
+        Text(
+          text = "$lines lines • $chars characters",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
           modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
-            .heightIn(max = 340.dp)
-            .testTag("text_editor_input"),
-          textStyle = MaterialTheme.typography.bodyMedium.copy(
-            fontFamily = FontFamily.Monospace,
-          ),
-          placeholder = { Text("Enter text here...") },
+            .weight(1f)
+            .padding(end = 8.dp)
+            .testTag("text_editor_stats"),
         )
 
-        // Bottom Action Bar
         Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("text_editor_action_bar"),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          val lines = textContent.lines().size
-          val chars = textContent.length
-          Text(
-            text = "$lines lines • $chars characters",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-              .weight(1f)
-              .padding(end = 8.dp)
-              .testTag("text_editor_stats"),
-          )
-
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          TextButton(
+            onClick = { requestClose() },
+            shape = CircleShape,
+            modifier = Modifier.testTag("text_editor_cancel_button"),
           ) {
-            TextButton(
-              onClick = onDismiss,
-              shape = CircleShape,
-              modifier = Modifier.testTag("text_editor_cancel_button"),
-            ) {
-              Text("Cancel")
-            }
+            Text("Cancel")
+          }
 
-            Button(
-              onClick = {
-                if (isTruncatedPreview || FileManagerEngine.isTextFileTruncated(file)) return@Button
-                isSaving = true
-                if (FileManagerEngine.writeTextContent(file, textContent)) {
-                  originalContent = textContent
-                  onSaved()
-                  Toast.makeText(context, "Saved ${file.name}", Toast.LENGTH_SHORT).show()
-                } else {
-                  Toast.makeText(context, "Error saving file", Toast.LENGTH_SHORT).show()
-                }
-                isSaving = false
-              },
-              enabled = !isTruncatedPreview && hasChanges && !isSaving,
-              shape = CircleShape,
-              modifier = Modifier.testTag("text_editor_save_button"),
-            ) {
-              Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Save")
-            }
+          Button(
+            onClick = {
+              if (isTruncatedPreview || FileManagerEngine.isTextFileTruncated(file)) return@Button
+              isSaving = true
+              if (FileManagerEngine.writeTextContent(file, textContent)) {
+                originalContent = textContent
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onSaved()
+                Toast.makeText(context, "Saved ${file.name}", Toast.LENGTH_SHORT).show()
+              } else {
+                Toast.makeText(context, "Error saving file", Toast.LENGTH_SHORT).show()
+              }
+              isSaving = false
+            },
+            enabled = !isTruncatedPreview && hasChanges && !isSaving,
+            shape = CircleShape,
+            modifier = Modifier.testTag("text_editor_save_button"),
+          ) {
+            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Save")
           }
         }
       }

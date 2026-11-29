@@ -1811,7 +1811,9 @@ class MainScreenTest {
       }
       composeTestRule.waitForIdle()
 
-      // 2. Tap short text file -> opens TextEditorDialog modal by default
+      val filesScreenBounds = composeTestRule.onNodeWithTag("files_screen").fetchSemanticsNode().boundsInRoot
+
+      // 2. Tap short text file -> opens full-screen TextEditorFullScreenView by default
       composeTestRule.onNodeWithTag("file_item_short.txt").performClick()
       composeTestRule.waitForIdle()
 
@@ -1820,6 +1822,7 @@ class MainScreenTest {
       val actionBarNode = composeTestRule.onNodeWithTag("text_editor_action_bar")
       val saveButtonNode = composeTestRule.onNodeWithTag("text_editor_save_button")
 
+      composeTestRule.onNodeWithTag("files_screen").assertDoesNotExist()
       modalNode.assertIsDisplayed()
       composeTestRule.onNodeWithTag("text_editor_modal_title").assertTextEquals("short.txt")
       inputNode.assertIsDisplayed()
@@ -1827,10 +1830,12 @@ class MainScreenTest {
       saveButtonNode.assertIsDisplayed()
       saveButtonNode.assertIsNotEnabled()
 
-      // Verify Save button is inside the bottom action bar below the text editor input
+      // Verify full-screen bounds and Save button inside bottom action bar below text editor input
+      val shortModalBounds = modalNode.fetchSemanticsNode().boundsInRoot
       val inputBoundsShort = inputNode.fetchSemanticsNode().boundsInRoot
       val saveBoundsShort = saveButtonNode.fetchSemanticsNode().boundsInRoot
-      val shortModalHeight = modalNode.fetchSemanticsNode().boundsInRoot.height
+      assertEquals(filesScreenBounds.width, shortModalBounds.width, 2f)
+      assertEquals(filesScreenBounds.height, shortModalBounds.height, 2f)
       assertTrue(saveBoundsShort.top >= inputBoundsShort.bottom)
 
       // Edit text and save via the bottom Save button
@@ -1842,29 +1847,40 @@ class MainScreenTest {
       assertEquals("Updated short line", shortFile.readText())
       saveButtonNode.assertIsNotEnabled()
 
-      // Close modal
+      // Close full-screen editor and return to FilesScreen
       composeTestRule.onNodeWithTag("text_editor_close_button").performClick()
       composeTestRule.waitForIdle()
       modalNode.assertDoesNotExist()
+      composeTestRule.onNodeWithTag("files_screen").assertIsDisplayed()
 
-      // 3. Tap medium text file (6 lines) -> modal resizes taller than 1-line modal
+      // 3. Tap medium text file (6 lines) -> opens full-screen editor and closes via Cancel
       composeTestRule.onNodeWithTag("file_item_medium.md").performClick()
       composeTestRule.waitForIdle()
-      val mediumModalHeight = composeTestRule.onNodeWithTag("text_editor_modal").fetchSemanticsNode().boundsInRoot.height
-      assertTrue(mediumModalHeight > shortModalHeight)
+      composeTestRule.onNodeWithTag("text_editor_modal").assertIsDisplayed()
+      composeTestRule.onNodeWithTag("text_editor_modal_title").assertTextEquals("medium.md")
+      val mediumModalBounds = composeTestRule.onNodeWithTag("text_editor_modal").fetchSemanticsNode().boundsInRoot
+      assertEquals(filesScreenBounds.width, mediumModalBounds.width, 2f)
+      assertEquals(filesScreenBounds.height, mediumModalBounds.height, 2f)
 
       composeTestRule.onNodeWithTag("text_editor_cancel_button").performClick()
       composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("text_editor_modal").assertDoesNotExist()
+      composeTestRule.onNodeWithTag("files_screen").assertIsDisplayed()
 
-      // 4. Tap long text file (40 lines) -> modal grows up to max cap (does not fill entire screen) and scrolls
+      // 4. Tap long text file (40 lines) -> opens full-screen editor cleanly and closes via Back/Close
       composeTestRule.onNodeWithTag("file_item_long.log").performClick()
       composeTestRule.waitForIdle()
-      val longModalHeight = composeTestRule.onNodeWithTag("text_editor_modal").fetchSemanticsNode().boundsInRoot.height
-      assertTrue(longModalHeight > mediumModalHeight)
+      composeTestRule.onNodeWithTag("text_editor_modal").assertIsDisplayed()
+      composeTestRule.onNodeWithTag("text_editor_modal_title").assertTextEquals("long.log")
+      val longModalBounds = composeTestRule.onNodeWithTag("text_editor_modal").fetchSemanticsNode().boundsInRoot
+      assertEquals(filesScreenBounds.width, longModalBounds.width, 2f)
+      assertEquals(filesScreenBounds.height, longModalBounds.height, 2f)
       composeTestRule.onNodeWithTag("text_editor_save_button").assertIsDisplayed()
 
       composeTestRule.onNodeWithTag("text_editor_close_button").performClick()
       composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("text_editor_modal").assertDoesNotExist()
+      composeTestRule.onNodeWithTag("files_screen").assertIsDisplayed()
     } finally {
       tempDir.deleteRecursively()
     }

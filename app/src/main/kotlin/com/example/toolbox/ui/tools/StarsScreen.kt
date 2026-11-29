@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -300,7 +301,7 @@ fun StarsScreen(
   var isCreatingNewProfile by remember { mutableStateOf(false) }
   var showProfileSwitcherDialog by remember { mutableStateOf(false) }
 
-  BackHandler(enabled = isSearchActive) {
+  BackHandler(enabled = profileToEdit == null && isSearchActive) {
     isSearchActive = false
     searchQuery = ""
   }
@@ -343,6 +344,45 @@ fun StarsScreen(
       hasExactBirthTime = false,
       timeZoneId = now.timeZone.id.ifBlank { "UTC" },
     )
+  }
+
+  profileToEdit?.let { editingProfile ->
+    BirthProfileEditFullScreenView(
+      modifier = modifier,
+      initialProfile = editingProfile,
+      isNewProfile = isCreatingNewProfile,
+      canDelete = !isCreatingNewProfile,
+      onDismiss = { profileToEdit = null },
+      onDelete = {
+        val updated = profiles.filterNot { it.id == editingProfile.id }
+        profiles = updated
+        starsRepo.saveProfiles(updated)
+        activeProfileId = starsRepo.getActiveProfileId()
+        partnerProfileId = starsRepo.getMatchPartnerProfileId()
+        if (updated.isEmpty()) {
+          overrideSignName = null
+          StarsWidgets.saveOverrideSign(context, null)
+        }
+        profileToEdit = null
+        StarsWidgets.updateAllWidgets(context)
+      },
+      onConfirm = { savedProfile ->
+        val updated = if (profiles.any { it.id == savedProfile.id }) {
+          profiles.map { if (it.id == savedProfile.id) savedProfile else it }
+        } else {
+          profiles + savedProfile
+        }
+        profiles = updated
+        starsRepo.saveProfiles(updated)
+        activeProfileId = savedProfile.id
+        starsRepo.setActiveProfileId(savedProfile.id)
+        overrideSignName = null
+        StarsWidgets.saveOverrideSign(context, null)
+        profileToEdit = null
+        StarsWidgets.updateAllWidgets(context)
+      },
+    )
+    return
   }
 
   Column(
@@ -736,43 +776,6 @@ fun StarsScreen(
     PlanetaryPlacementDetailDialog(
       placement = placement,
       onDismiss = { inspectedPlacement = null },
-    )
-  }
-
-  profileToEdit?.let { editingProfile ->
-    BirthProfileEditDialog(
-      initialProfile = editingProfile,
-      isNewProfile = isCreatingNewProfile,
-      canDelete = !isCreatingNewProfile,
-      onDismiss = { profileToEdit = null },
-      onDelete = {
-        val updated = profiles.filterNot { it.id == editingProfile.id }
-        profiles = updated
-        starsRepo.saveProfiles(updated)
-        activeProfileId = starsRepo.getActiveProfileId()
-        partnerProfileId = starsRepo.getMatchPartnerProfileId()
-        if (updated.isEmpty()) {
-          overrideSignName = null
-          StarsWidgets.saveOverrideSign(context, null)
-        }
-        profileToEdit = null
-        StarsWidgets.updateAllWidgets(context)
-      },
-      onConfirm = { savedProfile ->
-        val updated = if (profiles.any { it.id == savedProfile.id }) {
-          profiles.map { if (it.id == savedProfile.id) savedProfile else it }
-        } else {
-          profiles + savedProfile
-        }
-        profiles = updated
-        starsRepo.saveProfiles(updated)
-        activeProfileId = savedProfile.id
-        starsRepo.setActiveProfileId(savedProfile.id)
-        overrideSignName = null
-        StarsWidgets.saveOverrideSign(context, null)
-        profileToEdit = null
-        StarsWidgets.updateAllWidgets(context)
-      },
     )
   }
 
@@ -3206,13 +3209,14 @@ private fun BirthProfileSwitcherDialog(
 }
 
 @Composable
-private fun BirthProfileEditDialog(
+private fun BirthProfileEditFullScreenView(
   initialProfile: BirthProfile,
   isNewProfile: Boolean,
   canDelete: Boolean,
   onDismiss: () -> Unit,
   onDelete: () -> Unit,
   onConfirm: (BirthProfile) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val focusRequester = remember { FocusRequester() }
   val nowCalendar = remember { Calendar.getInstance() }
@@ -3302,243 +3306,240 @@ private fun BirthProfileEditDialog(
     StarsEngine.calculateNatalChart(previewProfile)
   }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Tool.STARS.icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = if (isNewProfile) "Add Birth Profile" else "Edit Birth Profile",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Enter birth date & time for Big Three calculation",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
+  BackHandler(onBack = onDismiss)
+
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("birth_profile_edit_screen"),
+  ) {
+    ToolboxTopBar(
+      title = if (isNewProfile) "Add Birth Profile" else "Edit Birth Profile",
+      subtext = "Enter birth date & time for Big Three calculation",
+      icon = Tool.STARS.icon,
+      onNavigateBack = onDismiss,
+      actions = {
         if (canDelete) {
-          IconButton(onClick = onDelete) {
+          IconButton(
+            onClick = onDelete,
+            modifier = Modifier.size(36.dp),
+          ) {
             Icon(
               imageVector = Icons.Default.Delete,
               contentDescription = "Delete profile",
               tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(20.dp),
             )
           }
+        }
+      },
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      // Live Context Preview Card (DESIGN_LANGUAGE.md Section 5.2)
+      Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = "Live Big Three Preview",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = "☉ ${previewChart.sunSign.glyph} ${previewChart.sunSign.displayName} Sun • ☽ ${previewChart.moonSign.glyph} ${previewChart.moonSign.displayName} Moon • ↑ ${previewChart.risingSign.glyph} ${previewChart.risingSign.displayName} Rising",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
         }
       }
-    },
-    text = {
-      Column(
+
+      // Name Field
+      OutlinedTextField(
+        value = nameField,
+        onValueChange = { nameField = it },
+        label = { Text("Name") },
+        singleLine = true,
+        isError = nameError != null,
+        supportingText = nameError?.let { err -> { Text(err, color = MaterialTheme.colorScheme.error) } },
+        shape = RoundedCornerShape(14.dp),
+        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+        trailingIcon = {
+          if (nameField.text.isNotEmpty()) {
+            IconButton(onClick = { nameField = TextFieldValue("") }) {
+              Icon(Icons.Default.Clear, contentDescription = "Clear")
+            }
+          }
+        },
         modifier = Modifier
           .fillMaxWidth()
-          .heightIn(max = 440.dp)
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+          .focusRequester(focusRequester),
+      )
+
+      // Relationship Tag Chips
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        // Live Context Preview Card (DESIGN_LANGUAGE.md Section 5.2)
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Text(
-              text = "Live Big Three Preview",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Bold,
-            )
-            Text(
-              text = "☉ ${previewChart.sunSign.glyph} ${previewChart.sunSign.displayName} Sun • ☽ ${previewChart.moonSign.glyph} ${previewChart.moonSign.displayName} Moon • ↑ ${previewChart.risingSign.glyph} ${previewChart.risingSign.displayName} Rising",
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-          }
+        listOf("Me", "Partner", "Crush", "Bestie", "Friend", "Family").forEach { tag ->
+          FilterChip(
+            selected = relationshipTag.equals(tag, ignoreCase = true),
+            onClick = { relationshipTag = tag },
+            shape = RoundedCornerShape(20.dp),
+            label = { Text(tag, style = MaterialTheme.typography.labelSmall) },
+          )
         }
+      }
 
-        // Name Field
+      // Birth Date Row (Year / Month / Day)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         OutlinedTextField(
-          value = nameField,
-          onValueChange = { nameField = it },
-          label = { Text("Name") },
+          value = yearText,
+          onValueChange = { yearText = it.filter { ch -> ch.isDigit() }.take(4) },
+          label = { Text("Year") },
           singleLine = true,
-          isError = nameError != null,
-          supportingText = nameError?.let { err -> { Text(err, color = MaterialTheme.colorScheme.error) } },
           shape = RoundedCornerShape(14.dp),
-          leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
-          trailingIcon = {
-            if (nameField.text.isNotEmpty()) {
-              IconButton(onClick = { nameField = TextFieldValue("") }) {
-                Icon(Icons.Default.Clear, contentDescription = "Clear")
-              }
-            }
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .focusRequester(focusRequester),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          modifier = Modifier.weight(1.3f),
         )
+        OutlinedTextField(
+          value = monthText,
+          onValueChange = { monthText = it.filter { ch -> ch.isDigit() }.take(2) },
+          label = { Text("Month") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          modifier = Modifier.weight(1f),
+        )
+        OutlinedTextField(
+          value = dayText,
+          onValueChange = { dayText = it.filter { ch -> ch.isDigit() }.take(2) },
+          label = { Text("Day") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          modifier = Modifier.weight(1f),
+        )
+      }
+      if (dateError != null) {
+        Text(
+          text = dateError,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+        )
+      }
 
-        // Relationship Tag Chips
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          listOf("Me", "Partner", "Crush", "Bestie", "Friend", "Family").forEach { tag ->
-            FilterChip(
-              selected = relationshipTag.equals(tag, ignoreCase = true),
-              onClick = { relationshipTag = tag },
-              shape = RoundedCornerShape(20.dp),
-              label = { Text(tag, style = MaterialTheme.typography.labelSmall) },
-            )
-          }
-        }
+      // Exact Birth Time Toggle + Hour/Min
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(14.dp))
+          .clickable { hasExactTime = !hasExactTime }
+          .padding(vertical = 4.dp),
+      ) {
+        Checkbox(
+          checked = hasExactTime,
+          onCheckedChange = { hasExactTime = it },
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+          text = "I know the exact birth time (for Rising sign & Houses)",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
 
-        // Birth Date Row (Year / Month / Day)
+      if (hasExactTime) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           OutlinedTextField(
-            value = yearText,
-            onValueChange = { yearText = it.filter { ch -> ch.isDigit() }.take(4) },
-            label = { Text("Year") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.weight(1.3f),
-          )
-          OutlinedTextField(
-            value = monthText,
-            onValueChange = { monthText = it.filter { ch -> ch.isDigit() }.take(2) },
-            label = { Text("Month") },
+            value = hourText,
+            onValueChange = { hourText = it.filter { ch -> ch.isDigit() }.take(2) },
+            label = { Text("Hour (0–23)") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f),
           )
           OutlinedTextField(
-            value = dayText,
-            onValueChange = { dayText = it.filter { ch -> ch.isDigit() }.take(2) },
-            label = { Text("Day") },
+            value = minuteText,
+            onValueChange = { minuteText = it.filter { ch -> ch.isDigit() }.take(2) },
+            label = { Text("Minute (0–59)") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f),
           )
         }
-        if (dateError != null) {
+        if (timeError != null) {
           Text(
-            text = dateError,
+            text = timeError,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
           )
         }
+      }
+    }
 
-        // Exact Birth Time Toggle + Hour/Min
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable { hasExactTime = !hasExactTime },
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        TextButton(
+          onClick = onDismiss,
+          shape = CircleShape,
         ) {
-          Checkbox(
-            checked = hasExactTime,
-            onCheckedChange = { hasExactTime = it },
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = "I know the exact birth time (for Rising sign & Houses)",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
+          Text("Cancel")
         }
 
-        if (hasExactTime) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            OutlinedTextField(
-              value = hourText,
-              onValueChange = { hourText = it.filter { ch -> ch.isDigit() }.take(2) },
-              label = { Text("Hour (0–23)") },
-              singleLine = true,
-              shape = RoundedCornerShape(14.dp),
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-              modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(
-              value = minuteText,
-              onValueChange = { minuteText = it.filter { ch -> ch.isDigit() }.take(2) },
-              label = { Text("Minute (0–59)") },
-              singleLine = true,
-              shape = RoundedCornerShape(14.dp),
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-              modifier = Modifier.weight(1f),
-            )
-          }
-          if (timeError != null) {
-            Text(
-              text = timeError,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.error,
-            )
-          }
+        Button(
+          onClick = { onConfirm(previewProfile) },
+          enabled = canSave,
+          shape = CircleShape,
+        ) {
+          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Save Chart")
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = { onConfirm(previewProfile) },
-        enabled = canSave,
-        shape = CircleShape,
-      ) {
-        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Save Chart")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 /**

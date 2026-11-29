@@ -425,7 +425,8 @@ class CrossToolFileHostState {
       fileForMusicPlayer != null ||
       fileForGallery != null ||
       colorHexForColorPicker != null ||
-      directoryForFiles != null
+      directoryForFiles != null ||
+      fileForTextEdit != null
 
   fun inspectImageColor(file: File) {
     val hex = FileManagerEngine.extractDominantColorHex(file) ?: "#10B981"
@@ -636,6 +637,23 @@ fun CrossToolFileHostState.RenderSubScreen(
     return true
   }
 
+  val editingTextFile = fileForTextEdit
+  if (editingTextFile != null) {
+    SyncToolScreenOrientation(tool = Tool.FILES, restorePreviousOnDispose = true)
+    TextEditorFullScreenView(
+      file = editingTextFile,
+      onDismiss = {
+        fileForTextEdit = null
+        notifyReturned()
+      },
+      onSaved = {
+        onRefreshNeeded()
+      },
+      modifier = modifier,
+    )
+    return true
+  }
+
   return false
 }
 
@@ -693,16 +711,6 @@ fun CrossToolFileHostState.RenderFileDialogs(
       onOpen = { FileManagerEngine.openFile(context, targetFile, chooseApp = false) },
       onOpenWith = { FileManagerEngine.openFile(context, targetFile, chooseApp = true) },
       onShare = { CrossToolActions.shareFile(context, targetFile) },
-    )
-  }
-
-  fileForTextEdit?.let { targetFile ->
-    TextEditorDialog(
-      file = targetFile,
-      onDismiss = { fileForTextEdit = null },
-      onSaved = {
-        notifyMutated()
-      },
     )
   }
 }

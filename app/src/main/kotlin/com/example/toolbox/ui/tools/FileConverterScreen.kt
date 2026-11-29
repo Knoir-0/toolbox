@@ -33,11 +33,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,7 +66,6 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VideoFile
-import androidx.compose.material3.AlertDialog
 import com.example.toolbox.ui.theme.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -89,6 +88,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,7 +124,10 @@ fun FileConverterScreen(
   val haptic = LocalHapticFeedback.current
   val coroutineScope = rememberCoroutineScope()
 
-  BackHandler(enabled = onNavigateBack != null) {
+  // Full-screen capability map state
+  var showCapabilityMap by rememberSaveable { mutableStateOf(false) }
+
+  BackHandler(enabled = onNavigateBack != null && !showCapabilityMap) {
     onNavigateBack?.invoke()
   }
 
@@ -188,9 +191,6 @@ fun FileConverterScreen(
   var lastResult by remember { mutableStateOf<ConversionResult?>(null) }
   val recentConversions = remember { mutableStateListOf<ConvertedFileHistoryItem>() }
 
-  // Dialog states
-  var showCapabilityMapDialog by remember { mutableStateOf(false) }
-
   // System SAF document picker
   val documentPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument()
@@ -208,6 +208,12 @@ fun FileConverterScreen(
     }
   }
 
+  if (showCapabilityMap) {
+    ConversionCapabilityMapFullScreenView(
+      onDismiss = { showCapabilityMap = false },
+      modifier = modifier,
+    )
+  } else {
   Column(
     modifier = modifier
       .fillMaxSize()
@@ -227,7 +233,7 @@ fun FileConverterScreen(
       backButtonTestTag = "action_navigate_back",
       actions = {
         IconButton(
-          onClick = { showCapabilityMapDialog = true },
+          onClick = { showCapabilityMap = true },
           modifier = Modifier
             .size(36.dp)
             .testTag("open_capability_map_button"),
@@ -850,190 +856,227 @@ fun FileConverterScreen(
       }
     }
   }
-
-  if (showCapabilityMapDialog) {
-    ConversionCapabilityMapDialog(
-      onDismiss = { showCapabilityMapDialog = false },
-    )
   }
 }
 
 /**
- * Dialog displaying the complete dynamic conversion capability map across all formats and backends.
+ * Full-screen view displaying the complete dynamic conversion capability map across all formats and backends.
  */
 @Composable
-private fun ConversionCapabilityMapDialog(
+private fun ConversionCapabilityMapFullScreenView(
   onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  var selectedCategory by remember { mutableStateOf<ConversionMediaCategory?>(null) }
-  val formats = remember(selectedCategory) {
-    if (selectedCategory == null) {
-      ConvertibleFormat.entries
+  val haptic = LocalHapticFeedback.current
+  var selectedCategory by rememberSaveable { mutableStateOf<ConversionMediaCategory?>(null) }
+  var isSearchActive by rememberSaveable { mutableStateOf(false) }
+  var searchQuery by rememberSaveable { mutableStateOf("") }
+
+  BackHandler {
+    if (isSearchActive) {
+      isSearchActive = false
+      searchQuery = ""
     } else {
-      ConvertibleFormat.entries.filter { it.category == selectedCategory }
+      onDismiss()
     }
   }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    modifier = Modifier.testTag("capability_map_dialog"),
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.Hub,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Supported Conversions",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-        }
+  val formats = remember(selectedCategory, searchQuery) {
+    val q = searchQuery.trim()
+    ConvertibleFormat.entries.filter { fmt ->
+      val matchesCategory = selectedCategory == null || fmt.category == selectedCategory
+      if (!matchesCategory) {
+        false
+      } else if (q.isEmpty()) {
+        true
+      } else {
+        val routes = FileConverterEngine.getAvailableRoutes(fmt)
+        fmt.displayName.contains(q, ignoreCase = true) ||
+          fmt.extension.contains(q, ignoreCase = true) ||
+          fmt.name.contains(q, ignoreCase = true) ||
+          routes.any { route ->
+            route.target.displayName.contains(q, ignoreCase = true) ||
+              route.target.extension.contains(q, ignoreCase = true)
+          }
       }
-    },
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .fillMaxHeight(0.75f),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          FilterChip(
-            selected = selectedCategory == null,
-            onClick = { selectedCategory = null },
-            label = { Text("All (${ConvertibleFormat.entries.size})") },
-            shape = RoundedCornerShape(20.dp),
-          )
-          for (cat in ConversionMediaCategory.entries) {
-            FilterChip(
-              selected = selectedCategory == cat,
-              onClick = { selectedCategory = cat },
-              label = { Text(cat.displayName) },
-              shape = RoundedCornerShape(20.dp),
-            )
+    }
+  }
+
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("capability_map_dialog"),
+  ) {
+    ToolboxTopBar(
+      title = "Supported Conversions",
+      subtext = "${formats.size} formats across Native, FFmpeg, OCR & Whisper",
+      icon = Icons.Default.Hub,
+      onNavigateBack = {
+        isSearchActive = false
+        searchQuery = ""
+        onDismiss()
+      },
+      searchState = ToolboxTopBarSearchState(
+        isActive = isSearchActive,
+        query = searchQuery,
+        onQueryChange = { searchQuery = it },
+        onOpenSearch = {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          isSearchActive = true
+        },
+        onCloseSearch = {
+          isSearchActive = false
+          searchQuery = ""
+        },
+        placeholder = "Search formats or conversion targets...",
+      ),
+    )
+
+    ToolboxPillNavigationBar {
+      ToolboxPillNavigationItem(
+        selected = selectedCategory == null,
+        onClick = {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          selectedCategory = null
+        },
+        label = "All (${ConvertibleFormat.entries.size})",
+      )
+      for (cat in ConversionMediaCategory.entries) {
+        ToolboxPillNavigationItem(
+          selected = selectedCategory == cat,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            selectedCategory = cat
+          },
+          label = cat.displayName,
+          leadingIcon = categoryIcon(cat),
+        )
+      }
+    }
+
+    LazyColumn(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth(),
+      contentPadding = PaddingValues(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      if (formats.isEmpty()) {
+        item {
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = "No matching conversion formats",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Try searching for another file extension, format name, or conversion target.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+              )
+            }
           }
         }
+      } else {
+        items(formats, key = { it.name }) { fmt ->
+          val routes = FileConverterEngine.getAvailableRoutes(fmt)
+          val nativeTargets = routes
+            .filter { !it.usesOcr && !it.usesSpeechToText && it.preferredBackend == ConverterBackend.NATIVE }
+            .map { it.target.displayName }
+          val ffmpegTargets = routes
+            .filter { !it.usesOcr && !it.usesSpeechToText && it.preferredBackend == ConverterBackend.FFMPEG }
+            .map { it.target.displayName }
+          val ocrTargets = routes
+            .filter { it.usesOcr }
+            .map { it.target.displayName }
+          val sttTargets = routes
+            .filter { it.usesSpeechToText }
+            .map { it.target.displayName }
 
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          items(formats, key = { it.name }) { fmt ->
-            val routes = FileConverterEngine.getAvailableRoutes(fmt)
-            val nativeTargets = routes
-              .filter { !it.usesOcr && !it.usesSpeechToText && it.preferredBackend == ConverterBackend.NATIVE }
-              .map { it.target.displayName }
-            val ffmpegTargets = routes
-              .filter { !it.usesOcr && !it.usesSpeechToText && it.preferredBackend == ConverterBackend.FFMPEG }
-              .map { it.target.displayName }
-            val ocrTargets = routes
-              .filter { it.usesOcr }
-              .map { it.target.displayName }
-            val sttTargets = routes
-              .filter { it.usesSpeechToText }
-              .map { it.target.displayName }
-
-            Card(
-              shape = RoundedCornerShape(14.dp),
-              colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-              ),
-              modifier = Modifier.fillMaxWidth(),
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Text(
-                    text = "${fmt.displayName} (.${fmt.extension})",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                  )
-                  Text(
-                    text = "${routes.size} targets",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                  )
-                }
-                if (nativeTargets.isNotEmpty()) {
-                  Text(
-                    text = "Native: ${nativeTargets.joinToString(", ")}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                if (ffmpegTargets.isNotEmpty()) {
-                  Text(
-                    text = "FFmpeg: ${ffmpegTargets.joinToString(", ")}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                if (ocrTargets.isNotEmpty()) {
-                  Text(
-                    text = "OCR: ${ocrTargets.joinToString(", ")}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                if (sttTargets.isNotEmpty()) {
-                  Text(
-                    text = "Whisper Speech-to-Text: ${sttTargets.joinToString(", ")}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
+                Text(
+                  text = "${fmt.displayName} (.${fmt.extension})",
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = "${routes.size} targets",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+              if (nativeTargets.isNotEmpty()) {
+                Text(
+                  text = "Native: ${nativeTargets.joinToString(", ")}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (ffmpegTargets.isNotEmpty()) {
+                Text(
+                  text = "FFmpeg: ${ffmpegTargets.joinToString(", ")}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (ocrTargets.isNotEmpty()) {
+                Text(
+                  text = "OCR: ${ocrTargets.joinToString(", ")}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (sttTargets.isNotEmpty()) {
+                Text(
+                  text = "Whisper Speech-to-Text: ${sttTargets.joinToString(", ")}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               }
             }
           }
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Done")
-      }
-    },
-  )
+    }
+  }
 }
 
 private fun categoryIcon(category: ConversionMediaCategory?): ImageVector {

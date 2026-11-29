@@ -52,11 +52,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -773,7 +776,7 @@ fun NotesScreen(
     editingNote = note
   }
 
-  BackHandler(enabled = isAddNoteOpen || isSelectionMode) {
+  BackHandler(enabled = !showManageLabelsDialog && (isAddNoteOpen || isSelectionMode)) {
     when {
       isAddNoteOpen -> saveAndCloseAddingNote()
       isSelectionMode -> selectedNoteIds = emptySet()
@@ -937,6 +940,23 @@ fun NotesScreen(
           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
           copyNoteToClipboard(context, draftToCopy)
         },
+      )
+    } else if (showManageLabelsDialog) {
+      ManageLabelsFullScreenView(
+        labels = allLabels,
+        notesCountByLabel = allLabels.associateWith { label ->
+          notes.count { !it.isTrashed && it.labels.any { l -> l.equals(label, ignoreCase = true) } }
+        },
+        onAddLabel = { newLabel ->
+          val trimmed = newLabel.trim()
+          if (trimmed.isNotEmpty() && allLabels.none { it.equals(trimmed, ignoreCase = true) }) {
+            applyStateChange(notes, savedLabels + trimmed)
+          }
+        },
+        onDeleteLabel = { labelToDelete ->
+          requestDeleteLabel(labelToDelete)
+        },
+        onDismiss = { showManageLabelsDialog = false },
       )
     } else {
     Column(
@@ -1819,26 +1839,6 @@ fun NotesScreen(
     }
     }
   }
-  }
-
-  // Manage Labels Dialog
-  if (showManageLabelsDialog) {
-    ManageLabelsDialog(
-      labels = allLabels,
-      notesCountByLabel = allLabels.associateWith { label ->
-        notes.count { !it.isTrashed && it.labels.any { l -> l.equals(label, ignoreCase = true) } }
-      },
-      onAddLabel = { newLabel ->
-        val trimmed = newLabel.trim()
-        if (trimmed.isNotEmpty() && allLabels.none { it.equals(trimmed, ignoreCase = true) }) {
-          applyStateChange(notes, savedLabels + trimmed)
-        }
-      },
-      onDeleteLabel = { labelToDelete ->
-        requestDeleteLabel(labelToDelete)
-      },
-      onDismiss = { showManageLabelsDialog = false },
-    )
   }
 
   // Delete Custom Label Confirmation Dialog (shown when notes are using the label)
@@ -5694,14 +5694,18 @@ private fun ChecklistEditorRow(
 }
 
 @Composable
-private fun ManageLabelsDialog(
+private fun ManageLabelsFullScreenView(
   labels: List<String>,
   notesCountByLabel: Map<String, Int>,
   onAddLabel: (String) -> Unit,
   onDeleteLabel: (String) -> Unit,
   onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  var labelText by remember { mutableStateOf("") }
+  BackHandler(onBack = onDismiss)
+
+  val haptic = LocalHapticFeedback.current
+  var labelText by rememberSaveable { mutableStateOf("") }
   val focusRequester = remember { FocusRequester() }
   val trimmed = NotesEngine.normalizeLabelName(labelText)
   val isDuplicate = labels.any { it.equals(trimmed, ignoreCase = true) }
@@ -5714,133 +5718,57 @@ private fun ManageLabelsDialog(
     } catch (_: Exception) {}
   }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    modifier = Modifier.testTag("manage_labels_dialog"),
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.NewLabel,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
-          Text(
-            text = "Add & Manage Labels",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Create or remove tags to organize your notes",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-      ) {
-        // Context & Live Tag Preview Card
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(
-                  if (isDuplicate) {
-                    MaterialTheme.colorScheme.errorContainer
-                  } else {
-                    MaterialTheme.colorScheme.primaryContainer
-                  }
-                ),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Filled.Label,
-                contentDescription = null,
-                tint = if (isDuplicate) {
-                  MaterialTheme.colorScheme.error
-                } else {
-                  MaterialTheme.colorScheme.primary
-                },
-                modifier = Modifier.size(18.dp),
-              )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = if (trimmed.isNotEmpty()) {
-                  trimmed
-                } else {
-                  "${labels.size} Active ${if (labels.size == 1) "Label" else "Labels"}"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = when {
-                  isDuplicate -> "Label already exists on your board"
-                  canAdd -> "New tag preview • Ready to add"
-                  else -> "$totalTaggedNotes tagged note ${if (totalTaggedNotes == 1) "assignment" else "assignments"} across your board"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isDuplicate) {
-                  MaterialTheme.colorScheme.error
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-        }
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("manage_labels_dialog"),
+  ) {
+    ToolboxTopBar(
+      title = "Add & Manage Labels",
+      subtext = "Create or remove tags to organize your notes",
+      icon = Icons.Default.NewLabel,
+      onNavigateBack = onDismiss,
+      additionalBackButtonTestTag = "manage_labels_cancel_button",
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-        // Full-width Input Field with integrated Clear & Quick-Add actions
-        OutlinedTextField(
-          value = labelText,
-          onValueChange = { labelText = it },
-          label = { Text("Label name") },
-          placeholder = { Text("e.g. ideas, work, recipes") },
-          singleLine = true,
-          isError = isDuplicate,
-          shape = RoundedCornerShape(14.dp),
-          leadingIcon = {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      // Context & Live Tag Preview Card
+      Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(36.dp)
+              .clip(CircleShape)
+              .background(
+                if (isDuplicate) {
+                  MaterialTheme.colorScheme.errorContainer
+                } else {
+                  MaterialTheme.colorScheme.primaryContainer
+                }
+              ),
+            contentAlignment = Alignment.Center,
+          ) {
             Icon(
               imageVector = Icons.AutoMirrored.Filled.Label,
               contentDescription = null,
@@ -5849,221 +5777,287 @@ private fun ManageLabelsDialog(
               } else {
                 MaterialTheme.colorScheme.primary
               },
+              modifier = Modifier.size(18.dp),
             )
-          },
-          trailingIcon = {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(2.dp),
-              modifier = Modifier.padding(end = 6.dp),
-            ) {
-              if (labelText.isNotEmpty()) {
-                IconButton(
-                  onClick = { labelText = "" },
-                  modifier = Modifier.size(32.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Default.Clear,
-                    contentDescription = "Clear",
-                    modifier = Modifier.size(18.dp),
-                  )
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = if (trimmed.isNotEmpty()) {
+                trimmed
+              } else {
+                "${labels.size} Active ${if (labels.size == 1) "Label" else "Labels"}"
+              },
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = when {
+                isDuplicate -> "Label already exists on your board"
+                canAdd -> "New tag preview • Ready to add"
+                else -> "$totalTaggedNotes tagged note ${if (totalTaggedNotes == 1) "assignment" else "assignments"} across your board"
+              },
+              style = MaterialTheme.typography.labelSmall,
+              color = if (isDuplicate) {
+                MaterialTheme.colorScheme.error
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+
+      // Full-width Input Field with integrated Clear & Quick-Add actions
+      OutlinedTextField(
+        value = labelText,
+        onValueChange = { labelText = it },
+        label = { Text("Label name") },
+        placeholder = { Text("e.g. ideas, work, recipes") },
+        singleLine = true,
+        isError = isDuplicate,
+        shape = RoundedCornerShape(14.dp),
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.Label,
+            contentDescription = null,
+            tint = if (isDuplicate) {
+              MaterialTheme.colorScheme.error
+            } else {
+              MaterialTheme.colorScheme.primary
+            },
+          )
+        },
+        trailingIcon = {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(end = 6.dp),
+          ) {
+            if (labelText.isNotEmpty()) {
+              IconButton(
+                onClick = { labelText = "" },
+                modifier = Modifier.size(32.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Clear,
+                  contentDescription = "Clear",
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+            IconButton(
+              onClick = {
+                if (canAdd) {
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  onAddLabel(trimmed)
+                  labelText = ""
                 }
+              },
+              enabled = canAdd,
+              modifier = Modifier
+                .size(36.dp)
+                .testTag("manage_labels_add_button"),
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(28.dp)
+                  .clip(CircleShape)
+                  .background(
+                    if (canAdd) {
+                      MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    }
+                  ),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Add,
+                  contentDescription = "Add label",
+                  tint = if (canAdd) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                  },
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          }
+        },
+        supportingText = if (isDuplicate) {
+          { Text("A label with this name already exists") }
+        } else {
+          null
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(
+          onDone = {
+            if (canAdd) {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              onAddLabel(trimmed)
+              labelText = ""
+            }
+          },
+        ),
+        modifier = Modifier
+          .fillMaxWidth()
+          .focusRequester(focusRequester)
+          .testTag("manage_labels_input"),
+      )
+
+      Text(
+        text = "BOARD LABELS (${labels.size})",
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+      )
+    }
+
+    LazyColumn(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth(),
+      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      if (labels.isEmpty()) {
+        item {
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+            border = BorderStroke(
+              width = 1.dp,
+              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            ),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = "No labels yet. Type a name above to create your first note tag.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+          }
+        }
+      } else {
+        items(labels, key = { it }) { label ->
+          val count = notesCountByLabel[label] ?: 0
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(
+              width = 1.dp,
+              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            ),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(32.dp)
+                  .clip(CircleShape)
+                  .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.Label,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = "$count ${if (count == 1) "note" else "notes"}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               }
               IconButton(
                 onClick = {
-                  if (canAdd) {
-                    onAddLabel(trimmed)
-                    labelText = ""
-                  }
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  onDeleteLabel(label)
                 },
-                enabled = canAdd,
                 modifier = Modifier
-                  .size(36.dp)
-                  .testTag("manage_labels_add_button"),
+                  .size(34.dp)
+                  .testTag("delete_label_$label"),
               ) {
-                Box(
-                  modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(
-                      if (canAdd) {
-                        MaterialTheme.colorScheme.primaryContainer
-                      } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                      }
-                    ),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Add label",
-                    tint = if (canAdd) {
-                      MaterialTheme.colorScheme.primary
-                    } else {
-                      MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                    },
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-              }
-            }
-          },
-          supportingText = if (isDuplicate) {
-            { Text("A label with this name already exists") }
-          } else {
-            null
-          },
-          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-          keyboardActions = KeyboardActions(
-            onDone = {
-              if (canAdd) {
-                onAddLabel(trimmed)
-                labelText = ""
-              }
-            },
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .focusRequester(focusRequester)
-            .testTag("manage_labels_input"),
-        )
-
-        // Existing Board Labels Section
-        Column(
-          modifier = Modifier.fillMaxWidth(),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text(
-            text = "BOARD LABELS (${labels.size})",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-          )
-
-          if (labels.isEmpty()) {
-            Surface(
-              shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-              border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-              ),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Text(
-                text = "No labels yet. Type a name above to create your first note tag.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-              )
-            }
-          } else {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 200.dp)
-                .verticalScroll(rememberScrollState()),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              labels.forEach { label ->
-                val count = notesCountByLabel[label] ?: 0
-                Surface(
-                  shape = RoundedCornerShape(14.dp),
-                  color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                  border = BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                  ),
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Row(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Box(
-                      modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Label,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp),
-                      )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                      Text(
-                        text = label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                      Text(
-                        text = "$count ${if (count == 1) "note" else "notes"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      )
-                    }
-                    IconButton(
-                      onClick = { onDeleteLabel(label) },
-                      modifier = Modifier
-                        .size(34.dp)
-                        .testTag("delete_label_$label"),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete label $label",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                      )
-                    }
-                  }
-                }
+                Icon(
+                  imageVector = Icons.Default.Delete,
+                  contentDescription = "Delete label $label",
+                  tint = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(18.dp),
+                )
               }
             }
           }
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          if (canAdd) {
-            onAddLabel(trimmed)
-          }
-          onDismiss()
-        },
-        enabled = trimmed.isEmpty() || canAdd,
-        shape = CircleShape,
-        modifier = Modifier.testTag("manage_labels_done_button"),
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(
-          imageVector = if (canAdd) Icons.Default.Add else Icons.Default.Check,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(if (canAdd) "Add & Done" else "Done")
+        TextButton(
+          onClick = onDismiss,
+          shape = CircleShape,
+        ) {
+          Text("Cancel")
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Button(
+          onClick = {
+            if (canAdd) {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              onAddLabel(trimmed)
+            }
+            onDismiss()
+          },
+          enabled = trimmed.isEmpty() || canAdd,
+          shape = CircleShape,
+          modifier = Modifier.testTag("manage_labels_done_button"),
+        ) {
+          Icon(
+            imageVector = if (canAdd) Icons.Default.Add else Icons.Default.Check,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(if (canAdd) "Add & Done" else "Done")
+        }
       }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-        modifier = Modifier.testTag("manage_labels_cancel_button"),
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

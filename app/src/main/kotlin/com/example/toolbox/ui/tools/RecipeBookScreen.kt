@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -263,7 +264,9 @@ fun RecipeBookScreen(
         keyboardController?.hide()
     }
 
-    BackHandler(enabled = isFabExpanded || isSelectionMode || isSearchActive) {
+    val isInSubScreen = isCreatingCustom || editingRecipe != null || inspectingRecipe != null
+
+    BackHandler(enabled = !isInSubScreen && (isFabExpanded || isSelectionMode || isSearchActive)) {
         when {
             isFabExpanded -> isFabExpanded = false
             isSelectionMode -> exitSelectionMode()
@@ -389,6 +392,95 @@ fun RecipeBookScreen(
                 )
             },
         )
+    }
+
+    // ==================== FULL-SCREEN SUB-VIEWS ====================
+    // Check editor state FIRST so tapping "Edit" from RecipeDetailFullScreenView takes over the screen,
+    // and pressing Back returns cleanly to RecipeDetailFullScreenView (or root if inspectingRecipe == null).
+    editingRecipe?.let { target ->
+        RecipeEditorFullScreenView(
+            modifier = modifier,
+            initialRecipe = target,
+            prefillName = target.name,
+            onDismiss = { editingRecipe = null },
+            onConfirm = { updated ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                val favUpdated = updated.copy(isFavorite = true)
+                if (savedRecipes.any { it.id == favUpdated.id }) {
+                    persistSaved(RecipeBookEngine.updateSavedRecipe(savedRecipes, favUpdated))
+                } else {
+                    persistSaved(RecipeBookEngine.addRecipeToBook(savedRecipes, favUpdated))
+                }
+                val updatedCustom = if (customCatalog.any { it.id == favUpdated.id }) {
+                    customCatalog.map { if (it.id == favUpdated.id) favUpdated else it }
+                } else {
+                    customCatalog + favUpdated
+                }
+                persistCustomCatalog(updatedCustom)
+                if (inspectingRecipe?.id == favUpdated.id) {
+                    inspectingRecipe = favUpdated
+                }
+                editingRecipe = null
+            }
+        )
+        return
+    }
+
+    if (isCreatingCustom) {
+        RecipeEditorFullScreenView(
+            modifier = modifier,
+            initialRecipe = null,
+            prefillRecipe = prefillRecipe,
+            prefillName = initialCustomName,
+            onDismiss = {
+                isCreatingCustom = false
+                prefillRecipe = null
+            },
+            onConfirm = { created ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                val favCreated = created.copy(isFavorite = true)
+                persistCustomCatalog(customCatalog + favCreated)
+                persistSaved(RecipeBookEngine.addRecipeToBook(savedRecipes, favCreated))
+                isCreatingCustom = false
+                prefillRecipe = null
+            }
+        )
+        return
+    }
+
+    inspectingRecipe?.let { recipe ->
+        val isSaved = recipe.id in savedRecipeIds
+        val currentSavedVersion = savedRecipes.firstOrNull { it.id == recipe.id }
+            ?: allCatalog.firstOrNull { it.id == recipe.id }
+            ?: recipe
+        RecipeDetailFullScreenView(
+            modifier = modifier,
+            recipe = currentSavedVersion,
+            isSavedInBook = isSaved && currentSavedVersion.isFavorite,
+            onDismiss = { inspectingRecipe = null },
+            onToggleSaved = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                toggleRecipeFavoriteInBook(currentSavedVersion)
+                inspectingRecipe = if (currentSavedVersion.isFavorite && isSaved) {
+                    currentSavedVersion.copy(isFavorite = false)
+                } else {
+                    currentSavedVersion.copy(isFavorite = true)
+                }
+            },
+            onToggleFavorite = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                toggleRecipeFavoriteInBook(currentSavedVersion)
+                inspectingRecipe = if (currentSavedVersion.isFavorite && isSaved) {
+                    currentSavedVersion.copy(isFavorite = false)
+                } else {
+                    currentSavedVersion.copy(isFavorite = true)
+                }
+            },
+            onEditRecipe = {
+                editingRecipe = currentSavedVersion
+            }
+        )
+        return
     }
 
     CompositionLocalProvider(LocalRecipeCardActions provides recipeCardDispatcher) {
@@ -855,85 +947,6 @@ fun RecipeBookScreen(
     }
 
     // ==================== DIALOGS ====================
-    inspectingRecipe?.let { recipe ->
-        val isSaved = recipe.id in savedRecipeIds
-        val currentSavedVersion = savedRecipes.firstOrNull { it.id == recipe.id }
-            ?: allCatalog.firstOrNull { it.id == recipe.id }
-            ?: recipe
-        RecipeDetailDialog(
-            recipe = currentSavedVersion,
-            isSavedInBook = isSaved && currentSavedVersion.isFavorite,
-            onDismiss = { inspectingRecipe = null },
-            onToggleSaved = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                toggleRecipeFavoriteInBook(currentSavedVersion)
-                inspectingRecipe = if (currentSavedVersion.isFavorite && isSaved) {
-                    currentSavedVersion.copy(isFavorite = false)
-                } else {
-                    currentSavedVersion.copy(isFavorite = true)
-                }
-            },
-            onToggleFavorite = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                toggleRecipeFavoriteInBook(currentSavedVersion)
-                inspectingRecipe = if (currentSavedVersion.isFavorite && isSaved) {
-                    currentSavedVersion.copy(isFavorite = false)
-                } else {
-                    currentSavedVersion.copy(isFavorite = true)
-                }
-            },
-            onEditRecipe = {
-                val target = currentSavedVersion
-                inspectingRecipe = null
-                editingRecipe = target
-            }
-        )
-    }
-
-    if (isCreatingCustom) {
-        RecipeEditorDialog(
-            initialRecipe = null,
-            prefillRecipe = prefillRecipe,
-            prefillName = initialCustomName,
-            onDismiss = {
-                isCreatingCustom = false
-                prefillRecipe = null
-            },
-            onConfirm = { created ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                val favCreated = created.copy(isFavorite = true)
-                persistCustomCatalog(customCatalog + favCreated)
-                persistSaved(RecipeBookEngine.addRecipeToBook(savedRecipes, favCreated))
-                isCreatingCustom = false
-                prefillRecipe = null
-            }
-        )
-    }
-
-    editingRecipe?.let { target ->
-        RecipeEditorDialog(
-            initialRecipe = target,
-            prefillName = target.name,
-            onDismiss = { editingRecipe = null },
-            onConfirm = { updated ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                val favUpdated = updated.copy(isFavorite = true)
-                if (savedRecipes.any { it.id == favUpdated.id }) {
-                    persistSaved(RecipeBookEngine.updateSavedRecipe(savedRecipes, favUpdated))
-                } else {
-                    persistSaved(RecipeBookEngine.addRecipeToBook(savedRecipes, favUpdated))
-                }
-                val updatedCustom = if (customCatalog.any { it.id == favUpdated.id }) {
-                    customCatalog.map { if (it.id == favUpdated.id) favUpdated else it }
-                } else {
-                    customCatalog + favUpdated
-                }
-                persistCustomCatalog(updatedCustom)
-                editingRecipe = null
-            }
-        )
-    }
-
     pendingDeleteRecipes?.let { targets ->
         val isSingle = targets.size == 1
         AlertDialog(
@@ -2342,13 +2355,14 @@ private fun RecipeMetricPill(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RecipeDetailDialog(
+private fun RecipeDetailFullScreenView(
     recipe: RecipeItem,
     isSavedInBook: Boolean,
     onDismiss: () -> Unit,
     onToggleSaved: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onEditRecipe: () -> Unit
+    onEditRecipe: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
     var activeServings by remember(recipe.id, recipe.servings) {
@@ -2360,48 +2374,26 @@ private fun RecipeDetailDialog(
         recipe.scaledIngredients(activeServings)
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 6.dp,
-        modifier = Modifier.testTag("recipe_detail_dialog"),
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = recipe.category.icon(),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = recipe.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${recipe.subtitle} • ${recipe.category.displayName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+    BackHandler(onBack = onDismiss)
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+            .testTag("recipe_detail_dialog")
+    ) {
+        ToolboxTopBar(
+            title = recipe.name,
+            subtext = "${recipe.subtitle} • ${recipe.category.displayName}",
+            icon = recipe.category.icon(),
+            onNavigateBack = onDismiss,
+            additionalBackButtonTestTag = "close_recipe_detail_button",
+            actions = {
                 IconButton(
                     onClick = onToggleFavorite,
-                    modifier = Modifier.testTag("detail_favorite_button")
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("detail_favorite_button")
                 ) {
                     Icon(
                         imageVector = if (recipe.isFavorite) {
@@ -2414,175 +2406,203 @@ private fun RecipeDetailDialog(
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onEditRecipe,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Edit Recipe",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Time & Difficulty Overview Card
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                // Time & Difficulty Overview Card
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "Prep",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
-                            )
-                            Text(
-                                text = recipe.formattedPrepTime(),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "Cook",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
-                            )
-                            Text(
-                                text = recipe.formattedCookTime(),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "Total",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
-                            )
-                            Text(
-                                text = recipe.formattedTotalTime(),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "Difficulty",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
-                            )
-                            Text(
-                                text = recipe.difficulty.displayName,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Prep",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
+                        )
+                        Text(
+                            text = recipe.formattedPrepTime(),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Cook",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
+                        )
+                        Text(
+                            text = recipe.formattedCookTime(),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Total",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
+                        )
+                        Text(
+                            text = recipe.formattedTotalTime(),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Difficulty",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
+                        )
+                        Text(
+                            text = recipe.difficulty.displayName,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
                     }
                 }
+            }
 
-                // Interactive Servings Scaler
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    modifier = Modifier.fillMaxWidth()
+            // Interactive Servings Scaler
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Column {
+                        Text(
+                            text = "Servings Scaler",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (activeServings == recipe.servings) {
+                                "Original recipe yield"
+                            } else {
+                                "Scaled from ${recipe.servings} servings"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column {
-                            Text(
-                                text = "Servings Scaler",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (activeServings == recipe.servings) {
-                                    "Original recipe yield"
-                                } else {
-                                    "Scaled from ${recipe.servings} servings"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        IconButton(
+                            onClick = {
+                                if (activeServings > 1) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeServings -= 1
+                                }
+                            },
+                            enabled = activeServings > 1,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .testTag("servings_decrease_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Remove,
+                                contentDescription = "Decrease Servings",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Text(
+                            text = "$activeServings",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("active_servings_text")
+                        )
+
+                        IconButton(
+                            onClick = {
+                                if (activeServings < 50) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeServings += 1
+                                }
+                            },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .testTag("servings_increase_button")
                         ) {
-                            IconButton(
-                                onClick = {
-                                    if (activeServings > 1) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        activeServings -= 1
-                                    }
-                                },
-                                enabled = activeServings > 1,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .testTag("servings_decrease_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Remove,
-                                    contentDescription = "Decrease Servings",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-
-                            Text(
-                                text = "$activeServings",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.testTag("active_servings_text")
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Increase Servings",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(16.dp)
                             )
-
-                            IconButton(
-                                onClick = {
-                                    if (activeServings < 50) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        activeServings += 1
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .testTag("servings_increase_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Increase Servings",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
                         }
                     }
                 }
+            }
 
-                // Ingredients Section (Interactive Checklist)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Ingredients Section (Interactive Checklist)
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
                         text = "Ingredients (${scaledIngredients.size})",
                         style = MaterialTheme.typography.titleSmall,
@@ -2603,7 +2623,7 @@ private fun RecipeDetailDialog(
                                         checkedIngredients.add(index)
                                     }
                                 }
-                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
                                 .testTag("ingredient_row_$index"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -2630,142 +2650,158 @@ private fun RecipeDetailDialog(
                         }
                     }
                 }
+            }
 
-                // Step-by-Step Instructions Section
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Instructions (${recipe.instructions.size} steps)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    recipe.instructions.forEachIndexed { idx, step ->
-                        val isStepDone = idx in completedSteps
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isStepDone) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (isStepDone) {
-                                        completedSteps.remove(idx)
-                                    } else {
-                                        completedSteps.add(idx)
-                                    }
-                                }
-                                .testTag("instruction_step_$idx")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isStepDone) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.secondaryContainer
-                                            }
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isStepDone) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "${idx + 1}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = step,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textDecoration = if (isStepDone) {
-                                        TextDecoration.LineThrough
-                                    } else {
-                                        TextDecoration.None
-                                    },
-                                    color = if (isStepDone) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Chef's Notes
-                if (recipe.notes.isNotBlank()) {
+            // Step-by-Step Instructions Section
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Instructions (${recipe.instructions.size} steps)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                recipe.instructions.forEachIndexed { idx, step ->
+                    val isStepDone = idx in completedSteps
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Chef's Note",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
-                            )
-                            Text(
-                                text = recipe.notes,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
-                            )
-                        }
-                    }
-                }
-
-                // Tags
-                if (recipe.tags.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        recipe.tags.forEach { tag ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant
-                            ) {
-                                Text(
-                                    text = "#$tag",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isStepDone) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (isStepDone) {
+                                    completedSteps.remove(idx)
+                                } else {
+                                    completedSteps.add(idx)
+                                }
                             }
+                            .testTag("instruction_step_$idx")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isStepDone) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isStepDone) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                            Text(
+                                text = step,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textDecoration = if (isStepDone) {
+                                    TextDecoration.LineThrough
+                                } else {
+                                    TextDecoration.None
+                                },
+                                color = if (isStepDone) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+            // Chef's Notes
+            if (recipe.notes.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Chef's Note",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = recipe.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            }
+
+            // Tags
+            if (recipe.tags.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    recipe.tags.forEach { tag ->
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "#$tag",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 OutlinedButton(
                     onClick = onEditRecipe,
                     shape = CircleShape,
@@ -2776,7 +2812,7 @@ private fun RecipeDetailDialog(
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text("Edit")
                 }
 
@@ -2790,33 +2826,25 @@ private fun RecipeDetailDialog(
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (isSavedInBook) "Saved in Recipes" else "Add to Recipes",
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                shape = CircleShape,
-                modifier = Modifier.testTag("close_recipe_detail_button")
-            ) {
-                Text("Close")
-            }
         }
-    )
+    }
 }
 
 @Composable
-private fun RecipeEditorDialog(
+private fun RecipeEditorFullScreenView(
     initialRecipe: RecipeItem?,
     prefillRecipe: RecipeItem? = null,
     prefillName: String,
     onDismiss: () -> Unit,
-    onConfirm: (RecipeItem) -> Unit
+    onConfirm: (RecipeItem) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isEditing = initialRecipe != null
     val templateRecipe = initialRecipe ?: prefillRecipe
@@ -2883,265 +2911,272 @@ private fun RecipeEditorDialog(
         parsedIngredients.isNotEmpty() &&
         parsedInstructions.isNotEmpty()
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 6.dp,
-        modifier = Modifier.testTag("recipe_editor_dialog"),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+    BackHandler(onBack = onDismiss)
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+            .imePadding()
+            .testTag("recipe_editor_dialog")
+    ) {
+        ToolboxTopBar(
+            title = if (isEditing) "Edit Recipe" else "Add Recipe",
+            subtext = "Customize ingredients, steps, and cook times",
+            icon = if (isEditing) Icons.Default.Edit else Icons.Default.Add,
+            onNavigateBack = onDismiss
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Live Context Preview Card (Section 5.2 of DESIGN_LANGUAGE.md)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = if (isEditing) Icons.Default.Edit else Icons.Default.Add,
+                        imageVector = category.icon(),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(22.dp)
                     )
-                }
-                Column {
-                    Text(
-                        text = if (isEditing) "Edit Recipe" else "Add Recipe",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = nameField.text.trim().ifEmpty { "Recipe Name" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "${category.displayName} • ${RecipeBookEngine.formatDurationMinutes(prepVal + cookVal)} • $servingsVal servings",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
                 }
             }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Live Context Preview Card (Section 5.2 of DESIGN_LANGUAGE.md)
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = category.icon(),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = nameField.text.trim().ifEmpty { "Recipe Name" },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                            Text(
-                                text = "${category.displayName} • ${RecipeBookEngine.formatDurationMinutes(prepVal + cookVal)} • $servingsVal servings",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                            )
+
+            OutlinedTextField(
+                value = nameField,
+                onValueChange = { nameField = it },
+                label = { Text("Recipe Name") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                trailingIcon = {
+                    if (nameField.text.isNotEmpty()) {
+                        IconButton(onClick = { nameField = TextFieldValue("") }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Clear recipe name")
                         }
                     }
-                }
-
-                OutlinedTextField(
-                    value = nameField,
-                    onValueChange = { nameField = it },
-                    label = { Text("Recipe Name") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Words
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(nameFocusRequester)
-                        .testTag("custom_recipe_name_input")
-                )
-
-                OutlinedTextField(
-                    value = subtitle,
-                    onValueChange = { subtitle = it },
-                    label = { Text("Cuisine or Subtitle") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Words
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("custom_recipe_subtitle_input")
-                )
-
-                Text(
-                    text = "Category",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(RecipeCategory.entries) { cat ->
-                        FilterChip(
-                            selected = category == cat,
-                            onClick = { category = cat },
-                            label = { Text(cat.displayName) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = cat.icon(),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = prepMinutesText,
-                        onValueChange = { prepMinutesText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Prep (min)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_recipe_prep_input")
-                    )
-                    OutlinedTextField(
-                        value = cookMinutesText,
-                        onValueChange = { cookMinutesText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Cook (min)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_recipe_cook_input")
-                    )
-                    OutlinedTextField(
-                        value = servingsText,
-                        onValueChange = { servingsText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Servings") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_recipe_servings_input")
-                    )
-                }
-
-                Text(
-                    text = "Difficulty",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RecipeDifficulty.entries.forEach { diff ->
-                        FilterChip(
-                            selected = difficulty == diff,
-                            onClick = { difficulty = diff },
-                            label = { Text(diff.displayName) },
-                            shape = RoundedCornerShape(20.dp)
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = ingredientsText,
-                    onValueChange = { ingredientsText = it },
-                    label = { Text("Ingredients (one per line)") },
-                    minLines = 3,
-                    maxLines = 6,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("custom_recipe_ingredients_input")
-                )
-
-                OutlinedTextField(
-                    value = instructionsText,
-                    onValueChange = { instructionsText = it },
-                    label = { Text("Instructions (one step per line)") },
-                    minLines = 3,
-                    maxLines = 6,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("custom_recipe_instructions_input")
-                )
-
-                OutlinedTextField(
-                    value = notesText,
-                    onValueChange = { notesText = it },
-                    label = { Text("Chef's Notes (optional)") },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("custom_recipe_notes_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val result = RecipeItem(
-                        id = initialRecipe?.id ?: "custom_recipe_${java.util.UUID.randomUUID()}",
-                        name = nameField.text.trim(),
-                        subtitle = subtitle.trim().ifEmpty { "Homemade Recipe" },
-                        category = category,
-                        prepTimeMinutes = prepVal,
-                        cookTimeMinutes = cookVal,
-                        servings = servingsVal,
-                        difficulty = difficulty,
-                        ingredients = parsedIngredients,
-                        instructions = parsedInstructions,
-                        tags = templateRecipe?.tags ?: setOf("Custom"),
-                        notes = notesText.trim(),
-                        isFavorite = initialRecipe?.isFavorite ?: true,
-                        isCustom = initialRecipe?.isCustom ?: true
-                    )
-                    onConfirm(result)
                 },
-                enabled = isValid,
-                shape = CircleShape,
-                modifier = Modifier.testTag("save_custom_recipe_button")
-            ) {
-                Text(if (isEditing) "Save Changes" else "Add Recipe", fontWeight = FontWeight.Bold)
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(nameFocusRequester)
+                    .testTag("custom_recipe_name_input")
+            )
+
+            OutlinedTextField(
+                value = subtitle,
+                onValueChange = { subtitle = it },
+                label = { Text("Cuisine or Subtitle") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_recipe_subtitle_input")
+            )
+
+            Text(
+                text = "Category",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(RecipeCategory.entries) { cat ->
+                    FilterChip(
+                        selected = category == cat,
+                        onClick = { category = cat },
+                        label = { Text(cat.displayName) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = cat.icon(),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = RoundedCornerShape(20.dp)
+                    )
+                }
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                shape = CircleShape
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Cancel")
+                OutlinedTextField(
+                    value = prepMinutesText,
+                    onValueChange = { prepMinutesText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Prep (min)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("custom_recipe_prep_input")
+                )
+                OutlinedTextField(
+                    value = cookMinutesText,
+                    onValueChange = { cookMinutesText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Cook (min)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("custom_recipe_cook_input")
+                )
+                OutlinedTextField(
+                    value = servingsText,
+                    onValueChange = { servingsText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Servings") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("custom_recipe_servings_input")
+                )
+            }
+
+            Text(
+                text = "Difficulty",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RecipeDifficulty.entries.forEach { diff ->
+                    FilterChip(
+                        selected = difficulty == diff,
+                        onClick = { difficulty = diff },
+                        label = { Text(diff.displayName) },
+                        shape = RoundedCornerShape(20.dp)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = ingredientsText,
+                onValueChange = { ingredientsText = it },
+                label = { Text("Ingredients (one per line)") },
+                minLines = 4,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_recipe_ingredients_input")
+            )
+
+            OutlinedTextField(
+                value = instructionsText,
+                onValueChange = { instructionsText = it },
+                label = { Text("Instructions (one step per line)") },
+                minLines = 4,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_recipe_instructions_input")
+            )
+
+            OutlinedTextField(
+                value = notesText,
+                onValueChange = { notesText = it },
+                label = { Text("Chef's Notes (optional)") },
+                minLines = 3,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_recipe_notes_input")
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    shape = CircleShape
+                ) {
+                    Text("Cancel")
+                }
+
+                Button(
+                    onClick = {
+                        val result = RecipeItem(
+                            id = initialRecipe?.id ?: "custom_recipe_${java.util.UUID.randomUUID()}",
+                            name = nameField.text.trim(),
+                            subtitle = subtitle.trim().ifEmpty { "Homemade Recipe" },
+                            category = category,
+                            prepTimeMinutes = prepVal,
+                            cookTimeMinutes = cookVal,
+                            servings = servingsVal,
+                            difficulty = difficulty,
+                            ingredients = parsedIngredients,
+                            instructions = parsedInstructions,
+                            tags = templateRecipe?.tags ?: setOf("Custom"),
+                            notes = notesText.trim(),
+                            isFavorite = initialRecipe?.isFavorite ?: true,
+                            isCustom = initialRecipe?.isCustom ?: true
+                        )
+                        onConfirm(result)
+                    },
+                    enabled = isValid,
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("save_custom_recipe_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isEditing) "Save Changes" else "Add Recipe",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
-    )
+    }
 }

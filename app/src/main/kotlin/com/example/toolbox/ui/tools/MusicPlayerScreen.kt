@@ -784,6 +784,7 @@ fun MusicPlayerScreen(
   var showQueueSheet by session::showQueueSheet
   var showSavePlaylistDialog by rememberSaveable { mutableStateOf(false) }
   var showTrackInfoDialog by rememberSaveable { mutableStateOf(false) }
+  var showAddMusicAppDialog by rememberSaveable { mutableStateOf(false) }
   var trackForDetailsDialog by remember { mutableStateOf<MusicTrack?>(null) }
   var tracksForAddToPlaylistDialog by remember { mutableStateOf<List<MusicTrack>?>(null) }
   var trackForRenameDialog by remember { mutableStateOf<MusicTrack?>(null) }
@@ -1278,10 +1279,17 @@ fun MusicPlayerScreen(
     )
   }
 
+  val detailTrack = trackForDetailsDialog ?: if (showTrackInfoDialog) currentTrack else null
+
   BackHandler(
-    enabled = isPlayerExpanded || showQueueSheet || showSavePlaylistDialog || isSelectionMode || isSearchActive || hasDrillDown || onNavigateBack != null
+    enabled = detailTrack != null || showAddMusicAppDialog || isPlayerExpanded || showQueueSheet || showSavePlaylistDialog || isSelectionMode || isSearchActive || hasDrillDown || onNavigateBack != null
   ) {
     when {
+      detailTrack != null -> {
+        showTrackInfoDialog = false
+        trackForDetailsDialog = null
+      }
+      showAddMusicAppDialog -> showAddMusicAppDialog = false
       showSavePlaylistDialog -> showSavePlaylistDialog = false
       showQueueSheet -> showQueueSheet = false
       isPlayerExpanded -> {
@@ -1972,17 +1980,12 @@ fun MusicPlayerScreen(
                   isPlaying = isPlaying,
                   refreshGeneration = homeRefreshGeneration,
                   preferredMusicApps = session.preferredMusicApps,
+                  onOpenPreferredAppPicker = {
+                    showAddMusicAppDialog = true
+                  },
                   onLaunchPreferredApp = { app ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     MusicPlayerEngine.launchPreferredMusicApp(context, app)
-                  },
-                  onTogglePreferredApp = { app ->
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    session.togglePreferredMusicApp(app)
-                  },
-                  onAddPreferredApp = { app ->
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    session.addPreferredMusicApp(app)
                   },
                   onRemovePreferredApp = { appId ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2589,6 +2592,67 @@ fun MusicPlayerScreen(
       }
     }
 
+    // 5c. Full-Screen Track Details View (above ExpandedMusicPlayerOverlay)
+    AnimatedVisibility(
+      visible = detailTrack != null,
+      enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+      exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+    ) {
+      if (detailTrack != null) {
+        var detailPalette by remember(detailTrack.id, detailTrack.artworkPrimaryRgb, activePalette, currentTrack?.id) {
+          mutableStateOf(
+            if (detailTrack.id == currentTrack?.id) activePalette
+            else MusicPlayerEngine.resolveTrackPalette(detailTrack)
+          )
+        }
+        LaunchedEffect(detailTrack.id, detailTrack.album, detailTrack.artist, detailTrack.artworkPrimaryRgb, isInspection) {
+          if (!isInspection && !detailTrack.isSampleTrack) {
+            detailPalette = MusicPlayerEngine.loadTrackPaletteAsync(detailTrack, sizePx = 360)
+          }
+        }
+        val detailLyrics = remember(detailTrack.id, trackLyricsMap) {
+          trackLyricsMap[detailTrack.id] ?: session.getLyricsForTrack(detailTrack)
+        }
+        TrackDetailsFullScreenView(
+          track = detailTrack,
+          palette = detailPalette,
+          playStat = session.playStats[detailTrack.id] ?: TrackPlayStats(),
+          lyrics = detailLyrics,
+          onSelectColor = { hex ->
+            showTrackInfoDialog = false
+            trackForDetailsDialog = null
+            openColorInColorsTool(hex)
+          },
+          onDismiss = {
+            showTrackInfoDialog = false
+            trackForDetailsDialog = null
+          },
+        )
+      }
+    }
+
+    // 5d. Full-Screen Preferred Music Apps Picker View
+    AnimatedVisibility(
+      visible = showAddMusicAppDialog,
+      enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+      exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+    ) {
+      if (showAddMusicAppDialog) {
+        PreferredMusicAppPickerFullScreenView(
+          selectedApps = session.preferredMusicApps,
+          onToggleApp = { app ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            session.togglePreferredMusicApp(app)
+          },
+          onAddCustomApp = { customApp ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            session.addPreferredMusicApp(customApp)
+          },
+          onDismiss = { showAddMusicAppDialog = false },
+        )
+      }
+    }
+
     // 6. Queue Dialog (for Library View when Full Player is collapsed)
     if (showQueueSheet && !isPlayerExpanded) {
       PlaybackQueueDialog(
@@ -2621,40 +2685,6 @@ fun MusicPlayerScreen(
           showSavePlaylistDialog = false
         },
         onDismiss = { showSavePlaylistDialog = false },
-      )
-    }
-
-    // 8. Track Details Dialog
-    val detailTrack = trackForDetailsDialog ?: if (showTrackInfoDialog) currentTrack else null
-    if (detailTrack != null) {
-      var detailPalette by remember(detailTrack.id, detailTrack.artworkPrimaryRgb, activePalette, currentTrack?.id) {
-        mutableStateOf(
-          if (detailTrack.id == currentTrack?.id) activePalette
-          else MusicPlayerEngine.resolveTrackPalette(detailTrack)
-        )
-      }
-      LaunchedEffect(detailTrack.id, detailTrack.album, detailTrack.artist, detailTrack.artworkPrimaryRgb, isInspection) {
-        if (!isInspection && !detailTrack.isSampleTrack) {
-          detailPalette = MusicPlayerEngine.loadTrackPaletteAsync(detailTrack, sizePx = 360)
-        }
-      }
-      val detailLyrics = remember(detailTrack.id, trackLyricsMap) {
-        trackLyricsMap[detailTrack.id] ?: session.getLyricsForTrack(detailTrack)
-      }
-      TrackDetailsDialog(
-        track = detailTrack,
-        palette = detailPalette,
-        playStat = session.playStats[detailTrack.id] ?: TrackPlayStats(),
-        lyrics = detailLyrics,
-        onSelectColor = { hex ->
-          showTrackInfoDialog = false
-          trackForDetailsDialog = null
-          openColorInColorsTool(hex)
-        },
-        onDismiss = {
-          showTrackInfoDialog = false
-          trackForDetailsDialog = null
-        },
       )
     }
 
@@ -3934,9 +3964,8 @@ private fun HomeTabContent(
   isPlaying: Boolean,
   refreshGeneration: Int = 0,
   preferredMusicApps: List<PreferredMusicAppLink> = emptyList(),
+  onOpenPreferredAppPicker: () -> Unit = {},
   onLaunchPreferredApp: (PreferredMusicAppLink) -> Unit = {},
-  onTogglePreferredApp: (PreferredMusicAppLink) -> Unit = {},
-  onAddPreferredApp: (PreferredMusicAppLink) -> Unit = {},
   onRemovePreferredApp: (String) -> Unit = {},
   onRefresh: () -> Unit,
   onPlayAll: () -> Unit,
@@ -3944,7 +3973,6 @@ private fun HomeTabContent(
   onSelectPlaylist: (MusicPlaylist) -> Unit,
   onPlayPlaylist: (MusicPlaylist) -> Unit,
 ) {
-  var showAddMusicAppDialog by rememberSaveable { mutableStateOf(false) }
   val density = LocalDensity.current
   val pullThresholdPx = with(density) { 44.dp.toPx() }
   var lastRefreshTimeMs by remember { mutableLongStateOf(0L) }
@@ -4380,7 +4408,7 @@ private fun HomeTabContent(
     // above the navigation panel, matching the exact positioning and dimensions of Notes and To-Do
     HomePreferredMusicAppsFloatingBar(
       preferredApps = preferredMusicApps,
-      onOpenAddAppDialog = { showAddMusicAppDialog = true },
+      onOpenAddAppDialog = onOpenPreferredAppPicker,
       onLaunchApp = onLaunchPreferredApp,
       onRemoveApp = onRemovePreferredApp,
       modifier = Modifier
@@ -4388,17 +4416,6 @@ private fun HomeTabContent(
         .fillMaxWidth()
         .padding(horizontal = 14.dp, vertical = 12.dp),
     )
-
-    if (showAddMusicAppDialog) {
-      PreferredMusicAppPickerDialog(
-        selectedApps = preferredMusicApps,
-        onToggleApp = onTogglePreferredApp,
-        onAddCustomApp = { customApp ->
-          onAddPreferredApp(customApp)
-        },
-        onDismiss = { showAddMusicAppDialog = false },
-      )
-    }
   }
 }
 
@@ -4583,10 +4600,10 @@ private fun HomePreferredMusicAppsFloatingBar(
 }
 
 @Composable
-private fun PreferredMusicAppPickerDialog(
+private fun PreferredMusicAppPickerFullScreenView(
   selectedApps: List<PreferredMusicAppLink>,
   onToggleApp: (PreferredMusicAppLink) -> Unit,
-  onAddCustomApp: (PreferredMusicAppLink) -> Unit,
+  onAddCustomApp: (PreferredMusicAppLink) -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -4615,6 +4632,14 @@ private fun PreferredMusicAppPickerDialog(
     }
   }
 
+  BackHandler {
+    if (isCustomPickerMode) {
+      isCustomPickerMode = false
+    } else {
+      onDismiss()
+    }
+  }
+
   val popularApps = remember(context, isInspection) {
     MusicPlayerEngine.discoverPopularStreamingApps(
       context = if (isInspection) null else context,
@@ -4630,369 +4655,376 @@ private fun PreferredMusicAppPickerDialog(
     }
   }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    modifier = Modifier.testTag("music_preferred_app_picker_dialog"),
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        if (isCustomPickerMode) {
-          IconButton(
-            onClick = {
-              isCustomPickerMode = false
-            },
-            modifier = Modifier
-              .size(32.dp)
-              .testTag("music_custom_picker_back_button"),
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-              contentDescription = "Back to streaming apps",
-            )
-          }
+  val onSurfaceLuminance =
+    MaterialTheme.colorScheme.onSurface.red * 0.299f +
+      MaterialTheme.colorScheme.onSurface.green * 0.587f +
+      MaterialTheme.colorScheme.onSurface.blue * 0.114f
+  val darkBadgeText = if (onSurfaceLuminance < 0.5f) {
+    MaterialTheme.colorScheme.onSurface
+  } else {
+    MaterialTheme.colorScheme.inverseOnSurface
+  }
+  val lightBadgeText = if (onSurfaceLuminance >= 0.5f) {
+    MaterialTheme.colorScheme.onSurface
+  } else {
+    MaterialTheme.colorScheme.inverseOnSurface
+  }
+
+  Surface(
+    color = MaterialTheme.colorScheme.background,
+    modifier = Modifier
+      .fillMaxSize()
+      .clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = {},
+      )
+      .testTag("music_preferred_app_picker_dialog"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+        .navigationBarsPadding()
+        .imePadding(),
+    ) {
+      ToolboxTopBar(
+        title = if (isCustomPickerMode) "Custom App" else "Preferred Music Apps",
+        subtext = if (isCustomPickerMode) {
+          "Choose any installed app"
         } else {
-          Box(
-            modifier = Modifier
-              .size(40.dp)
-              .clip(CircleShape)
-              .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-          ) {
-            Icon(
-              imageVector = Icons.Default.Headphones,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.size(20.dp),
-            )
+          "Tap to add or remove apps from the Home pill bar"
+        },
+        icon = Icons.Default.Headphones,
+        onNavigateBack = {
+          if (isCustomPickerMode) {
+            isCustomPickerMode = false
+          } else {
+            onDismiss()
           }
-        }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = if (isCustomPickerMode) "Custom App" else "Preferred Music Apps",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-          )
-          Text(
-            text = if (isCustomPickerMode) {
-              "Choose any installed app"
-            } else {
-              "Tap to add or remove apps from the Home pill bar"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        if (!isSystemMediaListenerEnabled && !isCustomPickerMode) {
-          Surface(
+        },
+        additionalBackButtonTestTag = if (isCustomPickerMode) "music_custom_picker_back_button" else null,
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+      if (!isSystemMediaListenerEnabled && !isCustomPickerMode) {
+        Surface(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("music_app_picker_listener_permission_banner"),
+          shape = RoundedCornerShape(14.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+          border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+          ),
+        ) {
+          Row(
             modifier = Modifier
               .fillMaxWidth()
-              .testTag("music_app_picker_listener_permission_banner"),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-            border = BorderStroke(
-              width = 1.dp,
-              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-            ),
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
           ) {
-            Row(
+            Text(
+              text = "Grant Notification Access to show playing songs in the Music Player",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
               modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
+                .weight(1f)
+                .padding(end = 8.dp),
+            )
+            OutlinedButton(
+              onClick = {
+                MusicPlayerEngine.openSystemMediaListenerSettings(context)
+              },
+              shape = CircleShape,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+              modifier = Modifier
+                .height(28.dp)
+                .testTag("music_app_picker_grant_access_button"),
             ) {
               Text(
-                text = "Grant Notification Access to show playing songs in the Music Player",
+                text = "Grant Access",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                  .weight(1f)
-                  .padding(end = 8.dp),
+                fontWeight = FontWeight.SemiBold,
               )
-              OutlinedButton(
-                onClick = {
-                  MusicPlayerEngine.openSystemMediaListenerSettings(context)
+            }
+          }
+        }
+      }
+
+      if (!isCustomPickerMode) {
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .testTag("music_app_picker_list"),
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          items(popularApps, key = { it.id }) { app ->
+            val isAdded = selectedApps.any {
+              it.id == app.id || (app.packageName.isNotBlank() && it.packageName == app.packageName)
+            }
+            val appAccent = Color(0xFF000000 or (app.accentRgb.toLong() and 0xFFFFFFL))
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = if (isAdded) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+              } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+              },
+              border = BorderStroke(
+                width = if (isAdded) 1.5.dp else 1.dp,
+                color = if (isAdded) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                 },
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { onToggleApp(app) }
+                .testTag("music_app_picker_option_${app.id}"),
+            ) {
+              Row(
                 modifier = Modifier
-                  .height(26.dp)
-                  .testTag("music_app_picker_grant_access_button"),
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Text(
-                  text = "Grant Access",
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.SemiBold,
+                Box(
+                  modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(appAccent),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = app.label.trim().take(1).uppercase(),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (appAccent.red * 0.299f + appAccent.green * 0.587f + appAccent.blue * 0.114f > 0.6f) {
+                      darkBadgeText
+                    } else {
+                      lightBadgeText
+                    },
+                  )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = app.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = app.packageName.ifBlank { app.webUrl },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Icon(
+                  imageVector = if (isAdded) Icons.Default.Check else Icons.Default.Add,
+                  contentDescription = if (isAdded) "Added" else "Add ${app.label}",
+                  tint = if (isAdded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            }
+          }
+
+          // Custom App option at the end of the installed streaming apps list
+          item(key = "custom_app_picker_option") {
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+              border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable {
+                  isCustomPickerMode = true
+                }
+                .testTag("music_app_picker_custom_option"),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Apps,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Custom App",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                  )
+                  Text(
+                    text = "Choose any installed app",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Icon(
+                  imageVector = Icons.Default.Add,
+                  contentDescription = "Open custom app picker",
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(20.dp),
                 )
               }
             }
           }
         }
-
-        if (!isCustomPickerMode) {
-          LazyColumn(
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(max = 320.dp)
-              .testTag("music_app_picker_list"),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            items(popularApps, key = { it.id }) { app ->
-              val isAdded = selectedApps.any {
-                it.id == app.id || (app.packageName.isNotBlank() && it.packageName == app.packageName)
-              }
-              val appAccent = Color(0xFF000000 or (app.accentRgb.toLong() and 0xFFFFFFL))
-              Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (isAdded) {
-                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                } else {
-                  MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                },
-                border = BorderStroke(
-                  width = if (isAdded) 1.5.dp else 1.dp,
-                  color = if (isAdded) {
-                    MaterialTheme.colorScheme.primary
-                  } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                  },
-                ),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clip(RoundedCornerShape(14.dp))
-                  .clickable { onToggleApp(app) }
-                  .testTag("music_app_picker_option_${app.id}"),
-              ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                  Box(
-                    modifier = Modifier
-                      .size(32.dp)
-                      .clip(CircleShape)
-                      .background(appAccent),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Text(
-                      text = app.label.trim().take(1).uppercase(),
-                      style = MaterialTheme.typography.labelLarge,
-                      fontWeight = FontWeight.Bold,
-                      color = if (appAccent.red * 0.299f + appAccent.green * 0.587f + appAccent.blue * 0.114f > 0.6f) {
-                        Color(0xFF101018)
-                      } else {
-                        Color.White
-                      },
-                    )
-                  }
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = app.label,
-                      style = MaterialTheme.typography.bodyMedium,
-                      fontWeight = FontWeight.SemiBold,
-                      color = MaterialTheme.colorScheme.onSurface,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                      text = app.packageName.ifBlank { app.webUrl },
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                  Icon(
-                    imageVector = if (isAdded) Icons.Default.Check else Icons.Default.Add,
-                    contentDescription = if (isAdded) "Added" else "Add ${app.label}",
-                    tint = if (isAdded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                  )
-                }
-              }
+      } else {
+        // Custom Picker View: Choose any installed app on the device
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .testTag("music_custom_installed_apps_list"),
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          items(customInstalledApps, key = { it.id }) { app ->
+            val isAdded = selectedApps.any {
+              it.id == app.id || (app.packageName.isNotBlank() && it.packageName == app.packageName)
             }
-
-            // Custom App option at the end of the installed streaming apps list
-            item(key = "custom_app_picker_option") {
-              Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(
-                  width = 1.dp,
-                  color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                ),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clip(RoundedCornerShape(14.dp))
-                  .clickable {
-                    isCustomPickerMode = true
-                  }
-                  .testTag("music_app_picker_custom_option"),
-              ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                  Box(
-                    modifier = Modifier
-                      .size(32.dp)
-                      .clip(CircleShape)
-                      .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.Apps,
-                      contentDescription = null,
-                      tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                      modifier = Modifier.size(18.dp),
-                    )
-                  }
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = "Custom App",
-                      style = MaterialTheme.typography.bodyMedium,
-                      fontWeight = FontWeight.Bold,
-                      color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    Text(
-                      text = "Choose any installed app",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
-                  Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Open custom app picker",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                  )
-                }
-              }
-            }
-          }
-        } else {
-          // Custom Picker View: Choose any installed app on the device
-          LazyColumn(
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(max = 320.dp)
-              .testTag("music_custom_installed_apps_list"),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            items(customInstalledApps, key = { it.id }) { app ->
-              val isAdded = selectedApps.any {
-                it.id == app.id || (app.packageName.isNotBlank() && it.packageName == app.packageName)
-              }
-              val appAccent = Color(0xFF000000 or (app.accentRgb.toLong() and 0xFFFFFFL))
-              Surface(
-                shape = RoundedCornerShape(14.dp),
+            val appAccent = Color(0xFF000000 or (app.accentRgb.toLong() and 0xFFFFFFL))
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = if (isAdded) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+              } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+              },
+              border = BorderStroke(
+                width = if (isAdded) 1.5.dp else 1.dp,
                 color = if (isAdded) {
-                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                  MaterialTheme.colorScheme.primary
                 } else {
-                  MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                 },
-                border = BorderStroke(
-                  width = if (isAdded) 1.5.dp else 1.dp,
-                  color = if (isAdded) {
-                    MaterialTheme.colorScheme.primary
-                  } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                  },
-                ),
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable {
+                  onToggleApp(app)
+                }
+                .testTag("music_custom_installed_option_${app.id}"),
+            ) {
+              Row(
                 modifier = Modifier
                   .fillMaxWidth()
-                  .clip(RoundedCornerShape(14.dp))
-                  .clickable {
-                    onToggleApp(app)
-                  }
-                  .testTag("music_custom_installed_option_${app.id}"),
+                  .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Row(
+                Box(
                   modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(appAccent),
+                  contentAlignment = Alignment.Center,
                 ) {
-                  Box(
-                    modifier = Modifier
-                      .size(32.dp)
-                      .clip(CircleShape)
-                      .background(appAccent),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Text(
-                      text = app.label.trim().take(1).uppercase(),
-                      style = MaterialTheme.typography.labelLarge,
-                      fontWeight = FontWeight.Bold,
-                      color = if (appAccent.red * 0.299f + appAccent.green * 0.587f + appAccent.blue * 0.114f > 0.6f) {
-                        Color(0xFF101018)
-                      } else {
-                        Color.White
-                      },
-                    )
-                  }
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = app.label,
-                      style = MaterialTheme.typography.bodyMedium,
-                      fontWeight = FontWeight.SemiBold,
-                      color = MaterialTheme.colorScheme.onSurface,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                      text = app.packageName,
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                  Icon(
-                    imageVector = if (isAdded) Icons.Default.Check else Icons.Default.Add,
-                    contentDescription = if (isAdded) "Added" else "Add ${app.label}",
-                    tint = if (isAdded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
+                  Text(
+                    text = app.label.trim().take(1).uppercase(),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (appAccent.red * 0.299f + appAccent.green * 0.587f + appAccent.blue * 0.114f > 0.6f) {
+                      darkBadgeText
+                    } else {
+                      lightBadgeText
+                    },
                   )
                 }
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = app.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = app.packageName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Icon(
+                  imageVector = if (isAdded) Icons.Default.Check else Icons.Default.Add,
+                  contentDescription = if (isAdded) "Added" else "Add ${app.label}",
+                  tint = if (isAdded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
+                )
               }
             }
           }
         }
       }
-    },
-    confirmButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-        modifier = Modifier.testTag("music_app_picker_done_button"),
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+      Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth(),
       ) {
-        Text("Done")
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.End,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Button(
+            onClick = onDismiss,
+            shape = CircleShape,
+            modifier = Modifier.testTag("music_app_picker_done_button"),
+          ) {
+            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Done")
+          }
+        }
       }
-    },
-  )
+    }
+  }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -11823,7 +11855,7 @@ private enum class TrackDetailsSection(val title: String) {
 }
 
 @Composable
-private fun TrackDetailsDialog(
+private fun TrackDetailsFullScreenView(
   track: MusicTrack,
   palette: AlbumArtPalette,
   playStat: TrackPlayStats = TrackPlayStats(),
@@ -11845,58 +11877,44 @@ private fun TrackDetailsDialog(
     palette.accentColor to palette.accentHex,
   )
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    modifier = Modifier.testTag("track_details_dialog"),
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.Info,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
-          Text(
-            text = "Track Details",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Metadata, audio info, and colors",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
+  BackHandler(onBack = onDismiss)
+
+  Surface(
+    color = MaterialTheme.colorScheme.background,
+    modifier = Modifier
+      .fillMaxSize()
+      .clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = {},
+      )
+      .testTag("track_details_dialog"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+        .navigationBarsPadding(),
+    ) {
+      ToolboxTopBar(
+        title = "Track Details",
+        subtext = "Metadata, audio info, and colors",
+        icon = Icons.Default.Info,
+        onNavigateBack = onDismiss,
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
           ),
           modifier = Modifier.fillMaxWidth(),
         ) {
@@ -11909,14 +11927,15 @@ private fun TrackDetailsDialog(
           ) {
             TrackArtworkThumbnail(
               track = track,
-              size = 52.dp,
-              shape = RoundedCornerShape(10.dp),
+              size = 56.dp,
+              shape = RoundedCornerShape(12.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = track.title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
                 text = "${track.artist} • ${track.album}",
@@ -11926,8 +11945,6 @@ private fun TrackDetailsDialog(
             }
           }
         }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
         // Interactive Colors row (links to Colors tool and selects the tapped color)
         Column(
@@ -11941,7 +11958,7 @@ private fun TrackDetailsDialog(
           )
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             paletteEntries.forEachIndexed { index, (swatchColor, hex) ->
@@ -11956,7 +11973,7 @@ private fun TrackDetailsDialog(
                   .testTag("track_details_color_$index"),
               ) {
                 Row(
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.Center,
                 ) {
@@ -11965,7 +11982,7 @@ private fun TrackDetailsDialog(
                       .size(12.dp)
                       .clip(CircleShape)
                       .background(swatchColor)
-                      .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                      .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), CircleShape),
                   )
                   Spacer(modifier = Modifier.width(5.dp))
                   Text(
@@ -11981,8 +11998,6 @@ private fun TrackDetailsDialog(
             }
           }
         }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
         // 3-Tab Segmented Selector (Song Info, Stats, File Info)
         val hexagonTabs = currentHexagonIconButtons()
@@ -12026,7 +12041,7 @@ private fun TrackDetailsDialog(
               ) {
                 Box(
                   contentAlignment = Alignment.Center,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                 ) {
                   Text(
                     text = section.title,
@@ -12045,31 +12060,39 @@ private fun TrackDetailsDialog(
             }
           }
         }
+      }
 
-        // Swipeable Paginated Content
-        HorizontalPager(
-          state = pagerState,
-          verticalAlignment = Alignment.Top,
+      // Swipeable Paginated Content
+      HorizontalPager(
+        state = pagerState,
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f)
+          .padding(horizontal = 16.dp)
+          .testTag("track_details_pager"),
+      ) { pageIndex ->
+        val section = sections[pageIndex]
+        Column(
           modifier = Modifier
-            .fillMaxWidth()
-            .testTag("track_details_pager"),
-        ) { pageIndex ->
-          val section = sections[pageIndex]
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 4.dp),
+        ) {
           Card(
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(
-              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
             ),
             modifier = Modifier
               .fillMaxWidth()
-              .heightIn(min = 172.dp)
               .testTag("track_details_page_${section.name}"),
           ) {
             Column(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(16.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
               when (section) {
                 TrackDetailsSection.SONG_INFO -> {
@@ -12108,57 +12131,47 @@ private fun TrackDetailsDialog(
             }
           }
         }
+      }
 
-        // Page Indicator Dots
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 2.dp)
-            .testTag("track_details_page_indicator"),
-          horizontalArrangement = Arrangement.Center,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          sections.forEachIndexed { index, section ->
-            val isSelected = pagerState.currentPage == index
-            Box(
-              modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .size(width = if (isSelected) 18.dp else 6.dp, height = 6.dp)
-                .clip(CircleShape)
-                .background(
-                  if (isSelected) {
-                    MaterialTheme.colorScheme.primary
-                  } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                  }
-                )
-                .clickable {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  coroutineScope.launch {
-                    pagerState.animateScrollToPage(index)
-                  }
+      // Page Indicator Dots
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(vertical = 12.dp)
+          .testTag("track_details_page_indicator"),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        sections.forEachIndexed { index, section ->
+          val isSelected = pagerState.currentPage == index
+          Box(
+            modifier = Modifier
+              .padding(horizontal = 4.dp)
+              .size(width = if (isSelected) 18.dp else 6.dp, height = 6.dp)
+              .clip(CircleShape)
+              .background(
+                if (isSelected) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                 }
-                .semantics {
-                  contentDescription = "Page ${index + 1}: ${section.title}"
-                  selected = isSelected
+              )
+              .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                coroutineScope.launch {
+                  pagerState.animateScrollToPage(index)
                 }
-                .testTag("track_details_dot_${section.name}"),
-            )
-          }
+              }
+              .semantics {
+                contentDescription = "Page ${index + 1}: ${section.title}"
+                selected = isSelected
+              }
+              .testTag("track_details_dot_${section.name}"),
+          )
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Close")
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable

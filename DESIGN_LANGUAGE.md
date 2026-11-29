@@ -134,7 +134,10 @@ ToolboxTopBar(
 
 ---
 
-### 5.2 Dialog Design Pattern (e.g. Rename, Create, Inspect, Confirm)
+### 5.2 Dialog Design Pattern vs. Full-Screen Drill-Down Views
+- **When to Use a Full-Screen View (`ToolboxTopBar` + `onNavigateBack` + `BackHandler`)**: Any multi-field editor or creation form (2+ inputs or multiline textareas), interactive reader/checklist, code/text/image previewer, tabbed inspector, folder/app/device browser, or searchable reference catalog **must be rendered as a full-screen view** (`Column(Modifier.fillMaxSize().toolboxScreenBackground(...).imePadding())` with `ToolboxTopBar(onNavigateBack = ...)`), never stuffed inside a scrollable `AlertDialog` or cramped modal box.
+- **When to Use a Modal Dialog (`AlertDialog`)**: Reserve `AlertDialog` strictly for lightweight, atomic single-field prompts (e.g., Rename, New Folder, Unlock Password) and concise destructive/discard confirmations.
+
 Dialogs must not be bare or plain. They must feature:
 1. **28.dp rounded corners** and `surfaceContainerHigh` background (`tonalElevation = 6.dp`).
 2. **Circular icon badge, title, and optional subtext** in the header (`44.dp` `CircleShape` in `primaryContainer` with `24.dp` `primary` tint, or `errorContainer` with `error` tint for destructive confirmations; `titleLarge` Bold title and optional `bodySmall` `onSurfaceVariant` subtext in a horizontal `Row` — never use `AlertDialog`'s centered `icon` slot).
