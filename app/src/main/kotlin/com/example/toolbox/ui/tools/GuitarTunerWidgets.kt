@@ -31,6 +31,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import androidx.compose.runtime.Immutable
@@ -122,7 +123,6 @@ object GuitarTunerWidgets {
   const val STRING_TILE_CORNER_RADIUS_DP = 11f
   const val COMPACT_STRING_CORNER_RADIUS_DP = 9f
   const val HERO_MIC_BUTTON_SIZE_DP = 56f
-  const val HERO_MIC_COLUMN_WIDTH_DP = 66f
 
   /**
    * Height threshold in `dp` below which the widget renders the single-row
@@ -269,6 +269,16 @@ object GuitarTunerWidgets {
     } else {
       GuitarTunerWidgetViewStyle.HERO_GAUGE
     }
+  }
+
+  /**
+   * Resolves the diameter (`dp`) of the hero Mic Listen toggle button positioned to the right of
+   * the semicircular tuner display so it scales up to [HERO_MIC_BUTTON_SIZE_DP] (`56dp`) while
+   * fitting cleanly inside the middle row at compact heights without clipping.
+   */
+  fun resolveHeroMicButtonSizeDp(heightDp: Float): Float {
+    val middleRowHeightDp = heightDp - 88f // 14dp card padding + 26dp header + 4dp margins + 44dp strings
+    return (middleRowHeightDp - 4f).coerceIn(32f, HERO_MIC_BUTTON_SIZE_DP)
   }
 
   /**
@@ -1177,7 +1187,7 @@ object GuitarTunerWidgets {
       views.setImageViewBitmap(R.id.widget_tuner_background, bgBmp)
     }
 
-    // 2. Top Header Controls: [<] [Tuning Pill] [>] (above Tuner Display on the left)
+    // 2. Top Header Row: Full-Width [<] [       Tuning Pill       ] [>]
     views.setImageViewResource(R.id.widget_tuner_prev_bg, state.iconButtonBackgroundRes)
     views.setInt(R.id.widget_tuner_prev_bg, "setColorFilter", palette.itemCardArgb)
     views.setInt(R.id.widget_tuner_prev_icon, "setColorFilter", palette.onSurfaceArgb)
@@ -1186,9 +1196,8 @@ object GuitarTunerWidgets {
     views.setInt(R.id.widget_tuner_next_bg, "setColorFilter", palette.itemCardArgb)
     views.setInt(R.id.widget_tuner_next_icon, "setColorFilter", palette.onSurfaceArgb)
 
-    val leftColWidthDp = (widthDp - 20f - HERO_MIC_COLUMN_WIDTH_DP).coerceAtLeast(100f)
-    val pillWidthDp = (leftColWidthDp - 58f).coerceIn(72f, 116f)
-    val maxPresetTextDp = (pillWidthDp - 34f).coerceIn(42f, 112f)
+    // Render full-width tuning pill bitmap at exact 1:1 aspect ratio (20dp outer pad + 2x26dp chevrons + 2x5dp margins = 82dp)
+    val pillWidthDp = (widthDp - 82f).coerceIn(80f, 460f)
     renderPillOrTileBitmap(
       fillArgb = palette.itemCardArgb,
       borderArgb = palette.borderArgb,
@@ -1201,20 +1210,17 @@ object GuitarTunerWidgets {
       views.setImageViewBitmap(R.id.widget_tuner_preset_pill_bg, pillBmp)
     }
     views.setInt(R.id.widget_tuner_preset_icon, "setColorFilter", palette.primaryArgb)
-    views.setInt(R.id.widget_tuner_preset_text, "setMaxWidth", (maxPresetTextDp * density).roundToInt())
     views.setTextViewText(R.id.widget_tuner_preset_text, state.selectedPreset.label)
     views.setTextColor(R.id.widget_tuner_preset_text, palette.onSurfaceArgb)
 
-    // Vertically align the large 56dp Mic button right alongside the Tuner Display without clipping
-    val upperHeightDp = (heightDp - 58f).coerceAtLeast(HERO_MIC_BUTTON_SIZE_DP)
-    val micTopPadDp = (upperHeightDp - HERO_MIC_BUTTON_SIZE_DP).coerceIn(0f, 24f)
-    views.setViewPadding(
-      R.id.widget_tuner_mic_container,
-      0,
-      (micTopPadDp * density).roundToInt(),
-      0,
-      0,
-    )
+    // Scale the large right-hand Mic button cleanly with middle-row height on Android 12+ (52dp XML default)
+    val micButtonSizeDp = resolveHeroMicButtonSizeDp(heightDp)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      views.setViewLayoutWidth(R.id.widget_tuner_mic_button, micButtonSizeDp, TypedValue.COMPLEX_UNIT_DIP)
+      views.setViewLayoutHeight(R.id.widget_tuner_mic_button, micButtonSizeDp, TypedValue.COMPLEX_UNIT_DIP)
+      val iconPadPx = (micButtonSizeDp * 0.25f * density).roundToInt()
+      views.setViewPadding(R.id.widget_tuner_mic_icon, iconPadPx, iconPadPx, iconPadPx, iconPadPx)
+    }
 
     // Large Mic Toggle (right of Tuner Display) + Semicircular Gauge + 6 String Tiles
     bindHeroDynamicPitchViews(
@@ -1284,11 +1290,12 @@ object GuitarTunerWidgets {
     )
     views.setInt(R.id.widget_tuner_mic_icon, "setColorFilter", micIconColor)
 
-    // Centerpiece Semicircular Cents Gauge Bitmap (sized to the left column beside the Mic button)
-    val gaugeWidthPx = ((widthDp - 20f - HERO_MIC_COLUMN_WIDTH_DP).coerceIn(110f, 420f) * density)
+    // Centerpiece Semicircular Cents Gauge Bitmap (sized to the middle-row area left of the Mic button)
+    val micColWidthDp = resolveHeroMicButtonSizeDp(heightDp) + 10f
+    val gaugeWidthPx = ((widthDp - 20f - micColWidthDp).coerceIn(110f, 420f) * density)
       .roundToInt()
       .coerceIn(140, 760)
-    val gaugeHeightPx = ((heightDp - 84f).coerceIn(58f, 260f) * density)
+    val gaugeHeightPx = ((heightDp - 88f).coerceIn(58f, 260f) * density)
       .roundToInt()
       .coerceIn(76, 460)
     renderSemicircularGaugeBitmap(

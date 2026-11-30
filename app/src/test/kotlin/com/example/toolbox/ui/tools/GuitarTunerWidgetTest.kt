@@ -120,6 +120,8 @@ class GuitarTunerWidgetTest {
     GuitarTunerWidgets.saveSelectedPreset(context = null, preset = GuitarTuningPreset.OPEN_G)
     assertFalse(GuitarTunerWidgets.resolveWidgetState(context = null).isFavorite)
     assertEquals(56f, GuitarTunerWidgets.HERO_MIC_BUTTON_SIZE_DP, 0.001f)
+    assertEquals(56f, GuitarTunerWidgets.resolveHeroMicButtonSizeDp(heightDp = 165f), 0.001f)
+    assertEquals(48f, GuitarTunerWidgets.resolveHeroMicButtonSizeDp(heightDp = 140f), 0.001f)
 
     val spec = GuitarTunerWidgets.selectAndPlayStringFromWidget(
       context = null,

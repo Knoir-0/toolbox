@@ -24,151 +24,144 @@
         android:paddingEnd="10dp"
         android:paddingBottom="7dp">
 
-        <!-- Upper Section: Left ([<] [Tuning Pill] [>] + Semicircular Gauge Display) + Right (Large Mic Button) -->
+        <!-- Top Header Row: Full-Width [<] [       Tuning Pill       ] [>] -->
         <LinearLayout
-            android:id="@+id/widget_tuner_upper_row"
+            android:id="@+id/widget_tuner_header_row"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:baselineAligned="false"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <LinearLayout
-                android:id="@+id/widget_tuner_left_col"
+            <!-- Previous Favorite Tuning -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_prev_button"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:contentDescription="Previous tuning">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_prev_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:src="@drawable/bg_music_widget_circle"
+                    android:tint="#FF29242E" />
+
+                <ImageView
+                    android:id="@+id/widget_tuner_prev_icon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="5dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_widget_chevron_left"
+                    android:tint="#FFE7E1E6" />
+            </FrameLayout>
+
+            <!-- Full-Width Active Tuning Pill (tapping opens Guitar Tuner Catalog Search) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_preset_pill"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="5dp"
+                android:layout_marginEnd="5dp"
+                android:layout_weight="1"
+                android:contentDescription="Search guitar tunings">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_preset_pill_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/bg_todo_widget_pill" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp">
+
+                    <ImageView
+                        android:id="@+id/widget_tuner_preset_icon"
+                        android:layout_width="13dp"
+                        android:layout_height="13dp"
+                        android:contentDescription="@null"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_widget_tuning_fork"
+                        android:tint="#FFDDB9F6" />
+
+                    <TextView
+                        android:id="@+id/widget_tuner_preset_text"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="5dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Standard"
+                        android:textColor="#FFE7E1E6"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- Next Favorite Tuning -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_next_button"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:contentDescription="Next tuning">
+
+                <ImageView
+                    android:id="@+id/widget_tuner_next_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:src="@drawable/bg_music_widget_circle"
+                    android:tint="#FF29242E" />
+
+                <ImageView
+                    android:id="@+id/widget_tuner_next_icon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="5dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_widget_chevron_right"
+                    android:tint="#FFE7E1E6" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- Middle Row: Semicircular Tuner Display (left) + Larger Mic Toggle Button (right) -->
+        <LinearLayout
+            android:id="@+id/widget_tuner_middle_row"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="2dp"
+            android:layout_weight="1"
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <!-- Centerpiece: Semicircular Cents Gauge + Note / Hz Readout (tapping opens Guitar Tuner) -->
+            <FrameLayout
+                android:id="@+id/widget_tuner_gauge_tap_area"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
-                android:orientation="vertical">
+                android:contentDescription="Open Guitar Tuner">
 
-                <!-- Top Header Row: [<] [Tuning Pill] [>] -->
-                <LinearLayout
-                    android:id="@+id/widget_tuner_header_row"
+                <ImageView
+                    android:id="@+id/widget_tuner_gauge_image"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <!-- Previous Favorite Tuning -->
-                    <FrameLayout
-                        android:id="@+id/widget_tuner_prev_button"
-                        android:layout_width="26dp"
-                        android:layout_height="26dp"
-                        android:contentDescription="Previous tuning">
-
-                        <ImageView
-                            android:id="@+id/widget_tuner_prev_bg"
-                            android:layout_width="match_parent"
-                            android:layout_height="match_parent"
-                            android:contentDescription="@null"
-                            android:src="@drawable/bg_music_widget_circle"
-                            android:tint="#FF29242E" />
-
-                        <ImageView
-                            android:id="@+id/widget_tuner_prev_icon"
-                            android:layout_width="match_parent"
-                            android:layout_height="match_parent"
-                            android:contentDescription="@null"
-                            android:padding="5dp"
-                            android:scaleType="centerInside"
-                            android:src="@drawable/ic_widget_chevron_left"
-                            android:tint="#FFE7E1E6" />
-                    </FrameLayout>
-
-                    <!-- Active Tuning Pill (tapping opens Guitar Tuner Catalog Search) -->
-                    <FrameLayout
-                        android:id="@+id/widget_tuner_preset_pill"
-                        android:layout_width="wrap_content"
-                        android:layout_height="26dp"
-                        android:layout_marginStart="3dp"
-                        android:layout_marginEnd="3dp"
-                        android:contentDescription="Search guitar tunings">
-
-                        <ImageView
-                            android:id="@+id/widget_tuner_preset_pill_bg"
-                            android:layout_width="match_parent"
-                            android:layout_height="match_parent"
-                            android:contentDescription="@null"
-                            android:scaleType="fitXY"
-                            android:src="@drawable/bg_todo_widget_pill" />
-
-                        <LinearLayout
-                            android:layout_width="wrap_content"
-                            android:layout_height="match_parent"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingStart="8dp"
-                            android:paddingEnd="9dp">
-
-                            <ImageView
-                                android:id="@+id/widget_tuner_preset_icon"
-                                android:layout_width="13dp"
-                                android:layout_height="13dp"
-                                android:contentDescription="@null"
-                                android:scaleType="centerInside"
-                                android:src="@drawable/ic_widget_tuning_fork"
-                                android:tint="#FFDDB9F6" />
-
-                            <TextView
-                                android:id="@+id/widget_tuner_preset_text"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="4dp"
-                                android:ellipsize="end"
-                                android:maxLines="1"
-                                android:maxWidth="112dp"
-                                android:text="Standard"
-                                android:textColor="#FFE7E1E6"
-                                android:textSize="11.5sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-                    </FrameLayout>
-
-                    <!-- Next Favorite Tuning -->
-                    <FrameLayout
-                        android:id="@+id/widget_tuner_next_button"
-                        android:layout_width="26dp"
-                        android:layout_height="26dp"
-                        android:contentDescription="Next tuning">
-
-                        <ImageView
-                            android:id="@+id/widget_tuner_next_bg"
-                            android:layout_width="match_parent"
-                            android:layout_height="match_parent"
-                            android:contentDescription="@null"
-                            android:src="@drawable/bg_music_widget_circle"
-                            android:tint="#FF29242E" />
-
-                        <ImageView
-                            android:id="@+id/widget_tuner_next_icon"
-                            android:layout_width="match_parent"
-                            android:layout_height="match_parent"
-                            android:contentDescription="@null"
-                            android:padding="5dp"
-                            android:scaleType="centerInside"
-                            android:src="@drawable/ic_widget_chevron_right"
-                            android:tint="#FFE7E1E6" />
-                    </FrameLayout>
-                </LinearLayout>
-
-                <!-- Centerpiece: Semicircular Cents Gauge + Note / Hz Readout (tapping opens Guitar Tuner) -->
-                <FrameLayout
-                    android:id="@+id/widget_tuner_gauge_tap_area"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_marginTop="2dp"
-                    android:layout_marginBottom="2dp"
-                    android:layout_weight="1"
-                    android:contentDescription="Open Guitar Tuner">
-
-                    <ImageView
-                        android:id="@+id/widget_tuner_gauge_image"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:contentDescription="@null"
-                        android:scaleType="fitCenter"
-                        android:src="@drawable/preview_guitar_tuner_gauge" />
-                </FrameLayout>
-            </LinearLayout>
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/preview_guitar_tuner_gauge" />
+            </FrameLayout>
 
             <!-- Right Area: Larger Live Microphone Listen Toggle -->
             <LinearLayout
@@ -178,13 +171,12 @@
                 android:layout_marginStart="8dp"
                 android:layout_marginEnd="2dp"
                 android:gravity="center"
-                android:orientation="vertical"
-                android:paddingTop="18dp">
+                android:orientation="vertical">
 
                 <FrameLayout
                     android:id="@+id/widget_tuner_mic_button"
-                    android:layout_width="56dp"
-                    android:layout_height="56dp"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
                     android:contentDescription="Toggle microphone guitar tuner">
 
                     <ImageView
@@ -200,7 +192,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
                         android:contentDescription="@null"
-                        android:padding="14dp"
+                        android:padding="13dp"
                         android:scaleType="centerInside"
                         android:src="@drawable/ic_widget_mic"
                         android:tint="#FF3E1C56" />
