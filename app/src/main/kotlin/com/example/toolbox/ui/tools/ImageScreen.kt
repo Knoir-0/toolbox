@@ -2072,11 +2072,16 @@ internal fun PhotoViewerPageContent(
             var upTimeMs = 0L
             var maxPointers = 0
             var movedBeyondSlop = false
+            var hasInitializedGestureZoom = false
             var liveZoom = currentZoomState
             var handledByColorPicker = false
 
             do {
               val event = awaitPointerEvent(PointerEventPass.Initial)
+              if (!hasInitializedGestureZoom) {
+                liveZoom = currentZoomState
+                hasInitializedGestureZoom = true
+              }
               val pressedChanges = event.changes.filter { it.pressed }
               val pressedCount = pressedChanges.size
               if (pressedCount > maxPointers) {

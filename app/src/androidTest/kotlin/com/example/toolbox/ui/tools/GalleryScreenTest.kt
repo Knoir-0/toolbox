@@ -629,13 +629,37 @@ class GalleryScreenTest {
     composeTestRule.onNodeWithTag("photo_viewer_zoom_badge").performClick()
     composeTestRule.waitForIdle()
 
-    // 5b. Double-tap to zoom in (without toggling bars), then double-tap again to zoom back out
+    // 5b. Double-tap to zoom in (without toggling bars), pinch out further without snapping back to 100%,
+    // then double-tap again to zoom back out
     composeTestRule.onNodeWithTag("photo_viewer_active_page").performTouchInput {
       doubleClick(center)
     }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("photo_viewer_zoom_label", useUnmergedTree = true).assertTextEquals("250%")
     composeTestRule.onNodeWithTag("photo_viewer_top_bar").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("photo_viewer_active_page").performTouchInput {
+      val center = this.center
+      pinch(
+        start0 = Offset(center.x - 60f, center.y),
+        end0 = Offset(center.x - 180f, center.y),
+        start1 = Offset(center.x + 60f, center.y),
+        end1 = Offset(center.x + 180f, center.y),
+        durationMillis = 300L,
+      )
+    }
+    composeTestRule.waitForIdle()
+    val zoomedFurtherLabel = composeTestRule
+      .onNodeWithTag("photo_viewer_zoom_label", useUnmergedTree = true)
+      .fetchSemanticsNode()
+      .config[androidx.compose.ui.semantics.SemanticsProperties.Text]
+      .first()
+      .text
+    val zoomedFurtherPercent = zoomedFurtherLabel.removeSuffix("%").toInt()
+    assertTrue(
+      "Expected zoom percent > 250% when pinching out after double-tap, got $zoomedFurtherPercent%",
+      zoomedFurtherPercent > 250,
+    )
 
     composeTestRule.onNodeWithTag("photo_viewer_active_page").performTouchInput {
       doubleClick(center)
