@@ -30,7 +30,7 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **🔄 Convert** `†` | Files | Offline 35-format converter (image, audio, video, document, archive) using Android/Media3 APIs, FFmpeg, ML Kit OCR, and Whisper speech-to-text. |
 | **📄 Document Viewer** `†` | Files | Paginated viewer for PDF, text/markup, and Office documents with continuous scrolling, freehand drawing, text annotations, and annotated PDF export. |
 | **🗜️ Archive** `†` | Files | Explorer, extractor, and compressor for `.zip`, `.tar`, `.tar.gz`, and `.gz`, supporting AES-256 / ZipCrypto password encryption and in-archive previews. |
-| **🖼️ Viewer** `†` | Design | Full-screen image and animated GIF/WebP viewer with pinch-to-zoom, folder paging, OCR/QR inspection, and live color picker. |
+| **🖼️ Viewer** `†` | Design | Full-screen image and animated GIF/WebP viewer with pinch-to-zoom, double-tap zoom, folder paging, OCR/QR inspection, and live color picker. |
 | **🖌️ Image Editor** `†` | Design | Non-destructive photo editor with crop/rotate/flip, color adjustments, filters, freehand drawing, text overlays, and PNG/JPEG export. |
 | **🎬 Video Editor** `†` | Design | Offline video trimmer and editor with filmstrip timeline, lossless stream-copy trim/mute, crop/rotate, speed, audio fades, filters, and MP4/GIF/M4A export. |
 | **🎨 Colors** `†` | Design | HSV color picker, live camera sampler, HEX/RGB/HSV/HSL/CMYK converter, WCAG 2.1 contrast checker, and color harmony generator. |

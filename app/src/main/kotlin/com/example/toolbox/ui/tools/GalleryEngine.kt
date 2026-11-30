@@ -67,7 +67,15 @@ const val DEFAULT_ALBUMS_PER_ROW = 3
 
 const val MIN_PHOTO_ZOOM = 0.5f
 const val DEFAULT_PHOTO_ZOOM = 1f
+const val DOUBLE_TAP_PHOTO_ZOOM = 2.5f
 const val MAX_PHOTO_ZOOM = 5f
+const val PHOTO_ZOOMED_IN_THRESHOLD = 1.02f
+
+data class PhotoDoubleTapZoomResult(
+  val zoomScale: Float,
+  val panOffsetX: Float,
+  val panOffsetY: Float,
+)
 
 const val DEFAULT_VIDEO_PREVIEW_PLAY_DURATION_MS = 4_500L
 const val DEFAULT_VIDEO_PREVIEW_CYCLE_PAUSE_DURATION_MS = 3_000L
@@ -686,6 +694,54 @@ object GalleryEngine {
     val base = currentZoom.coerceIn(MIN_PHOTO_ZOOM, MAX_PHOTO_ZOOM)
     if (zoomChange <= 0f || zoomChange.isNaN()) return base
     return (base * zoomChange).coerceIn(MIN_PHOTO_ZOOM, MAX_PHOTO_ZOOM)
+  }
+
+  /**
+   * Calculates the target zoom scale and pan offset for a double-tap gesture at ([tapX], [tapY])
+   * inside a viewport of size ([containerWidth], [containerHeight]):
+   * - If already zoomed in (`currentZoom > PHOTO_ZOOMED_IN_THRESHOLD`), resets zoom back to
+   *   [DEFAULT_PHOTO_ZOOM] (`1f`) and pan offset to `(0f, 0f)`.
+   * - Otherwise zooms in to [DOUBLE_TAP_PHOTO_ZOOM] (`2.5f`), anchored around the tapped point
+   *   and clamped so the zoomed content stays within viewport bounds.
+   */
+  fun calculateDoubleTapPhotoZoom(
+    currentZoom: Float,
+    tapX: Float,
+    tapY: Float,
+    containerWidth: Float,
+    containerHeight: Float,
+  ): PhotoDoubleTapZoomResult {
+    if (currentZoom > PHOTO_ZOOMED_IN_THRESHOLD) {
+      return PhotoDoubleTapZoomResult(
+        zoomScale = DEFAULT_PHOTO_ZOOM,
+        panOffsetX = 0f,
+        panOffsetY = 0f,
+      )
+    }
+    val targetZoom = DOUBLE_TAP_PHOTO_ZOOM.coerceIn(MIN_PHOTO_ZOOM, MAX_PHOTO_ZOOM)
+    val cw = containerWidth.coerceAtLeast(0f)
+    val ch = containerHeight.coerceAtLeast(0f)
+    if (cw <= 0f || ch <= 0f) {
+      return PhotoDoubleTapZoomResult(
+        zoomScale = targetZoom,
+        panOffsetX = 0f,
+        panOffsetY = 0f,
+      )
+    }
+    val safeCurrentZoom = currentZoom.coerceIn(MIN_PHOTO_ZOOM, MAX_PHOTO_ZOOM)
+    val centerX = cw / 2f
+    val centerY = ch / 2f
+    val unzoomedDeltaX = (tapX - centerX) / safeCurrentZoom
+    val unzoomedDeltaY = (tapY - centerY) / safeCurrentZoom
+    val maxPanX = (cw * (targetZoom - 1f)) / 2f
+    val maxPanY = (ch * (targetZoom - 1f)) / 2f
+    val targetPanX = ((tapX - centerX) - unzoomedDeltaX * targetZoom).coerceIn(-maxPanX, maxPanX)
+    val targetPanY = ((tapY - centerY) - unzoomedDeltaY * targetZoom).coerceIn(-maxPanY, maxPanY)
+    return PhotoDoubleTapZoomResult(
+      zoomScale = targetZoom,
+      panOffsetX = targetPanX,
+      panOffsetY = targetPanY,
+    )
   }
 
   /**

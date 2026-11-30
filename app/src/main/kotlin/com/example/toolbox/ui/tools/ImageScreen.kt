@@ -22,6 +22,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -164,6 +167,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -177,7 +181,8 @@ import kotlinx.coroutines.withContext
  *   built-in sample image.
  * - When an image file is active (passed via [initialFile] / [initialPhoto] from Files or Gallery,
  *   or selected in-tool), renders the full black-background Image Viewer with horizontal paging
- *   across sibling images in the folder, pinch-to-zoom (`50%..500%`), dismissible top/bottom
+ *   across sibling images in the folder, pinch-to-zoom (`50%..500%`), double-tap to zoom in/out,
+ *   dismissible top/bottom
  *   translucent overlay bars, OCR/QR/Smart Tag recognition inspector, interactive camera-style
  *   color picker reticle with hex pill link to the Colors tool, one-tap Edit link to Image Editor,
  *   Share, Delete confirmation, and bottom thumbnail preview strip.
@@ -1928,6 +1933,7 @@ internal fun PhotoViewerPageContent(
   val isInspectionMode = LocalInspectionMode.current
   val density = LocalDensity.current
   val haptic = LocalHapticFeedback.current
+  val gestureScope = rememberCoroutineScope()
   val isVideo = photo.isVideo
   val isAnimatedImage = remember(photo.path, photo.lastModifiedMs) {
     !isVideo && photo.isAnimatedImage
@@ -1959,11 +1965,27 @@ internal fun PhotoViewerPageContent(
   var panOffsetY by remember(photo.path) { mutableFloatStateOf(0f) }
   var containerSizePx by remember { mutableStateOf(IntSize.Zero) }
   var colorFocusPointNormalized by remember(photo.path) { mutableStateOf(Offset(0.5f, 0.5f)) }
+  var pendingSingleTapJob by remember(photo.path) { mutableStateOf<Job?>(null) }
+  var doubleTapAnimJob by remember(photo.path) { mutableStateOf<Job?>(null) }
+  var lastTapUpTimeMs by remember(photo.path) { mutableLongStateOf(0L) }
+  var lastTapPosition by remember(photo.path) { mutableStateOf<Offset?>(null) }
+
+  LaunchedEffect(isCurrentPage) {
+    if (!isCurrentPage) {
+      pendingSingleTapJob?.cancel()
+      pendingSingleTapJob = null
+      lastTapPosition = null
+      doubleTapAnimJob?.cancel()
+      doubleTapAnimJob = null
+    }
+  }
 
   LaunchedEffect(zoomScale, isCurrentPage) {
-    if (zoomScale <= 1.02f || !isCurrentPage) {
-      panOffsetX = 0f
-      panOffsetY = 0f
+    if (zoomScale <= PHOTO_ZOOMED_IN_THRESHOLD || !isCurrentPage) {
+      if (doubleTapAnimJob?.isActive != true) {
+        panOffsetX = 0f
+        panOffsetY = 0f
+      }
     }
   }
 
@@ -2040,8 +2062,14 @@ internal fun PhotoViewerPageContent(
         )
         .testTag("photo_viewer_page_${photo.name}")
         .pointerInput(photo.path) {
+          val doubleTapSlopPx = maxOf(
+            viewConfiguration.touchSlop * 4f,
+            with(density) { 100.dp.toPx() },
+          )
           awaitEachGesture {
             var downPosition: Offset? = null
+            var downTimeMs = 0L
+            var upTimeMs = 0L
             var maxPointers = 0
             var movedBeyondSlop = false
             var liveZoom = currentZoomState
@@ -2056,6 +2084,14 @@ internal fun PhotoViewerPageContent(
               }
 
               if (pressedCount >= 2) {
+                pendingSingleTapJob?.cancel()
+                pendingSingleTapJob = null
+                lastTapPosition = null
+                if (doubleTapAnimJob?.isActive == true) {
+                  doubleTapAnimJob?.cancel()
+                  doubleTapAnimJob = null
+                  liveZoom = currentZoomState
+                }
                 movedBeyondSlop = true
                 val zoomChange = event.calculateZoom()
                 val panChange = event.calculatePan()
@@ -2063,7 +2099,7 @@ internal fun PhotoViewerPageContent(
                   liveZoom = GalleryEngine.calculatePhotoZoom(liveZoom, zoomChange)
                   currentOnZoomChange(liveZoom)
                 }
-                if (liveZoom > 1.02f) {
+                if (liveZoom > PHOTO_ZOOMED_IN_THRESHOLD) {
                   panOffsetX += panChange.x
                   panOffsetY += panChange.y
                 } else {
@@ -2075,11 +2111,18 @@ internal fun PhotoViewerPageContent(
                 val change = pressedChanges.first()
                 if (downPosition == null) {
                   downPosition = change.position
+                  downTimeMs = change.uptimeMillis
                 } else if ((change.position - downPosition).getDistance() > viewConfiguration.touchSlop) {
                   movedBeyondSlop = true
+                  pendingSingleTapJob?.cancel()
+                  pendingSingleTapJob = null
+                  lastTapPosition = null
                 }
 
                 if (currentIsColorPickerActive && maxPointers == 1) {
+                  pendingSingleTapJob?.cancel()
+                  pendingSingleTapJob = null
+                  lastTapPosition = null
                   handledByColorPicker = true
                   val w = size.width.toFloat().coerceAtLeast(1f)
                   val h = size.height.toFloat().coerceAtLeast(1f)
@@ -2090,21 +2133,79 @@ internal fun PhotoViewerPageContent(
                     colorFocusPointNormalized = updatedFocus
                   }
                   event.changes.forEach { it.consume() }
-                } else if (liveZoom > 1.02f && maxPointers == 1) {
+                } else if (liveZoom > PHOTO_ZOOMED_IN_THRESHOLD && maxPointers == 1) {
                   val panChange = event.calculatePan()
                   if (panChange != Offset.Zero) {
+                    if (doubleTapAnimJob?.isActive == true) {
+                      doubleTapAnimJob?.cancel()
+                      doubleTapAnimJob = null
+                    }
                     panOffsetX += panChange.x
                     panOffsetY += panChange.y
                     event.changes.forEach { it.consume() }
                   }
                 }
+              } else {
+                event.changes.firstOrNull()?.let { upTimeMs = it.uptimeMillis }
               }
             } while (event.changes.any { it.pressed })
 
             if (handledByColorPicker) {
               haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             } else if (maxPointers == 1 && !movedBeyondSlop) {
-              currentOnTapImage()
+              val tapPos = downPosition
+              val prevTapPos = lastTapPosition
+              val elapsedSinceLastTap = downTimeMs - lastTapUpTimeMs
+              val isDoubleTap =
+                pendingSingleTapJob?.isActive == true &&
+                  tapPos != null &&
+                  prevTapPos != null &&
+                  elapsedSinceLastTap in 0L..viewConfiguration.doubleTapTimeoutMillis &&
+                  (tapPos - prevTapPos).getDistance() <= doubleTapSlopPx
+
+              if (isDoubleTap) {
+                pendingSingleTapJob?.cancel()
+                pendingSingleTapJob = null
+                lastTapPosition = null
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                doubleTapAnimJob?.cancel()
+                val startZoom = currentZoomState
+                val startPanX = panOffsetX
+                val startPanY = panOffsetY
+                val target = GalleryEngine.calculateDoubleTapPhotoZoom(
+                  currentZoom = startZoom,
+                  tapX = tapPos.x,
+                  tapY = tapPos.y,
+                  containerWidth = size.width.toFloat(),
+                  containerHeight = size.height.toFloat(),
+                )
+                doubleTapAnimJob = gestureScope.launch {
+                  val anim = Animatable(0f)
+                  anim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                  ) {
+                    val t = value
+                    currentOnZoomChange(startZoom + (target.zoomScale - startZoom) * t)
+                    panOffsetX = startPanX + (target.panOffsetX - startPanX) * t
+                    panOffsetY = startPanY + (target.panOffsetY - startPanY) * t
+                  }
+                  currentOnZoomChange(target.zoomScale)
+                  panOffsetX = target.panOffsetX
+                  panOffsetY = target.panOffsetY
+                  doubleTapAnimJob = null
+                }
+              } else {
+                pendingSingleTapJob?.cancel()
+                lastTapUpTimeMs = if (upTimeMs > 0L) upTimeMs else downTimeMs
+                lastTapPosition = tapPos
+                pendingSingleTapJob = gestureScope.launch {
+                  delay(viewConfiguration.doubleTapTimeoutMillis)
+                  pendingSingleTapJob = null
+                  lastTapPosition = null
+                  currentOnTapImage()
+                }
+              }
             }
           }
         },

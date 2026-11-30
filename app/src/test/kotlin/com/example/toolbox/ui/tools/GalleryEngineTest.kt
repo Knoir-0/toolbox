@@ -223,6 +223,66 @@ class GalleryEngineTest {
   }
 
   @Test
+  fun calculateDoubleTapPhotoZoom_togglesBetweenZoomedInAndDefault() {
+    // Double-tap at 100% center zooms in to 2.5x with zero pan offset
+    val centerZoomIn = GalleryEngine.calculateDoubleTapPhotoZoom(
+      currentZoom = DEFAULT_PHOTO_ZOOM,
+      tapX = 500f,
+      tapY = 1000f,
+      containerWidth = 1000f,
+      containerHeight = 2000f,
+    )
+    assertEquals(DOUBLE_TAP_PHOTO_ZOOM, centerZoomIn.zoomScale, 0.001f)
+    assertEquals(0f, centerZoomIn.panOffsetX, 0.001f)
+    assertEquals(0f, centerZoomIn.panOffsetY, 0.001f)
+
+    // Double-tap off-center anchors the tapped point under the finger
+    val offCenterZoomIn = GalleryEngine.calculateDoubleTapPhotoZoom(
+      currentZoom = DEFAULT_PHOTO_ZOOM,
+      tapX = 750f,
+      tapY = 500f,
+      containerWidth = 1000f,
+      containerHeight = 2000f,
+    )
+    assertEquals(DOUBLE_TAP_PHOTO_ZOOM, offCenterZoomIn.zoomScale, 0.001f)
+    assertEquals(-375f, offCenterZoomIn.panOffsetX, 0.001f)
+    assertEquals(750f, offCenterZoomIn.panOffsetY, 0.001f)
+
+    // Double-tap while zoomed out below 100% zooms in to 2.5x
+    val fromZoomedOut = GalleryEngine.calculateDoubleTapPhotoZoom(
+      currentZoom = 0.6f,
+      tapX = 500f,
+      tapY = 1000f,
+      containerWidth = 1000f,
+      containerHeight = 2000f,
+    )
+    assertEquals(DOUBLE_TAP_PHOTO_ZOOM, fromZoomedOut.zoomScale, 0.001f)
+
+    // Double-tap while zoomed in (from double-tap or pinch) resets back to 100% and zero pan
+    val zoomBackOut = GalleryEngine.calculateDoubleTapPhotoZoom(
+      currentZoom = DOUBLE_TAP_PHOTO_ZOOM,
+      tapX = 200f,
+      tapY = 300f,
+      containerWidth = 1000f,
+      containerHeight = 2000f,
+    )
+    assertEquals(DEFAULT_PHOTO_ZOOM, zoomBackOut.zoomScale, 0.001f)
+    assertEquals(0f, zoomBackOut.panOffsetX, 0.001f)
+    assertEquals(0f, zoomBackOut.panOffsetY, 0.001f)
+
+    val fromPinchZoomIn = GalleryEngine.calculateDoubleTapPhotoZoom(
+      currentZoom = 1.4f,
+      tapX = 500f,
+      tapY = 1000f,
+      containerWidth = 1000f,
+      containerHeight = 2000f,
+    )
+    assertEquals(DEFAULT_PHOTO_ZOOM, fromPinchZoomIn.zoomScale, 0.001f)
+    assertEquals(0f, fromPinchZoomIn.panOffsetX, 0.001f)
+    assertEquals(0f, fromPinchZoomIn.panOffsetY, 0.001f)
+  }
+
+  @Test
   fun buildAlbum_selectsMostRecentPhotoAcrossDirectAndNestedFolders() {
     val dcimDir = File(tempRootDir, "DCIM").apply { mkdirs() }
     val photosDir = File(tempRootDir, "Photos").apply { mkdirs() }

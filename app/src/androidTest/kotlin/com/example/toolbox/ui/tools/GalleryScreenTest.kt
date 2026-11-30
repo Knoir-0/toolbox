@@ -9,6 +9,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -624,9 +625,24 @@ class GalleryScreenTest {
     val zoomOutPercent = zoomOutLabelText.removeSuffix("%").toInt()
     assertTrue("Expected zoom percent in 50..99% after pinch-in, got $zoomOutPercent%", zoomOutPercent in 50..99)
 
-    // Reset zoom to 100% before testing color picker
+    // Reset zoom to 100% before testing double-tap zoom and color picker
     composeTestRule.onNodeWithTag("photo_viewer_zoom_badge").performClick()
     composeTestRule.waitForIdle()
+
+    // 5b. Double-tap to zoom in (without toggling bars), then double-tap again to zoom back out
+    composeTestRule.onNodeWithTag("photo_viewer_active_page").performTouchInput {
+      doubleClick(center)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("photo_viewer_zoom_label", useUnmergedTree = true).assertTextEquals("250%")
+    composeTestRule.onNodeWithTag("photo_viewer_top_bar").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("photo_viewer_active_page").performTouchInput {
+      doubleClick(center)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("photo_viewer_zoom_label", useUnmergedTree = true).assertTextEquals("100%")
+    composeTestRule.onNodeWithTag("photo_viewer_top_bar").assertIsDisplayed()
 
     // 6. Activate Color Picker tool in image viewer -> shows auto-focus circle & hex color pill for photo_1.png (RGB 200, 60, 60 = #C83C3C)
     composeTestRule.onNodeWithTag("photo_viewer_color_picker_button").assertIsDisplayed()
