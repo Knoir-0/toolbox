@@ -110,7 +110,11 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -222,6 +226,9 @@ fun RecipeBookScreen(
     var selectedMealTimeName by rememberSaveable {
         mutableStateOf((initialMealTime ?: MealTimeOfDay.current()).name)
     }
+    var lastObservedMealSlotKey by rememberSaveable {
+        mutableStateOf(MealTimeOfDay.currentWindowSlotKey())
+    }
     val selectedMealTime = remember(selectedMealTimeName) {
         runCatching { MealTimeOfDay.valueOf(selectedMealTimeName) }
             .getOrElse { MealTimeOfDay.current() }
@@ -244,6 +251,7 @@ fun RecipeBookScreen(
     fun persistSaved(updated: List<RecipeItem>) {
         savedRecipes = updated
         repo.saveSavedRecipes(updated)
+        RecipeBookWidgets.updateAllWidgets(context)
         val remainingIds = updated.filter { it.isFavorite }.map { it.id }.toSet()
         selectedIds = selectedIds.intersect(remainingIds)
         if (updated.none { it.isFavorite }) {
@@ -254,6 +262,7 @@ fun RecipeBookScreen(
     fun persistCustomCatalog(updated: List<RecipeItem>) {
         customCatalog = updated
         repo.saveCustomCatalogRecipes(updated)
+        RecipeBookWidgets.updateAllWidgets(context)
     }
 
     fun exitSelectionMode() {
@@ -267,6 +276,62 @@ fun RecipeBookScreen(
         searchQuery = ""
         selectedCategoryName = null
         keyboardController?.hide()
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, repo, initialMealTime) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                savedRecipes = repo.getSavedRecipes()
+                customCatalog = repo.getCustomCatalogRecipes()
+                if (initialMealTime == null) {
+                    val currentSlot = MealTimeOfDay.currentWindowSlotKey()
+                    if (currentSlot != lastObservedMealSlotKey) {
+                        lastObservedMealSlotKey = currentSlot
+                        selectedMealTimeName = MealTimeOfDay.current().name
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(RecipeBookEngine.pendingWidgetNavigationRequest) {
+        val pending = RecipeBookEngine.consumePendingWidgetNavigationRequest() ?: return@LaunchedEffect
+        val latestSaved = repo.getSavedRecipes()
+        val latestCustom = repo.getCustomCatalogRecipes()
+        savedRecipes = latestSaved
+        customCatalog = latestCustom
+        val latestAllCatalog = RecipeBookEngine.mergeCatalogRecipes(
+            builtIn = RecipeBookEngine.BUILT_IN_RECIPES,
+            customCatalog = latestCustom,
+            savedRecipes = latestSaved
+        )
+        if (pending.mealTime != null) {
+            selectedMealTimeName = pending.mealTime.name
+            lastObservedMealSlotKey = MealTimeOfDay.currentWindowSlotKey()
+        }
+        if (pending.openRecipeId != null) {
+            val targetRecipe = latestSaved.firstOrNull { it.id == pending.openRecipeId }
+                ?: latestAllCatalog.firstOrNull { it.id == pending.openRecipeId }
+            if (targetRecipe != null) {
+                editingRecipe = null
+                isCreatingCustom = false
+                isSelectionMode = false
+                selectedIds = emptySet()
+                isSearchActive = false
+                inspectingRecipe = targetRecipe
+            }
+        } else if (pending.openCatalogSearch) {
+            inspectingRecipe = null
+            editingRecipe = null
+            isCreatingCustom = false
+            exitSelectionMode()
+            isSearchActive = true
+        }
     }
 
     val isInSubScreen = isCreatingCustom || editingRecipe != null || inspectingRecipe != null
@@ -319,38 +384,15 @@ fun RecipeBookScreen(
     }
 
     fun toggleRecipeFavoriteInBook(recipe: RecipeItem) {
-        val existing = savedRecipes.firstOrNull { it.id == recipe.id }
-        val catalogVersion = customCatalog.firstOrNull { it.id == recipe.id } ?: recipe
-        val updated = when {
-            existing == null -> RecipeBookEngine.addRecipeToBook(
-                savedRecipes,
-                catalogVersion.copy(isFavorite = true)
-            )
-            existing.isFavorite -> {
-                val builtInMatch = RecipeBookEngine.BUILT_IN_RECIPES.firstOrNull { it.id == existing.id }
-                val hasCustomEdits = existing.isCustom ||
-                    customCatalog.any { it.id == existing.id } ||
-                    (builtInMatch != null && existing.copy(isFavorite = false) != builtInMatch.copy(isFavorite = false))
-                if (hasCustomEdits) {
-                    val preserved = existing.copy(isFavorite = false)
-                    val updatedCustom = if (customCatalog.any { it.id == preserved.id }) {
-                        customCatalog.map { if (it.id == preserved.id) preserved else it }
-                    } else {
-                        customCatalog + preserved
-                    }
-                    persistCustomCatalog(updatedCustom)
-                }
-                RecipeBookEngine.removeRecipeFromBook(
-                    savedRecipes,
-                    recipe.id
-                )
-            }
-            else -> RecipeBookEngine.updateSavedRecipe(
-                savedRecipes,
-                existing.copy(isFavorite = true)
-            )
+        val (updatedSaved, updatedCustom) = RecipeBookEngine.toggleRecipeFavoriteInBookState(
+            savedRecipes = savedRecipes,
+            customCatalog = customCatalog,
+            recipe = recipe
+        )
+        if (updatedCustom != customCatalog) {
+            persistCustomCatalog(updatedCustom)
         }
-        persistSaved(updated)
+        persistSaved(updatedSaved)
     }
 
     fun openDuplicateRecipeModal(recipe: RecipeItem) {

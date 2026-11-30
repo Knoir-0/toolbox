@@ -2646,18 +2646,40 @@ class MusicPlayerEngineTest {
     val session = MusicPlaybackSession(context = null, initialTracks = tracks)
     MusicPlayerEngine.activeSessionState = session
     try {
-      // 1. Initial idle state defaults to first library track, paused, not favorited, shuffle off, repeat off
+      // 1. Initial idle state (when no music is playing/queued) renders greyed-out disabled look instead of defaulting to sample tracks
+      val noSessionIdleState = MusicPlayerWidgets.resolveWidgetState(
+        context = null,
+        session = null,
+        externalMedia = null,
+        decodeArtwork = false,
+      )
+      assertNull(noSessionIdleState.track)
+      assertNull(noSessionIdleState.trackId)
+      assertFalse(noSessionIdleState.hasActiveMedia)
+      assertFalse(noSessionIdleState.controlsEnabled)
+      assertEquals(MusicPlayerWidgets.IDLE_WIDGET_TITLE, noSessionIdleState.title)
+      assertEquals(MusicPlayerWidgets.IDLE_WIDGET_SUBTITLE, noSessionIdleState.miniBarSubtitle)
+      assertFalse(noSessionIdleState.isPlaying)
+      assertNull(noSessionIdleState.artworkBitmap)
+
       val initialState = MusicPlayerWidgets.resolveWidgetState(
         context = null,
         session = session,
         externalMedia = null,
         decodeArtwork = false,
       )
-      assertEquals(tracks[0].id, initialState.trackId)
-      assertEquals(tracks[0].title, initialState.title)
-      assertEquals(tracks[0].artist, initialState.artist)
-      assertEquals(tracks[0].album, initialState.album)
-      assertEquals("${tracks[0].artist} • ${tracks[0].album}", initialState.miniBarSubtitle)
+      assertNull(initialState.track)
+      assertNull(initialState.trackId)
+      assertFalse(initialState.hasActiveMedia)
+      assertFalse(initialState.controlsEnabled)
+      assertEquals(MusicPlayerWidgets.IDLE_WIDGET_TITLE, initialState.title)
+      assertEquals("", initialState.artist)
+      assertEquals("", initialState.album)
+      assertEquals(MusicPlayerWidgets.IDLE_WIDGET_SUBTITLE, initialState.miniBarSubtitle)
+      assertEquals(
+        MusicPlayerWidgets.IDLE_WIDGET_SUBTITLE,
+        MusicPlayerWidgets.buildAlbumWidgetSubtitleText(initialState).toString(),
+      )
       assertFalse(initialState.isPlaying)
       assertFalse(initialState.isFavorite)
       assertFalse(initialState.isExternalMedia)
@@ -2670,7 +2692,16 @@ class MusicPlayerEngineTest {
       assertEquals(com.example.toolbox.R.drawable.ic_media_repeat_off, initialState.repeatIconRes)
       assertFalse(initialState.isRepeatHighlighted)
 
-      // 2. Play action starts playback and updates play/pause icon & progress bar
+      // When no tracks exist in an empty session, widget transport actions do not inject sample tracks
+      val emptySession = MusicPlaybackSession(context = null, initialTracks = emptyList())
+      MusicPlayerEngine.activeSessionState = emptySession
+      assertFalse(MusicPlayerWidgets.handleWidgetAction(null, MusicPlayerEngine.ACTION_MEDIA_PLAY))
+      assertTrue(emptySession.allTracks.isEmpty())
+      assertNull(emptySession.currentTrack)
+      emptySession.release()
+      MusicPlayerEngine.activeSessionState = session
+
+      // 2. Play action starts playback and transitions widget from disabled look to active track & progress
       assertTrue(session.handleMediaControlAction(MusicPlayerEngine.ACTION_MEDIA_PLAY_PAUSE))
       session.seekToPositionMs(tracks[0].durationMs / 2L)
       val playingState = MusicPlayerWidgets.resolveWidgetState(
@@ -2679,6 +2710,10 @@ class MusicPlayerEngineTest {
         externalMedia = null,
         decodeArtwork = false,
       )
+      assertTrue(playingState.hasActiveMedia)
+      assertTrue(playingState.controlsEnabled)
+      assertEquals(tracks[0].id, playingState.trackId)
+      assertEquals(tracks[0].title, playingState.title)
       assertTrue(playingState.isPlaying)
       assertEquals(com.example.toolbox.R.drawable.ic_media_pause, playingState.playPauseIconRes)
       assertEquals("Pause", playingState.playPauseContentDescription)

@@ -1439,7 +1439,26 @@ class MusicPlayerScreenTest {
       MusicAlbumArtWidgetProvider::class.java.name in providerClasses,
     )
 
-    // 2. Start playing the first track and verify responsive RemoteViews switches between Mini Bar,
+    // 2. Before playback starts, widget renders in greyed-out disabled idle state (no sample tracks)
+    composeTestRule.runOnIdle {
+      val idleSession = MusicPlayerEngine.getActivePlaybackSession()
+      val idleState = MusicPlayerWidgets.resolveWidgetState(context, idleSession)
+      assertFalse(idleState.hasActiveMedia)
+      assertFalse(idleState.controlsEnabled)
+      assertEquals(MusicPlayerWidgets.IDLE_WIDGET_TITLE, idleState.title)
+      assertEquals(MusicPlayerWidgets.IDLE_WIDGET_SUBTITLE, idleState.miniBarSubtitle)
+
+      val idleHost = android.widget.FrameLayout(context)
+      val idleRoot = MusicPlayerWidgets.buildMediumRemoteViews(context, idleState).apply(context, idleHost)
+      val idleTitle = idleRoot.findViewById<android.widget.TextView>(com.example.toolbox.R.id.widget_medium_title)
+      val idleSubtitle = idleRoot.findViewById<android.widget.TextView>(com.example.toolbox.R.id.widget_medium_subtitle)
+      val idlePlayPause = idleRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_medium_play_pause_button)
+      assertEquals(MusicPlayerWidgets.IDLE_WIDGET_TITLE, idleTitle.text.toString())
+      assertEquals(MusicPlayerWidgets.IDLE_WIDGET_SUBTITLE, idleSubtitle.text.toString())
+      assertFalse(idlePlayPause.isEnabled)
+    }
+
+    // 3. Start playing the first track and verify responsive RemoteViews switches between Mini Bar,
     //    Medium, and Album Art views based on widget dimensions
     assertTrue(MusicPlayerWidgets.handleWidgetAction(context, MusicPlayerEngine.ACTION_MEDIA_PLAY))
     composeTestRule.waitForIdle()

@@ -23,6 +23,7 @@ import com.example.toolbox.ui.tools.GuitarTuningPreset
 import com.example.toolbox.ui.tools.MusicPlayerWidgets
 import com.example.toolbox.ui.tools.NotesWidgets
 import com.example.toolbox.ui.tools.PlantScheduleWidgets
+import com.example.toolbox.ui.tools.RecipeBookWidgets
 import com.example.toolbox.ui.tools.ScreenRecorderWidgets
 import com.example.toolbox.ui.tools.StarsWidgets
 import com.example.toolbox.ui.tools.TodoListWidgets
@@ -544,6 +545,7 @@ object NavigationPreferencesBridge {
         CalendarWidgets.updateAllWidgets(ctx)
         ElementsWidgets.updateAllWidgets(ctx)
         GuitarTunerWidgets.updateAllWidgets(ctx)
+        RecipeBookWidgets.updateAllWidgets(ctx)
       }
     }
   }

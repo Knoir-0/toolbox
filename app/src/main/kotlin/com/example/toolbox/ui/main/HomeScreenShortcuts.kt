@@ -69,6 +69,9 @@ const val EXTRA_ELEMENTS_OPEN_MOLAR_MASS = "extra_elements_open_molar_mass"
 const val EXTRA_GUITAR_TUNER_PRESET = "extra_guitar_tuner_preset"
 const val EXTRA_GUITAR_TUNER_OPEN_SEARCH = "extra_guitar_tuner_open_search"
 const val EXTRA_GUITAR_TUNER_REQUEST_MIC = "extra_guitar_tuner_request_mic"
+const val EXTRA_RECIPE_MEAL_TIME = "extra_recipe_meal_time"
+const val EXTRA_RECIPE_OPEN_ID = "extra_recipe_open_id"
+const val EXTRA_RECIPE_OPEN_SEARCH = "extra_recipe_open_search"
 const val EXTRA_CALENDAR_VIEW_MODE = "extra_calendar_view_mode"
 const val EXTRA_INITIAL_FILE_PATH = "extra_initial_file_path"
 
@@ -926,6 +929,58 @@ fun createGuitarTunerWidgetIntent(
     }
     if (requestMic) {
       putExtra(EXTRA_GUITAR_TUNER_REQUEST_MIC, true)
+    }
+  }
+}
+
+/**
+ * Parses the requested [com.example.toolbox.ui.tools.MealTimeOfDay] name (`BREAKFAST`, `LUNCH`, `DINNER`)
+ * for [Tool.RECIPES] from an incoming [Intent], or `null` if none was specified.
+ */
+fun parseRecipeMealTimeName(intent: Intent?): String? {
+  val fromExtra = intent?.getStringExtra(EXTRA_RECIPE_MEAL_TIME)?.trim()?.takeIf { it.isNotEmpty() }
+  if (fromExtra != null) return fromExtra
+  return intent?.data?.getQueryParameter("recipe_meal")?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Parses the requested [com.example.toolbox.ui.tools.RecipeItem] ID to inspect in [Tool.RECIPES]
+ * from an incoming [Intent], or `null` if none was specified.
+ */
+fun parseRecipeOpenId(intent: Intent?): String? {
+  val fromExtra = intent?.getStringExtra(EXTRA_RECIPE_OPEN_ID)?.trim()?.takeIf { it.isNotEmpty() }
+  if (fromExtra != null) return fromExtra
+  return intent?.data?.getQueryParameter("recipe_id")?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Returns `true` if the incoming [Intent] requests opening [Tool.RECIPES] with the Recipe Catalog
+ * Search overlay active.
+ */
+fun parseRecipeOpenSearch(intent: Intent?): Boolean {
+  return intent?.getBooleanExtra(EXTRA_RECIPE_OPEN_SEARCH, false) == true ||
+    intent?.data?.getQueryParameter("recipe_search")?.equals("true", ignoreCase = true) == true
+}
+
+/**
+ * Creates an [Intent] that launches [Tool.RECIPES], optionally focusing [mealTimeName],
+ * inspecting [openRecipeId], or opening the Recipe Catalog Search overlay ([openCatalogSearch] = `true`).
+ */
+fun createRecipeBookWidgetIntent(
+  context: Context,
+  mealTimeName: String? = null,
+  openRecipeId: String? = null,
+  openCatalogSearch: Boolean = false,
+): Intent {
+  return createStandaloneToolIntent(context, Tool.RECIPES).apply {
+    if (!mealTimeName.isNullOrBlank()) {
+      putExtra(EXTRA_RECIPE_MEAL_TIME, mealTimeName)
+    }
+    if (!openRecipeId.isNullOrBlank()) {
+      putExtra(EXTRA_RECIPE_OPEN_ID, openRecipeId)
+    }
+    if (openCatalogSearch) {
+      putExtra(EXTRA_RECIPE_OPEN_SEARCH, true)
     }
   }
 }

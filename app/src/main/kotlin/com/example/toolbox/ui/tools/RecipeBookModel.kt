@@ -2,10 +2,14 @@ package com.example.toolbox.ui.tools
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -77,8 +81,61 @@ enum class MealTimeOfDay(
             }
         }
 
-        fun current(): MealTimeOfDay {
-            return fromHourOfDay(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+        fun current(calendar: Calendar = Calendar.getInstance()): MealTimeOfDay {
+            return fromHourOfDay(calendar.get(Calendar.HOUR_OF_DAY))
+        }
+
+        fun fromNameOrNull(raw: String?): MealTimeOfDay? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }
+        }
+
+        /**
+         * Computes a unique slot key (`YYYY-MM-DD_MEAL`) for the active meal-time window of [calendar].
+         * Because Dinner spans 4:00 PM through 4:59 AM the next morning, hours `0..4` belong to the
+         * Dinner window that began at 4:00 PM on the preceding calendar day.
+         */
+        fun currentWindowSlotKey(calendar: Calendar = Calendar.getInstance()): String {
+            val slotCal = (calendar.clone() as Calendar)
+            val hour = ((slotCal.get(Calendar.HOUR_OF_DAY) % 24) + 24) % 24
+            val meal = fromHourOfDay(hour)
+            if (hour in 0..4) {
+                slotCal.add(Calendar.DAY_OF_YEAR, -1)
+            }
+            val year = slotCal.get(Calendar.YEAR)
+            val month = slotCal.get(Calendar.MONTH) + 1
+            val day = slotCal.get(Calendar.DAY_OF_MONTH)
+            return String.format(Locale.US, "%04d-%02d-%02d_%s", year, month, day, meal.name)
+        }
+
+        /**
+         * Computes the epoch millis of the next automatic meal-time transition (`5:00 AM` Breakfast,
+         * `11:00 AM` Lunch, or `4:00 PM` Dinner) strictly after [nowMillis].
+         */
+        fun nextTransitionTimeMillis(
+            nowMillis: Long = System.currentTimeMillis(),
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): Long {
+            val cal = Calendar.getInstance(timeZone).apply {
+                timeInMillis = nowMillis
+            }
+            val hour = cal.get(Calendar.HOUR_OF_DAY)
+            val nextBoundaryCal = (cal.clone() as Calendar).apply {
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                when {
+                    hour < 5 -> set(Calendar.HOUR_OF_DAY, 5)
+                    hour < 11 -> set(Calendar.HOUR_OF_DAY, 11)
+                    hour < 16 -> set(Calendar.HOUR_OF_DAY, 16)
+                    else -> {
+                        add(Calendar.DAY_OF_YEAR, 1)
+                        set(Calendar.HOUR_OF_DAY, 5)
+                    }
+                }
+            }
+            val candidate = nextBoundaryCal.timeInMillis
+            return if (candidate > nowMillis) candidate else nowMillis + 60_000L
         }
     }
 }
@@ -242,6 +299,7 @@ class InMemoryRecipeBookRepository(
 }
 
 class SharedPreferencesRecipeBookRepository(context: Context) : RecipeBookRepository {
+    private val appContext: Context = context.applicationContext ?: context
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -254,6 +312,7 @@ class SharedPreferencesRecipeBookRepository(context: Context) : RecipeBookReposi
         val arr = JSONArray()
         recipes.forEach { arr.put(it.toJson()) }
         prefs.edit().putString(KEY_SAVED_RECIPES, arr.toString()).apply()
+        RecipeBookWidgets.updateAllWidgets(appContext)
     }
 
     override fun getCustomCatalogRecipes(): List<RecipeItem> {
@@ -265,10 +324,11 @@ class SharedPreferencesRecipeBookRepository(context: Context) : RecipeBookReposi
         val arr = JSONArray()
         recipes.forEach { arr.put(it.toJson()) }
         prefs.edit().putString(KEY_CUSTOM_RECIPES, arr.toString()).apply()
+        RecipeBookWidgets.updateAllWidgets(appContext)
     }
 
     companion object {
-        private const val PREFS_NAME = "recipe_book_prefs"
+        const val PREFS_NAME = "recipe_book_prefs"
         private const val KEY_SAVED_RECIPES = "saved_recipes_json"
         private const val KEY_CUSTOM_RECIPES = "custom_recipes_json"
 
@@ -289,6 +349,34 @@ class SharedPreferencesRecipeBookRepository(context: Context) : RecipeBookReposi
 }
 
 object RecipeBookEngine {
+
+    data class PendingWidgetNavigationRequest(
+        val mealTime: MealTimeOfDay? = null,
+        val openRecipeId: String? = null,
+        val openCatalogSearch: Boolean = false,
+        val requestId: Long = System.nanoTime()
+    )
+
+    var pendingWidgetNavigationRequest by mutableStateOf<PendingWidgetNavigationRequest?>(null)
+        private set
+
+    fun requestWidgetNavigation(
+        mealTime: MealTimeOfDay? = null,
+        openRecipeId: String? = null,
+        openCatalogSearch: Boolean = false
+    ) {
+        pendingWidgetNavigationRequest = PendingWidgetNavigationRequest(
+            mealTime = mealTime,
+            openRecipeId = openRecipeId?.trim()?.takeIf { it.isNotEmpty() },
+            openCatalogSearch = openCatalogSearch
+        )
+    }
+
+    fun consumePendingWidgetNavigationRequest(): PendingWidgetNavigationRequest? {
+        val current = pendingWidgetNavigationRequest
+        pendingWidgetNavigationRequest = null
+        return current
+    }
 
     val BUILT_IN_RECIPES: List<RecipeItem> = listOf(
         // ==================== BREAKFAST ====================
@@ -2519,9 +2607,51 @@ object RecipeBookEngine {
     }
 
     /**
-     * Suggests recipes for [mealTime] (Breakfast, Lunch, or Dinner), prioritizing [savedRecipes]
-     * marked as favorites, and falling back to [catalog] (or non-favorite saved recipes + catalog)
-     * when no favorites exist.
+     * Toggles [recipe]'s favorite status in [savedRecipes], preserving any custom edits in
+     * [customCatalog] when unfavoriting a user-created or modified built-in recipe.
+     * Returns `(updatedSavedRecipes, updatedCustomCatalog)`.
+     */
+    fun toggleRecipeFavoriteInBookState(
+        savedRecipes: List<RecipeItem>,
+        customCatalog: List<RecipeItem>,
+        recipe: RecipeItem
+    ): Pair<List<RecipeItem>, List<RecipeItem>> {
+        val existing = savedRecipes.firstOrNull { it.id == recipe.id }
+        val catalogVersion = customCatalog.firstOrNull { it.id == recipe.id } ?: recipe
+        var nextCustom = customCatalog
+        val updatedSaved = when {
+            existing == null -> addRecipeToBook(
+                savedRecipes,
+                catalogVersion.copy(isFavorite = true)
+            )
+            existing.isFavorite -> {
+                val builtInMatch = BUILT_IN_RECIPES.firstOrNull { it.id == existing.id }
+                val hasCustomEdits = existing.isCustom ||
+                    customCatalog.any { it.id == existing.id } ||
+                    (builtInMatch != null && existing.copy(isFavorite = false) != builtInMatch.copy(isFavorite = false))
+                if (hasCustomEdits) {
+                    val preserved = existing.copy(isFavorite = false)
+                    nextCustom = if (customCatalog.any { it.id == preserved.id }) {
+                        customCatalog.map { if (it.id == preserved.id) preserved else it }
+                    } else {
+                        customCatalog + preserved
+                    }
+                }
+                removeRecipeFromBook(savedRecipes, recipe.id)
+            }
+            else -> updateSavedRecipe(
+                savedRecipes,
+                existing.copy(isFavorite = true)
+            )
+        }
+        return updatedSaved to nextCustom
+    }
+
+    /**
+     * Suggests up to [maxCount] recipes for [mealTime] (Breakfast, Lunch, or Dinner), prioritizing
+     * [savedRecipes] marked as favorites that match [mealTime], and filling any remaining slots up
+     * to [maxCount] from [catalog] (merged with [savedRecipes]) so up to 3 suggestions are always
+     * shown for each meal category even when the user has fewer than [maxCount] favorites.
      */
     fun suggestRecipesForMealTime(
         mealTime: MealTimeOfDay,
@@ -2531,42 +2661,57 @@ object RecipeBookEngine {
     ): MealTimeSuggestionsResult {
         val safeMax = maxCount.coerceAtLeast(1)
         val favorites = getFavoriteRecipes(savedRecipes)
-        val hasFavorites = favorites.isNotEmpty()
         val matchingFavorites = favorites.filter { recipe ->
             isRecipeMatchingMealTime(recipe, mealTime) ||
                 recipe.category in mealTime.secondaryCategories
         }
-        val useFavoritesPool = hasFavorites && matchingFavorites.isNotEmpty()
-        val sourcePool = if (useFavoritesPool) {
-            favorites
-        } else {
-            (savedRecipes + catalog).distinctBy { it.id }
+        val hasMatchingFavorites = matchingFavorites.isNotEmpty()
+        val combinedPool = (savedRecipes + catalog).distinctBy { it.id }
+
+        val mealComparator = compareBy<RecipeItem> { recipe ->
+            when {
+                recipe.category in mealTime.primaryCategories -> 0
+                isRecipeMatchingMealTime(recipe, mealTime) -> 1
+                recipe.category in mealTime.secondaryCategories -> 2
+                else -> 3
+            }
+        }.thenBy { recipe ->
+            // Prefer favorites first within the same meal relevance tier
+            if (recipe.isFavorite) 0 else 1
+        }.thenBy { recipe ->
+            // Prefer recipes with explicit meal tag first within same category tier
+            val lowerTags = recipe.tags.map { it.lowercase(Locale.US) }
+            val mealTag = mealTime.displayName.lowercase(Locale.US)
+            if (mealTag in lowerTags) 0 else 1
+        }.thenBy { it.totalTimeMinutes }
+            .thenBy { it.name }
+
+        val selected = ArrayList<RecipeItem>(safeMax)
+        val seenIds = HashSet<String>()
+
+        for (fav in matchingFavorites.sortedWith(mealComparator)) {
+            if (selected.size >= safeMax) break
+            if (seenIds.add(fav.id)) {
+                selected.add(fav)
+            }
         }
 
-        val ranked = sourcePool.sortedWith(
-            compareBy<RecipeItem> { recipe ->
-                when {
-                    recipe.category in mealTime.primaryCategories -> 0
-                    isRecipeMatchingMealTime(recipe, mealTime) -> 1
-                    recipe.category in mealTime.secondaryCategories -> 2
-                    else -> 3
+        if (selected.size < safeMax) {
+            val fallbackCandidates = combinedPool
+                .filter { it.id !in seenIds }
+                .sortedWith(mealComparator)
+            for (candidate in fallbackCandidates) {
+                if (selected.size >= safeMax) break
+                if (seenIds.add(candidate.id)) {
+                    selected.add(candidate)
                 }
-            }.thenBy { recipe ->
-                // Prefer favorites first if falling back to combined pool
-                if (recipe.isFavorite) 0 else 1
-            }.thenBy { recipe ->
-                // Prefer recipes with explicit meal tag first within same category tier
-                val lowerTags = recipe.tags.map { it.lowercase(Locale.US) }
-                val mealTag = mealTime.displayName.lowercase(Locale.US)
-                if (mealTag in lowerTags) 0 else 1
-            }.thenBy { it.totalTimeMinutes }
-                .thenBy { it.name }
-        )
+            }
+        }
 
         return MealTimeSuggestionsResult(
             mealTime = mealTime,
-            recipes = ranked.take(safeMax),
-            isFromFavorites = useFavoritesPool
+            recipes = selected,
+            isFromFavorites = hasMatchingFavorites
         )
     }
 

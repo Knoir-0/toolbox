@@ -139,16 +139,17 @@ class RecipeBookScreenTest {
             }
         }
 
-        // Top meal suggestions card is displayed and shows suggestions from favorites
+        // Top meal suggestions card is displayed and shows 3 suggestions even with only 1 favorite
         composeTestRule.onNodeWithTag("meal_time_suggestions_card").assertIsDisplayed()
         composeTestRule.onNodeWithText("Breakfast Suggestions").assertIsDisplayed()
         composeTestRule.onNodeWithText("Suggested from Favorites").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("suggested_recipe_item_fluffy_pancakes").assertIsDisplayed()
 
         // Main list only contains favorites
         composeTestRule.onNodeWithTag("saved_recipe_card_fluffy_pancakes").assertIsDisplayed()
         composeTestRule.onNodeWithTag("saved_recipe_card_pan_seared_salmon").assertDoesNotExist()
 
-        // Can cycle meal time to Lunch and Dinner
+        // Can cycle meal time to Lunch and Dinner and still see suggestions
         composeTestRule.onNodeWithTag("meal_time_tab_LUNCH").performClick()
         composeTestRule.onNodeWithText("Lunch Suggestions").assertIsDisplayed()
 

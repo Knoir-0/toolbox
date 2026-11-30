@@ -13,6 +13,7 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
@@ -37,6 +38,8 @@ import com.example.toolbox.ui.main.NAVIGATION_PREFERENCES_NAME
 import com.example.toolbox.ui.main.NavigationPreferencesBridge
 import com.example.toolbox.ui.main.PREF_KEY_BACKGROUND_TEXTURE
 import com.example.toolbox.ui.main.PREF_KEY_HEXAGON_ICON_BUTTONS
+import com.example.toolbox.ui.main.Tool
+import com.example.toolbox.ui.main.createStandaloneToolIntent
 import com.example.toolbox.ui.theme.drawWidgetBackgroundTextureOverlay
 import java.util.Locale
 import kotlin.math.max
@@ -110,9 +113,27 @@ data class MusicPlayerWidgetState(
   val rightCustomActionIconBitmap: Bitmap? = null,
   val isLeftControlVisible: Boolean = true,
   val isRightControlVisible: Boolean = true,
+  val hasActiveMedia: Boolean = true,
+  val controlsEnabled: Boolean = true,
+  val titleTextArgb: Int = 0xFFFFFFFF.toInt(),
+  val subtitleTextArgb: Int = 0xC7FFFFFF.toInt(),
+  val transportIconTintArgb: Int = 0xFFFFFFFF.toInt(),
+  val isDarkTheme: Boolean = true,
   val hexagonIconButtons: Boolean = false,
   val iconButtonBackgroundRes: Int = R.drawable.bg_music_widget_circle,
   val backgroundTexture: BackgroundTexture = BackgroundTexture.NONE,
+)
+
+@Immutable
+private data class DisabledMusicWidgetStyling(
+  val palette: AlbumArtPalette,
+  val isDarkTheme: Boolean,
+  val titleTextArgb: Int,
+  val subtitleTextArgb: Int,
+  val transportIconTintArgb: Int,
+  val playPauseContainerArgb: Int,
+  val playPauseContentArgb: Int,
+  val favoriteOverlayBgArgb: Int,
 )
 
 /**
@@ -122,6 +143,9 @@ data class MusicPlayerWidgetState(
 object MusicPlayerWidgets {
 
   const val ACTION_WIDGET_REFRESH = "com.example.toolbox.music.ACTION_WIDGET_REFRESH"
+
+  const val IDLE_WIDGET_TITLE = "No Music Playing"
+  const val IDLE_WIDGET_SUBTITLE = "Tap to open Music Player"
 
   const val MINI_BAR_HEIGHT_DP = 72f
   const val MINI_BAR_CORNER_RADIUS_DP = 16f
@@ -143,6 +167,7 @@ object MusicPlayerWidgets {
   const val MEDIUM_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP = 260f
 
   private const val OVERLAY_FAVORITE_BG_ARGB = 0x73000000 // Color.Black.copy(alpha = 0.45f)
+  private const val ACTIVE_SUBTITLE_TEXT_ARGB = 0xC7FFFFFF.toInt() // Color.White.copy(alpha = 0.78f)
   private const val INACTIVE_CONTROL_TINT_ARGB = 0xB3FFFFFF.toInt() // Color.White.copy(alpha = 0.7f)
   private const val MINI_INACTIVE_FAVORITE_TINT_ARGB = 0xCCFFFFFF.toInt() // Color.White.copy(alpha = 0.8f)
   private const val DARK_PLAY_ICON_TINT_ARGB = 0xFF101018.toInt()
@@ -492,6 +517,12 @@ object MusicPlayerWidgets {
         rightCustomActionIconBitmap = rightIconBitmap,
         isLeftControlVisible = leftAction != null,
         isRightControlVisible = rightAction != null,
+        hasActiveMedia = true,
+        controlsEnabled = true,
+        titleTextArgb = LIGHT_PLAY_ICON_TINT_ARGB,
+        subtitleTextArgb = ACTIVE_SUBTITLE_TEXT_ARGB,
+        transportIconTintArgb = LIGHT_PLAY_ICON_TINT_ARGB,
+        isDarkTheme = true,
         hexagonIconButtons = hexagonIconButtons,
         iconButtonBackgroundRes = iconButtonBackgroundRes,
         backgroundTexture = backgroundTexture,
@@ -499,27 +530,81 @@ object MusicPlayerWidgets {
     }
 
     val track = session?.currentTrack
-      ?: session?.allTracks?.firstOrNull()
-      ?: MusicPlayerEngine.activeTrack
-      ?: MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS.firstOrNull()
-
-    val favoriteIds = session?.favoriteIds ?: loadPersistedFavoriteIds(context)
-    val isFavorite = track != null && track.id in favoriteIds
     val shuffleMode = session?.shuffleMode ?: loadPersistedShuffleMode(context)
     val repeatMode = session?.repeatMode ?: loadPersistedRepeatMode(context)
-    val isPlaying = MusicPlayerEngine.isMusicPlayingOverride
-      ?: (session?.isPlaying == true && session.currentTrack != null)
+    val shuffleIconRes = MusicPlayerEngine.resolveSystemMediaShuffleIconRes(shuffleMode)
+    val repeatIconRes = MusicPlayerEngine.resolveSystemMediaRepeatIconRes(repeatMode)
 
-    val posMs = if (session?.currentTrack != null) session.currentPositionMs.coerceAtLeast(0L) else 0L
-    val durMs = (session?.trackDurationMs ?: track?.durationMs ?: 15_000L).coerceAtLeast(1L)
-    val progressFraction = if (session?.currentTrack != null && durMs > 0L) {
+    if (track == null) {
+      val disabled = resolveDisabledWidgetStyling(context)
+      return MusicPlayerWidgetState(
+        track = null,
+        trackId = null,
+        title = IDLE_WIDGET_TITLE,
+        artist = "",
+        album = "",
+        miniBarSubtitle = IDLE_WIDGET_SUBTITLE,
+        isPlaying = false,
+        isFavorite = false,
+        isExternalMedia = false,
+        sourceAppName = "Toolbox Music",
+        progressFraction = 0f,
+        progressPermille = 0,
+        shuffleMode = shuffleMode,
+        repeatMode = repeatMode,
+        palette = disabled.palette,
+        playPauseIconRes = R.drawable.ic_media_play,
+        playPauseContentDescription = "Play",
+        playPauseContainerArgb = disabled.playPauseContainerArgb,
+        playPauseContentArgb = disabled.playPauseContentArgb,
+        favoriteIconRes = R.drawable.ic_media_favorite_off,
+        favoriteContentDescription = "Favorite",
+        miniFavoriteTintArgb = disabled.transportIconTintArgb,
+        albumOverlayFavoriteTintArgb = disabled.transportIconTintArgb,
+        albumOverlayFavoriteBgArgb = disabled.favoriteOverlayBgArgb,
+        shuffleIconRes = shuffleIconRes,
+        shuffleContentDescription = shuffleMode.displayName,
+        shuffleTintArgb = disabled.transportIconTintArgb,
+        shuffleHighlightBgArgb = 0,
+        isShuffleHighlighted = false,
+        repeatIconRes = repeatIconRes,
+        repeatContentDescription = repeatMode.displayName,
+        repeatTintArgb = disabled.transportIconTintArgb,
+        repeatHighlightBgArgb = 0,
+        isRepeatHighlighted = false,
+        artworkBitmap = null,
+        leftCustomAction = null,
+        rightCustomAction = null,
+        leftCustomActionIconBitmap = null,
+        rightCustomActionIconBitmap = null,
+        isLeftControlVisible = true,
+        isRightControlVisible = true,
+        hasActiveMedia = false,
+        controlsEnabled = false,
+        titleTextArgb = disabled.titleTextArgb,
+        subtitleTextArgb = disabled.subtitleTextArgb,
+        transportIconTintArgb = disabled.transportIconTintArgb,
+        isDarkTheme = disabled.isDarkTheme,
+        hexagonIconButtons = hexagonIconButtons,
+        iconButtonBackgroundRes = iconButtonBackgroundRes,
+        backgroundTexture = backgroundTexture,
+      )
+    }
+
+    val favoriteIds = session.favoriteIds
+    val isFavorite = track.id in favoriteIds
+    val isPlaying = MusicPlayerEngine.isMusicPlayingOverride ?: (session.isPlaying == true)
+
+    val posMs = session.currentPositionMs.coerceAtLeast(0L)
+    val durMs = session.trackDurationMs.coerceAtLeast(1L)
+    val progressFraction = if (durMs > 0L) {
       (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
     } else {
       0f
     }
     val progressPermille = (progressFraction * 1000f).roundToInt().coerceIn(0, 1000)
 
-    val palette = if (session != null && session.currentTrack != null && session.currentTrack?.id == track?.id) {
+    val palette = if (session.currentTrack?.id == track.id) {
       session.activePalette
     } else {
       MusicPlayerEngine.resolveTrackPalette(track)
@@ -528,33 +613,29 @@ object MusicPlayerWidgets {
     val accentArgb = colorToArgb(accentColor)
     val highlightBgArgb = colorToArgb(accentColor, alphaOverride = 0.25f)
 
-    val title = track?.title ?: "No Track Selected"
-    val artist = track?.artist ?: "Toolbox Music"
-    val album = track?.album ?: ""
+    val title = track.title
+    val artist = track.artist
+    val album = track.album
     val miniSubtitle = if (album.isNotBlank()) "$artist • $album" else artist
 
-    val artworkBitmap = if (track != null && decodeArtwork) {
+    val artworkBitmap = if (decodeArtwork) {
       MusicPlayerEngine.getCachedAlbumArtBitmap(track, 320)
         ?: try {
           MusicPlayerEngine.generateOrDecodeAlbumArtBitmap(track, 320)
         } catch (_: Throwable) {
           null
         }
-    } else if (track != null) {
-      MusicPlayerEngine.getCachedAlbumArtBitmap(track, 320)
     } else {
-      null
+      MusicPlayerEngine.getCachedAlbumArtBitmap(track, 320)
     }
 
-    val shuffleIconRes = MusicPlayerEngine.resolveSystemMediaShuffleIconRes(shuffleMode)
-    val repeatIconRes = MusicPlayerEngine.resolveSystemMediaRepeatIconRes(repeatMode)
     val favoriteIconRes = MusicPlayerEngine.resolveSystemMediaFavoriteIconRes(isFavorite)
     val isShuffleHighlighted = shuffleMode.isEnabled
     val isRepeatHighlighted = repeatMode != MusicRepeatMode.OFF
 
     return MusicPlayerWidgetState(
       track = track,
-      trackId = track?.id,
+      trackId = track.id,
       title = title,
       artist = artist,
       album = album,
@@ -594,18 +675,94 @@ object MusicPlayerWidgets {
       rightCustomActionIconBitmap = null,
       isLeftControlVisible = true,
       isRightControlVisible = true,
+      hasActiveMedia = true,
+      controlsEnabled = true,
+      titleTextArgb = LIGHT_PLAY_ICON_TINT_ARGB,
+      subtitleTextArgb = ACTIVE_SUBTITLE_TEXT_ARGB,
+      transportIconTintArgb = LIGHT_PLAY_ICON_TINT_ARGB,
+      isDarkTheme = true,
       hexagonIconButtons = hexagonIconButtons,
       iconButtonBackgroundRes = iconButtonBackgroundRes,
       backgroundTexture = backgroundTexture,
     )
   }
 
+  private fun colorToHex(color: Color): String {
+    val r = (color.red * 255f).roundToInt().coerceIn(0, 255)
+    val g = (color.green * 255f).roundToInt().coerceIn(0, 255)
+    val b = (color.blue * 255f).roundToInt().coerceIn(0, 255)
+    return String.format(Locale.US, "#%02X%02X%02X", r, g, b)
+  }
+
+  private fun desaturateColor(color: Color, factor: Float = 0.85f): Color {
+    val luma = (color.red * 0.299f + color.green * 0.587f + color.blue * 0.114f).coerceIn(0f, 1f)
+    return lerp(color, Color(luma, luma, luma, color.alpha), factor.coerceIn(0f, 1f))
+  }
+
+  private fun resolveDisabledWidgetStyling(context: Context?): DisabledMusicWidgetStyling {
+    val themePalette = try {
+      TodoListWidgets.resolveWidgetPalette(context)
+    } catch (_: Throwable) {
+      null
+    }
+    val isDarkTheme = themePalette?.isDarkTheme ?: true
+    val rawSurface = themePalette?.surfaceArgb?.let { Color(it) }
+      ?: if (isDarkTheme) Color(0xFF1C1C20) else Color(0xFFECECEF)
+    val rawOnSurface = themePalette?.onSurfaceArgb?.let { Color(it) }
+      ?: if (isDarkTheme) Color(0xFFE6E1E5) else Color(0xFF1C1B1F)
+
+    val neutralSurface = desaturateColor(rawSurface, 0.88f)
+    val neutralOnSurface = desaturateColor(rawOnSurface, 0.88f)
+
+    val startSurface = if (isDarkTheme) {
+      lerp(neutralSurface, Color.White, 0.04f)
+    } else {
+      lerp(neutralSurface, Color.Black, 0.03f)
+    }
+    val midSurface = neutralSurface
+    val endSurface = if (isDarkTheme) {
+      lerp(neutralSurface, Color.Black, 0.18f)
+    } else {
+      lerp(neutralSurface, Color.Black, 0.08f)
+    }
+    val mutedAccent = lerp(midSurface, neutralOnSurface, 0.30f)
+    val titleColor = lerp(midSurface, neutralOnSurface, 0.46f)
+    val subtitleColor = lerp(midSurface, neutralOnSurface, 0.34f)
+    val disabledIconColor = lerp(midSurface, neutralOnSurface, 0.28f)
+    val playIconColor = lerp(midSurface, neutralOnSurface, 0.38f)
+
+    val palette = AlbumArtPalette(
+      dominantColor = startSurface,
+      secondaryColor = midSurface,
+      accentColor = mutedAccent,
+      darkSurfaceColor = midSurface,
+      deepBackgroundColor = endSurface,
+      onBackgroundColor = titleColor,
+      onSecondaryBackgroundColor = subtitleColor,
+      dominantHex = colorToHex(startSurface),
+      secondaryHex = colorToHex(midSurface),
+      accentHex = colorToHex(mutedAccent),
+    )
+
+    return DisabledMusicWidgetStyling(
+      palette = palette,
+      isDarkTheme = isDarkTheme,
+      titleTextArgb = colorToArgb(titleColor),
+      subtitleTextArgb = colorToArgb(subtitleColor),
+      transportIconTintArgb = colorToArgb(disabledIconColor),
+      playPauseContainerArgb = colorToArgb(neutralOnSurface, alphaOverride = 0.12f),
+      playPauseContentArgb = colorToArgb(playIconColor),
+      favoriteOverlayBgArgb = colorToArgb(neutralOnSurface, alphaOverride = 0.08f),
+    )
+  }
+
   /**
    * Builds the styled subtitle [CharSequence] for the Album Art widget (`"Artist • Album"`),
    * coloring the artist in [AlbumArtPalette.accentColor] (bold) and `" • Album"` in translucent white,
-   * matching `ExpandedMusicPlayerOverlay`.
+   * matching `ExpandedMusicPlayerOverlay` (or plain muted subtitle when idle/disabled).
    */
   fun buildAlbumWidgetSubtitleText(state: MusicPlayerWidgetState): CharSequence {
+    if (!state.hasActiveMedia) return state.miniBarSubtitle
     val artist = state.artist.trim()
     val album = state.album.trim()
     val fullText = when {
@@ -799,6 +956,8 @@ object MusicPlayerWidgets {
     cornerRadiusPx: Float = 32f,
     borderWidthPx: Float = 2f,
     backgroundTexture: BackgroundTexture = NavigationPreferencesBridge.backgroundTexture,
+    isDisabled: Boolean = false,
+    isDarkTheme: Boolean = true,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(120, 1600)
     val safeH = heightPx.coerceIn(48, 600)
@@ -808,8 +967,16 @@ object MusicPlayerWidgets {
       val w = safeW.toFloat()
       val h = safeH.toFloat()
 
-      val startColor = colorToArgb(lerp(palette.dominantColor, Color(0xFF12121A), 0.25f))
-      val midColor = colorToArgb(lerp(palette.secondaryColor, Color(0xFF0E0E16), 0.45f))
+      val startColor = if (isDisabled) {
+        colorToArgb(palette.dominantColor)
+      } else {
+        colorToArgb(lerp(palette.dominantColor, Color(0xFF12121A), 0.25f))
+      }
+      val midColor = if (isDisabled) {
+        colorToArgb(palette.secondaryColor)
+      } else {
+        colorToArgb(lerp(palette.secondaryColor, Color(0xFF0E0E16), 0.45f))
+      }
       val endColor = colorToArgb(palette.deepBackgroundColor)
 
       val fillRect = RectF(0f, 0f, w, h)
@@ -836,8 +1003,8 @@ object MusicPlayerWidgets {
         primaryColor = palette.accentColor,
         tertiaryColor = palette.dominantColor,
         secondaryColor = palette.secondaryColor,
-        onSurfaceColor = Color.White,
-        isDarkTheme = true,
+        onSurfaceColor = if (isDisabled && !isDarkTheme) Color.Black else Color.White,
+        isDarkTheme = if (isDisabled) isDarkTheme else true,
       )
 
       if (borderWidthPx > 0f) {
@@ -851,8 +1018,10 @@ object MusicPlayerWidgets {
           0f,
           min(cornerRadiusPx + borderWidthPx, min(borderRect.width(), borderRect.height()) * 0.5f),
         )
-        val borderColorSolid = colorToArgb(palette.accentColor, alphaOverride = 0.42f)
-        val borderColorMid = colorToArgb(palette.accentColor, alphaOverride = 0.18f)
+        val solidAlpha = if (isDisabled) 0.28f else 0.42f
+        val midAlpha = if (isDisabled) 0.12f else 0.18f
+        val borderColorSolid = colorToArgb(palette.accentColor, alphaOverride = solidAlpha)
+        val borderColorMid = colorToArgb(palette.accentColor, alphaOverride = midAlpha)
         val borderColorTransparent = colorToArgb(palette.accentColor, alphaOverride = 0f)
 
         // The left-aligned album art occupies [0, h] horizontally. Fade the outline smoothly
@@ -911,6 +1080,8 @@ object MusicPlayerWidgets {
     cornerRadiusPx: Float = 32f,
     borderWidthPx: Float = 2f,
     backgroundTexture: BackgroundTexture = NavigationPreferencesBridge.backgroundTexture,
+    isDisabled: Boolean = false,
+    isDarkTheme: Boolean = true,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(120, 1600)
     val safeH = heightPx.coerceIn(120, 1600)
@@ -920,8 +1091,16 @@ object MusicPlayerWidgets {
       val w = safeW.toFloat()
       val h = safeH.toFloat()
 
-      val topColor = colorToArgb(lerp(palette.dominantColor, Color(0xFF12121A), 0.25f))
-      val midColor = colorToArgb(lerp(palette.secondaryColor, Color(0xFF0E0E16), 0.45f))
+      val topColor = if (isDisabled) {
+        colorToArgb(palette.dominantColor)
+      } else {
+        colorToArgb(lerp(palette.dominantColor, Color(0xFF12121A), 0.25f))
+      }
+      val midColor = if (isDisabled) {
+        colorToArgb(palette.secondaryColor)
+      } else {
+        colorToArgb(lerp(palette.secondaryColor, Color(0xFF0E0E16), 0.45f))
+      }
       val bottomColor = colorToArgb(palette.deepBackgroundColor)
 
       val fillRect = RectF(0f, 0f, w, h)
@@ -948,8 +1127,8 @@ object MusicPlayerWidgets {
         primaryColor = palette.accentColor,
         tertiaryColor = palette.dominantColor,
         secondaryColor = palette.secondaryColor,
-        onSurfaceColor = Color.White,
-        isDarkTheme = true,
+        onSurfaceColor = if (isDisabled && !isDarkTheme) Color.Black else Color.White,
+        isDarkTheme = if (isDisabled) isDarkTheme else true,
       )
 
       if (borderWidthPx > 0f) {
@@ -959,7 +1138,7 @@ object MusicPlayerWidgets {
           0f,
           min(cornerRadiusPx + borderWidthPx, min(borderRect.width(), borderRect.height()) * 0.5f),
         )
-        val borderColor = colorToArgb(palette.accentColor, alphaOverride = 0.42f)
+        val borderColor = colorToArgb(palette.accentColor, alphaOverride = if (isDisabled) 0.28f else 0.42f)
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
           style = Paint.Style.STROKE
           strokeWidth = borderWidthPx
@@ -985,6 +1164,8 @@ object MusicPlayerWidgets {
     heightPx: Int,
     cornerRadiusPx: Float,
     borderWidthPx: Float = 0f,
+    isDisabled: Boolean = false,
+    isDarkTheme: Boolean = true,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(48, 1024)
     val safeH = heightPx.coerceIn(48, 1024)
@@ -998,7 +1179,7 @@ object MusicPlayerWidgets {
       val evenCornerRadius = min(cornerRadiusPx, min(rect.width(), rect.height()) * 0.5f)
 
       val validSource = sourceBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-      if (validSource != null) {
+      if (validSource != null && !isDisabled) {
         val shader = BitmapShader(validSource, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         val scale = max(w / validSource.width.toFloat(), h / validSource.height.toFloat())
         val dx = (w - validSource.width * scale) * 0.5f
@@ -1013,6 +1194,57 @@ object MusicPlayerWidgets {
           this.shader = shader
         }
         canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, artPaint)
+      } else if (isDisabled) {
+        val startTile = if (isDarkTheme) {
+          lerp(palette.dominantColor, Color.White, 0.05f)
+        } else {
+          lerp(palette.dominantColor, Color.Black, 0.05f)
+        }
+        val endTile = if (isDarkTheme) {
+          lerp(palette.secondaryColor, Color.White, 0.02f)
+        } else {
+          lerp(palette.secondaryColor, Color.Black, 0.08f)
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          style = Paint.Style.FILL
+          shader = LinearGradient(
+            0f,
+            0f,
+            w,
+            h,
+            intArrayOf(colorToArgb(startTile), colorToArgb(endTile)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
+          )
+        }
+        canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, bgPaint)
+
+        // Centered muted musical note glyph (24x24 Material MusicNote viewport)
+        val glyphSize = min(rect.width(), rect.height()) * 0.36f
+        val scale = glyphSize / 24f
+        val tx = rect.centerX() - 12f * scale
+        val ty = rect.centerY() - 12f * scale
+        val notePath = Path().apply {
+          addOval(
+            RectF(tx + 6f * scale, ty + 13f * scale, tx + 14f * scale, ty + 21f * scale),
+            Path.Direction.CW,
+          )
+          moveTo(tx + 12f * scale, ty + 17f * scale)
+          lineTo(tx + 12f * scale, ty + 3f * scale)
+          lineTo(tx + 18f * scale, ty + 3f * scale)
+          lineTo(tx + 18f * scale, ty + 7f * scale)
+          lineTo(tx + 14f * scale, ty + 7f * scale)
+          lineTo(tx + 14f * scale, ty + 17f * scale)
+          close()
+        }
+        val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          style = Paint.Style.FILL
+          color = colorToArgb(
+            if (isDarkTheme) Color.White else Color.Black,
+            alphaOverride = if (isDarkTheme) 0.22f else 0.20f,
+          )
+        }
+        canvas.drawPath(notePath, glyphPaint)
       } else {
         val domArgb = colorToArgb(palette.dominantColor)
         val secArgb = colorToArgb(palette.secondaryColor)
@@ -1035,7 +1267,11 @@ object MusicPlayerWidgets {
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
           style = Paint.Style.STROKE
           strokeWidth = borderWidthPx
-          color = 0x40FFFFFF // Color.White.copy(alpha = 0.25f)
+          color = if (isDisabled) {
+            colorToArgb(palette.accentColor, alphaOverride = 0.24f)
+          } else {
+            0x40FFFFFF // Color.White.copy(alpha = 0.25f)
+          }
         }
         canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, borderPaint)
       }
@@ -1068,20 +1304,38 @@ object MusicPlayerWidgets {
   }
 
   /**
-   * Builds an activity [PendingIntent] that launches the standalone Music Player with the full
-   * player view expanded when the user taps the widget card, album art, or track title.
+   * Builds an activity [PendingIntent] that launches the standalone Music Player (expanding the
+   * full player view when [expandPlayer] is `true`, or opening the library view when idle).
    */
   fun buildOpenMusicPlayerPendingIntent(
     context: Context,
     requestCode: Int,
+    expandPlayer: Boolean = true,
   ): PendingIntent {
-    val launchIntent = MusicPlayerEngine.createSystemMediaLaunchIntent(context)
+    val launchIntent = if (expandPlayer) {
+      MusicPlayerEngine.createSystemMediaLaunchIntent(context)
+    } else {
+      createStandaloneToolIntent(context, Tool.MUSIC)
+    }
     return PendingIntent.getActivity(
       context,
       requestCode,
       launchIntent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+  }
+
+  private fun bindWidgetControlButton(
+    views: RemoteViews,
+    viewId: Int,
+    enabled: Boolean,
+    pendingIntent: PendingIntent?,
+  ) {
+    views.setBoolean(viewId, "setEnabled", enabled)
+    views.setOnClickPendingIntent(viewId, if (enabled) pendingIntent else null)
+    if (!enabled) {
+      views.setBoolean(viewId, "setClickable", false)
+    }
   }
 
   /**
@@ -1120,6 +1374,7 @@ object MusicPlayerWidgets {
     val bgHeightPx = (rawHeightPx * scaleFactor).roundToInt().coerceAtLeast(48)
     val barCornerRadiusPx = MINI_BAR_CORNER_RADIUS_DP * density * scaleFactor
 
+    val isDisabled = !state.hasActiveMedia
     renderMiniBarBackgroundBitmap(
       palette = state.palette,
       widthPx = bgWidthPx,
@@ -1127,6 +1382,8 @@ object MusicPlayerWidgets {
       cornerRadiusPx = barCornerRadiusPx,
       borderWidthPx = max(1f, 1f * density * scaleFactor),
       backgroundTexture = state.backgroundTexture,
+      isDisabled = isDisabled,
+      isDarkTheme = state.isDarkTheme,
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_mini_background, bgBmp)
     }
@@ -1141,12 +1398,16 @@ object MusicPlayerWidgets {
       heightPx = thumbSizePx,
       cornerRadiusPx = barCornerRadiusPx,
       borderWidthPx = 0f,
+      isDisabled = isDisabled,
+      isDarkTheme = state.isDarkTheme,
     )?.let { artBmp ->
       views.setImageViewBitmap(R.id.widget_mini_album_art, artBmp)
     }
 
     views.setTextViewText(R.id.widget_mini_title, state.title)
+    views.setTextColor(R.id.widget_mini_title, state.titleTextArgb)
     views.setTextViewText(R.id.widget_mini_subtitle, state.miniBarSubtitle)
+    views.setTextColor(R.id.widget_mini_subtitle, state.subtitleTextArgb)
 
     views.setImageViewResource(R.id.widget_mini_favorite_bg, state.iconButtonBackgroundRes)
     views.setImageViewResource(R.id.widget_mini_play_pause_bg, state.iconButtonBackgroundRes)
@@ -1175,9 +1436,11 @@ object MusicPlayerWidgets {
         }
         views.setInt(R.id.widget_mini_favorite_button, "setColorFilter", state.shuffleTintArgb)
         views.setContentDescription(R.id.widget_mini_favorite_button, state.shuffleContentDescription)
-        views.setOnClickPendingIntent(
-          R.id.widget_mini_favorite_button,
-          buildWidgetActionPendingIntent(
+        bindWidgetControlButton(
+          views = views,
+          viewId = R.id.widget_mini_favorite_button,
+          enabled = state.controlsEnabled,
+          pendingIntent = buildWidgetActionPendingIntent(
             context,
             MusicPlayerEngine.ACTION_MEDIA_CYCLE_SHUFFLE,
             REQUEST_CODE_MINI_FAVORITE,
@@ -1191,9 +1454,11 @@ object MusicPlayerWidgets {
       views.setImageViewResource(R.id.widget_mini_favorite_button, state.favoriteIconRes)
       views.setInt(R.id.widget_mini_favorite_button, "setColorFilter", state.miniFavoriteTintArgb)
       views.setContentDescription(R.id.widget_mini_favorite_button, state.favoriteContentDescription)
-      views.setOnClickPendingIntent(
-        R.id.widget_mini_favorite_button,
-        buildWidgetActionPendingIntent(
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_mini_favorite_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
           context,
           MusicPlayerEngine.ACTION_MEDIA_TOGGLE_FAVORITE,
           REQUEST_CODE_MINI_FAVORITE,
@@ -1203,11 +1468,13 @@ object MusicPlayerWidgets {
 
     // Previous, Play/Pause, Next controls
     views.setImageViewResource(R.id.widget_mini_prev_button, R.drawable.ic_media_skip_previous)
-    views.setInt(R.id.widget_mini_prev_button, "setColorFilter", LIGHT_PLAY_ICON_TINT_ARGB)
+    views.setInt(R.id.widget_mini_prev_button, "setColorFilter", state.transportIconTintArgb)
     views.setContentDescription(R.id.widget_mini_prev_button, "Previous track")
-    views.setOnClickPendingIntent(
-      R.id.widget_mini_prev_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_mini_prev_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_PREVIOUS,
         REQUEST_CODE_MINI_PREV,
@@ -1218,9 +1485,11 @@ object MusicPlayerWidgets {
     views.setImageViewResource(R.id.widget_mini_play_pause_button, state.playPauseIconRes)
     views.setInt(R.id.widget_mini_play_pause_button, "setColorFilter", state.playPauseContentArgb)
     views.setContentDescription(R.id.widget_mini_play_pause_button, state.playPauseContentDescription)
-    views.setOnClickPendingIntent(
-      R.id.widget_mini_play_pause_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_mini_play_pause_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_PLAY_PAUSE,
         REQUEST_CODE_MINI_PLAY_PAUSE,
@@ -1228,19 +1497,25 @@ object MusicPlayerWidgets {
     )
 
     views.setImageViewResource(R.id.widget_mini_next_button, R.drawable.ic_media_skip_next)
-    views.setInt(R.id.widget_mini_next_button, "setColorFilter", LIGHT_PLAY_ICON_TINT_ARGB)
+    views.setInt(R.id.widget_mini_next_button, "setColorFilter", state.transportIconTintArgb)
     views.setContentDescription(R.id.widget_mini_next_button, "Next track")
-    views.setOnClickPendingIntent(
-      R.id.widget_mini_next_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_mini_next_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_NEXT,
         REQUEST_CODE_MINI_NEXT,
       ),
     )
 
-    // Tapping the bar, album art, or song text opens the expanded Music Player
-    val openIntent = buildOpenMusicPlayerPendingIntent(context, REQUEST_CODE_MINI_OPEN)
+    // Tapping the bar, album art, or song text opens Music Player (expanded when active, library when idle)
+    val openIntent = buildOpenMusicPlayerPendingIntent(
+      context = context,
+      requestCode = REQUEST_CODE_MINI_OPEN,
+      expandPlayer = state.hasActiveMedia,
+    )
     views.setOnClickPendingIntent(android.R.id.background, openIntent)
     views.setOnClickPendingIntent(R.id.widget_mini_row, openIntent)
     views.setOnClickPendingIntent(R.id.widget_mini_album_art, openIntent)
@@ -1285,6 +1560,7 @@ object MusicPlayerWidgets {
     val bgHeightPx = (rawHeightPx * scaleFactor).roundToInt().coerceAtLeast(72)
     val cornerRadiusPx = MEDIUM_WIDGET_CORNER_RADIUS_DP * density * scaleFactor
 
+    val isDisabled = !state.hasActiveMedia
     renderMiniBarBackgroundBitmap(
       palette = state.palette,
       widthPx = bgWidthPx,
@@ -1292,6 +1568,8 @@ object MusicPlayerWidgets {
       cornerRadiusPx = cornerRadiusPx,
       borderWidthPx = max(1f, 1f * density * scaleFactor),
       backgroundTexture = state.backgroundTexture,
+      isDisabled = isDisabled,
+      isDarkTheme = state.isDarkTheme,
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_medium_background, bgBmp)
     }
@@ -1306,12 +1584,16 @@ object MusicPlayerWidgets {
       heightPx = thumbSizePx,
       cornerRadiusPx = cornerRadiusPx,
       borderWidthPx = 0f,
+      isDisabled = isDisabled,
+      isDarkTheme = state.isDarkTheme,
     )?.let { artBmp ->
       views.setImageViewBitmap(R.id.widget_medium_album_art, artBmp)
     }
 
     views.setTextViewText(R.id.widget_medium_title, state.title)
+    views.setTextColor(R.id.widget_medium_title, state.titleTextArgb)
     views.setTextViewText(R.id.widget_medium_subtitle, state.miniBarSubtitle)
+    views.setTextColor(R.id.widget_medium_subtitle, state.subtitleTextArgb)
 
     views.setImageViewResource(R.id.widget_medium_favorite_bg, state.iconButtonBackgroundRes)
     views.setImageViewResource(R.id.widget_medium_shuffle_bg, state.iconButtonBackgroundRes)
@@ -1329,9 +1611,11 @@ object MusicPlayerWidgets {
       views.setImageViewResource(R.id.widget_medium_favorite_button, state.favoriteIconRes)
       views.setInt(R.id.widget_medium_favorite_button, "setColorFilter", state.miniFavoriteTintArgb)
       views.setContentDescription(R.id.widget_medium_favorite_button, state.favoriteContentDescription)
-      views.setOnClickPendingIntent(
-        R.id.widget_medium_favorite_button,
-        buildWidgetActionPendingIntent(
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_medium_favorite_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
           context,
           MusicPlayerEngine.ACTION_MEDIA_TOGGLE_FAVORITE,
           REQUEST_CODE_MEDIUM_FAVORITE,
@@ -1361,9 +1645,11 @@ object MusicPlayerWidgets {
       }
       views.setInt(R.id.widget_medium_shuffle_button, "setColorFilter", state.shuffleTintArgb)
       views.setContentDescription(R.id.widget_medium_shuffle_button, state.shuffleContentDescription)
-      views.setOnClickPendingIntent(
-        R.id.widget_medium_shuffle_button,
-        buildWidgetActionPendingIntent(
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_medium_shuffle_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
           context,
           MusicPlayerEngine.ACTION_MEDIA_CYCLE_SHUFFLE,
           REQUEST_CODE_MEDIUM_SHUFFLE,
@@ -1373,11 +1659,13 @@ object MusicPlayerWidgets {
 
     // 2. Previous Control
     views.setImageViewResource(R.id.widget_medium_prev_button, R.drawable.ic_media_skip_previous)
-    views.setInt(R.id.widget_medium_prev_button, "setColorFilter", LIGHT_PLAY_ICON_TINT_ARGB)
+    views.setInt(R.id.widget_medium_prev_button, "setColorFilter", state.transportIconTintArgb)
     views.setContentDescription(R.id.widget_medium_prev_button, "Previous track")
-    views.setOnClickPendingIntent(
-      R.id.widget_medium_prev_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_medium_prev_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_PREVIOUS,
         REQUEST_CODE_MEDIUM_PREV,
@@ -1389,9 +1677,11 @@ object MusicPlayerWidgets {
     views.setImageViewResource(R.id.widget_medium_play_pause_button, state.playPauseIconRes)
     views.setInt(R.id.widget_medium_play_pause_button, "setColorFilter", state.playPauseContentArgb)
     views.setContentDescription(R.id.widget_medium_play_pause_button, state.playPauseContentDescription)
-    views.setOnClickPendingIntent(
-      R.id.widget_medium_play_pause_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_medium_play_pause_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_PLAY_PAUSE,
         REQUEST_CODE_MEDIUM_PLAY_PAUSE,
@@ -1400,11 +1690,13 @@ object MusicPlayerWidgets {
 
     // 4. Next Control
     views.setImageViewResource(R.id.widget_medium_next_button, R.drawable.ic_media_skip_next)
-    views.setInt(R.id.widget_medium_next_button, "setColorFilter", LIGHT_PLAY_ICON_TINT_ARGB)
+    views.setInt(R.id.widget_medium_next_button, "setColorFilter", state.transportIconTintArgb)
     views.setContentDescription(R.id.widget_medium_next_button, "Next track")
-    views.setOnClickPendingIntent(
-      R.id.widget_medium_next_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_medium_next_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_NEXT,
         REQUEST_CODE_MEDIUM_NEXT,
@@ -1431,9 +1723,11 @@ object MusicPlayerWidgets {
       }
       views.setInt(R.id.widget_medium_repeat_button, "setColorFilter", state.repeatTintArgb)
       views.setContentDescription(R.id.widget_medium_repeat_button, state.repeatContentDescription)
-      views.setOnClickPendingIntent(
-        R.id.widget_medium_repeat_button,
-        buildWidgetActionPendingIntent(
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_medium_repeat_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
           context,
           MusicPlayerEngine.ACTION_MEDIA_CYCLE_REPEAT,
           REQUEST_CODE_MEDIUM_REPEAT,
@@ -1441,8 +1735,12 @@ object MusicPlayerWidgets {
       )
     }
 
-    // Tapping the card, album art, or song text opens the expanded Music Player
-    val openIntent = buildOpenMusicPlayerPendingIntent(context, REQUEST_CODE_MEDIUM_OPEN)
+    // Tapping the card, album art, or song text opens Music Player (expanded when active, library when idle)
+    val openIntent = buildOpenMusicPlayerPendingIntent(
+      context = context,
+      requestCode = REQUEST_CODE_MEDIUM_OPEN,
+      expandPlayer = state.hasActiveMedia,
+    )
     views.setOnClickPendingIntent(android.R.id.background, openIntent)
     views.setOnClickPendingIntent(R.id.widget_medium_row, openIntent)
     views.setOnClickPendingIntent(R.id.widget_medium_album_art, openIntent)
@@ -1486,6 +1784,7 @@ object MusicPlayerWidgets {
     val bgWidthPx = (rawWidthPx * scaleFactor).roundToInt().coerceAtLeast(120)
     val bgHeightPx = (rawHeightPx * scaleFactor).roundToInt().coerceAtLeast(120)
 
+    val isDisabled = !state.hasActiveMedia
     renderAlbumArtWidgetBackgroundBitmap(
       palette = state.palette,
       widthPx = bgWidthPx,
@@ -1493,6 +1792,8 @@ object MusicPlayerWidgets {
       cornerRadiusPx = ALBUM_WIDGET_CORNER_RADIUS_DP * density * scaleFactor,
       borderWidthPx = max(1f, 1f * density * scaleFactor),
       backgroundTexture = state.backgroundTexture,
+      isDisabled = isDisabled,
+      isDarkTheme = state.isDarkTheme,
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_album_background, bgBmp)
     }
@@ -1509,6 +1810,8 @@ object MusicPlayerWidgets {
       heightPx = artSizePx,
       cornerRadiusPx = ALBUM_ART_CORNER_RADIUS_DP * artPxPerDp,
       borderWidthPx = max(1.5f, 1.5f * artPxPerDp),
+      isDisabled = isDisabled,
+      isDarkTheme = state.isDarkTheme,
     )?.let { artBmp ->
       views.setImageViewBitmap(R.id.widget_album_art, artBmp)
     }
@@ -1527,9 +1830,11 @@ object MusicPlayerWidgets {
       views.setImageViewResource(R.id.widget_album_favorite_button, state.favoriteIconRes)
       views.setInt(R.id.widget_album_favorite_button, "setColorFilter", state.albumOverlayFavoriteTintArgb)
       views.setContentDescription(R.id.widget_album_favorite_button, state.favoriteContentDescription)
-      views.setOnClickPendingIntent(
-        R.id.widget_album_favorite_button,
-        buildWidgetActionPendingIntent(
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_album_favorite_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
           context,
           MusicPlayerEngine.ACTION_MEDIA_TOGGLE_FAVORITE,
           REQUEST_CODE_ALBUM_FAVORITE,
@@ -1539,7 +1844,9 @@ object MusicPlayerWidgets {
 
     // Track Title & Artist / Album
     views.setTextViewText(R.id.widget_album_title, state.title)
+    views.setTextColor(R.id.widget_album_title, state.titleTextArgb)
     views.setTextViewText(R.id.widget_album_subtitle, buildAlbumWidgetSubtitleText(state))
+    views.setTextColor(R.id.widget_album_subtitle, state.subtitleTextArgb)
 
     val iconSizePx = (24f * density).roundToInt().coerceIn(32, 96)
 
@@ -1563,9 +1870,11 @@ object MusicPlayerWidgets {
       }
       views.setInt(R.id.widget_album_shuffle_button, "setColorFilter", state.shuffleTintArgb)
       views.setContentDescription(R.id.widget_album_shuffle_button, state.shuffleContentDescription)
-      views.setOnClickPendingIntent(
-        R.id.widget_album_shuffle_button,
-        buildWidgetActionPendingIntent(
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_album_shuffle_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
           context,
           MusicPlayerEngine.ACTION_MEDIA_CYCLE_SHUFFLE,
           REQUEST_CODE_ALBUM_SHUFFLE,
@@ -1575,11 +1884,13 @@ object MusicPlayerWidgets {
 
     // 2. Previous Control
     views.setImageViewResource(R.id.widget_album_prev_button, R.drawable.ic_media_skip_previous)
-    views.setInt(R.id.widget_album_prev_button, "setColorFilter", LIGHT_PLAY_ICON_TINT_ARGB)
+    views.setInt(R.id.widget_album_prev_button, "setColorFilter", state.transportIconTintArgb)
     views.setContentDescription(R.id.widget_album_prev_button, "Previous track")
-    views.setOnClickPendingIntent(
-      R.id.widget_album_prev_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_album_prev_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_PREVIOUS,
         REQUEST_CODE_ALBUM_PREV,
@@ -1591,9 +1902,11 @@ object MusicPlayerWidgets {
     views.setImageViewResource(R.id.widget_album_play_pause_button, state.playPauseIconRes)
     views.setInt(R.id.widget_album_play_pause_button, "setColorFilter", state.playPauseContentArgb)
     views.setContentDescription(R.id.widget_album_play_pause_button, state.playPauseContentDescription)
-    views.setOnClickPendingIntent(
-      R.id.widget_album_play_pause_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_album_play_pause_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_PLAY_PAUSE,
         REQUEST_CODE_ALBUM_PLAY_PAUSE,
@@ -1602,11 +1915,13 @@ object MusicPlayerWidgets {
 
     // 4. Next Control
     views.setImageViewResource(R.id.widget_album_next_button, R.drawable.ic_media_skip_next)
-    views.setInt(R.id.widget_album_next_button, "setColorFilter", LIGHT_PLAY_ICON_TINT_ARGB)
+    views.setInt(R.id.widget_album_next_button, "setColorFilter", state.transportIconTintArgb)
     views.setContentDescription(R.id.widget_album_next_button, "Next track")
-    views.setOnClickPendingIntent(
-      R.id.widget_album_next_button,
-      buildWidgetActionPendingIntent(
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_album_next_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
         context,
         MusicPlayerEngine.ACTION_MEDIA_NEXT,
         REQUEST_CODE_ALBUM_NEXT,
@@ -1633,9 +1948,11 @@ object MusicPlayerWidgets {
       }
       views.setInt(R.id.widget_album_repeat_button, "setColorFilter", state.repeatTintArgb)
       views.setContentDescription(R.id.widget_album_repeat_button, state.repeatContentDescription)
-      views.setOnClickPendingIntent(
-        R.id.widget_album_repeat_button,
-        buildWidgetActionPendingIntent(
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_album_repeat_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
           context,
           MusicPlayerEngine.ACTION_MEDIA_CYCLE_REPEAT,
           REQUEST_CODE_ALBUM_REPEAT,
@@ -1643,8 +1960,12 @@ object MusicPlayerWidgets {
       )
     }
 
-    // Tapping the widget background, album art, or song text opens the expanded Music Player
-    val openIntent = buildOpenMusicPlayerPendingIntent(context, REQUEST_CODE_ALBUM_OPEN)
+    // Tapping the widget background, album art, or song text opens Music Player (expanded when active, library when idle)
+    val openIntent = buildOpenMusicPlayerPendingIntent(
+      context = context,
+      requestCode = REQUEST_CODE_ALBUM_OPEN,
+      expandPlayer = state.hasActiveMedia,
+    )
     views.setOnClickPendingIntent(android.R.id.background, openIntent)
     views.setOnClickPendingIntent(R.id.widget_album_content, openIntent)
     views.setOnClickPendingIntent(R.id.widget_album_art, openIntent)
@@ -1722,7 +2043,9 @@ object MusicPlayerWidgets {
       }
       ?: return false
 
-    if (session.allTracks.isEmpty() &&
+    if (
+      session.currentTrack == null &&
+      session.allTracks.isEmpty() &&
       action in setOf(
         MusicPlayerEngine.ACTION_MEDIA_PLAY,
         MusicPlayerEngine.ACTION_MEDIA_PLAY_PAUSE,
@@ -1731,7 +2054,10 @@ object MusicPlayerWidgets {
         MusicPlayerEngine.ACTION_MEDIA_TOGGLE_FAVORITE,
       )
     ) {
-      session.allTracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS
+      if (context != null) {
+        TodoListWidgets.refreshAllToolboxWidgets(context)
+      }
+      return false
     }
 
     val handled = session.handleMediaControlAction(action)

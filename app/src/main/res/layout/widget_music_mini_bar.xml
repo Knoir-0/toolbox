@@ -54,8 +54,8 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Neon Horizon"
-                    android:textColor="#FFFFFFFF"
+                    android:text="No Music Playing"
+                    android:textColor="#FF7D7D82"
                     android:textSize="14sp"
                     android:textStyle="bold" />
 
@@ -65,8 +65,8 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Aurora Synth • Midnight Odyssey"
-                    android:textColor="#C7FFFFFF"
+                    android:text="Tap to open Music Player"
+                    android:textColor="#FF636368"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -81,7 +81,7 @@
                     android:layout_height="match_parent"
                     android:contentDescription="@null"
                     android:src="@drawable/bg_music_widget_circle"
-                    android:tint="#404CC9F0"
+                    android:tint="#1FE6E1E5"
                     android:visibility="invisible" />
 
                 <ImageView
@@ -93,7 +93,7 @@
                     android:padding="7dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_media_favorite_off"
-                    android:tint="#CCFFFFFF" />
+                    android:tint="#FF56565B" />
             </FrameLayout>
 
             <ImageView
@@ -105,7 +105,7 @@
                 android:padding="6dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_media_skip_previous"
-                android:tint="#FFFFFFFF" />
+                android:tint="#FF56565B" />
 
             <FrameLayout
                 android:id="@+id/widget_mini_play_pause_container"
@@ -120,7 +120,7 @@
                     android:layout_height="match_parent"
                     android:contentDescription="@null"
                     android:src="@drawable/bg_music_widget_circle"
-                    android:tint="#FF4CC9F0" />
+                    android:tint="#1FE6E1E5" />
 
                 <ImageView
                     android:id="@+id/widget_mini_play_pause_button"
@@ -131,7 +131,7 @@
                     android:padding="10dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_media_play"
-                    android:tint="#FF101018" />
+                    android:tint="#FF6B6B70" />
             </FrameLayout>
 
             <ImageView
@@ -143,7 +143,7 @@
                 android:padding="6dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_media_skip_next"
-                android:tint="#FFFFFFFF" />
+                android:tint="#FF56565B" />
         </LinearLayout>
     </FrameLayout>
 </FrameLayout>

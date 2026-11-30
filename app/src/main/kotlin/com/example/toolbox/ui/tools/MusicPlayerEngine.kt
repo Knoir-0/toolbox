@@ -9900,10 +9900,9 @@ object MusicPlayerEngine {
 
         if ((activeExternalMediaController != null || externalMediaSetFromSystemSync) && externalSystemMediaInfo != null) {
           activeExternalMediaController = null
-          if (externalSystemMediaInfo?.isPlaying == true) {
-            externalSystemMediaInfo = externalSystemMediaInfo?.copy(isPlaying = false)
-            refreshAllWidgetsForMediaStateChange(context)
-          }
+          externalMediaSetFromSystemSync = false
+          externalSystemMediaInfo = null
+          refreshAllWidgetsForMediaStateChange(context)
         }
         return
       }
@@ -9975,6 +9974,25 @@ object MusicPlayerEngine {
         ?: desc?.description?.toString()
         ?: cachedNotif?.album
         ?: ""
+      if (
+        !playing &&
+        title.isBlank() &&
+        artist.isBlank() &&
+        album.isBlank() &&
+        cachedNotif == null &&
+        (pbState == null ||
+          pbState.state == PlaybackState.STATE_NONE ||
+          pbState.state == PlaybackState.STATE_STOPPED ||
+          pbState.state == PlaybackState.STATE_ERROR)
+      ) {
+        activeExternalMediaController = null
+        if (externalMediaSetFromSystemSync && externalSystemMediaInfo != null) {
+          externalMediaSetFromSystemSync = false
+          externalSystemMediaInfo = null
+          refreshAllWidgetsForMediaStateChange(context)
+        }
+        return
+      }
       val genre = meta?.getString(MediaMetadata.METADATA_KEY_GENRE) ?: ""
       val durationMs = try {
         meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L

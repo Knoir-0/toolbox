@@ -34,6 +34,9 @@ import com.example.toolbox.ui.main.EXTRA_ELEMENTS_OPEN_SEARCH
 import com.example.toolbox.ui.main.EXTRA_GUITAR_TUNER_OPEN_SEARCH
 import com.example.toolbox.ui.main.EXTRA_GUITAR_TUNER_PRESET
 import com.example.toolbox.ui.main.EXTRA_GUITAR_TUNER_REQUEST_MIC
+import com.example.toolbox.ui.main.EXTRA_RECIPE_MEAL_TIME
+import com.example.toolbox.ui.main.EXTRA_RECIPE_OPEN_ID
+import com.example.toolbox.ui.main.EXTRA_RECIPE_OPEN_SEARCH
 import com.example.toolbox.ui.main.EXTRA_EXPAND_MUSIC_PLAYER
 import com.example.toolbox.ui.main.EXTRA_INITIAL_FILE_PATH
 import com.example.toolbox.ui.main.EXTRA_NOTES_INITIAL_FILTER_LABEL
@@ -70,6 +73,9 @@ import com.example.toolbox.ui.main.parseElementsOpenSearch
 import com.example.toolbox.ui.main.parseGuitarTunerOpenSearch
 import com.example.toolbox.ui.main.parseGuitarTunerPresetKey
 import com.example.toolbox.ui.main.parseGuitarTunerRequestMic
+import com.example.toolbox.ui.main.parseRecipeMealTimeName
+import com.example.toolbox.ui.main.parseRecipeOpenId
+import com.example.toolbox.ui.main.parseRecipeOpenSearch
 import com.example.toolbox.ui.main.parseExpandMusicPlayer
 import com.example.toolbox.ui.main.parseFolderShortcut
 import com.example.toolbox.ui.main.parseNotesQuickCaptureMode
@@ -101,6 +107,8 @@ import com.example.toolbox.ui.tools.NotesEngine
 import com.example.toolbox.ui.tools.NotesFilter
 import com.example.toolbox.ui.tools.PeriodicTableEngine
 import com.example.toolbox.ui.tools.PlantScheduleEngine
+import com.example.toolbox.ui.tools.MealTimeOfDay
+import com.example.toolbox.ui.tools.RecipeBookEngine
 import com.example.toolbox.ui.tools.ScreenAudioSource
 import com.example.toolbox.ui.tools.ScreenRecorderEngine
 import com.example.toolbox.ui.tools.TodoListEngine
@@ -147,6 +155,9 @@ class MainActivity : ComponentActivity() {
     guitarTunerPresetKey: String? = parseGuitarTunerPresetKey(intent),
     guitarTunerOpenSearch: Boolean = parseGuitarTunerOpenSearch(intent),
     guitarTunerRequestMic: Boolean = parseGuitarTunerRequestMic(intent),
+    recipeMealTimeName: String? = parseRecipeMealTimeName(intent),
+    recipeOpenId: String? = parseRecipeOpenId(intent),
+    recipeOpenSearch: Boolean = parseRecipeOpenSearch(intent),
   ) {
     if (expandMusicPlayer) {
       MusicPlayerEngine.requestExpandFullPlayer()
@@ -240,6 +251,14 @@ class MainActivity : ComponentActivity() {
         requestMicPermission = guitarTunerRequestMic,
       )
     }
+    val recipeMealTime = MealTimeOfDay.fromNameOrNull(recipeMealTimeName)
+    if (recipeMealTime != null || !recipeOpenId.isNullOrBlank() || recipeOpenSearch) {
+      RecipeBookEngine.requestWidgetNavigation(
+        mealTime = recipeMealTime,
+        openRecipeId = recipeOpenId,
+        openCatalogSearch = recipeOpenSearch,
+      )
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -282,6 +301,12 @@ class MainActivity : ComponentActivity() {
     val hasGuitarTunerNavigationExtras = guitarTunerPresetKey != null ||
       guitarTunerOpenSearch ||
       guitarTunerRequestMic
+    val recipeMealTimeName = parseRecipeMealTimeName(intent)
+    val recipeOpenId = parseRecipeOpenId(intent)
+    val recipeOpenSearch = parseRecipeOpenSearch(intent)
+    val hasRecipeNavigationExtras = recipeMealTimeName != null ||
+      recipeOpenId != null ||
+      recipeOpenSearch
     val hasNotesNavigationExtras = parseNotesFilterFromIntent(intent) != null ||
       !intent?.getStringExtra(EXTRA_NOTES_OPEN_NOTE_ID).isNullOrBlank()
     val resolvedTool = when {
@@ -296,6 +321,7 @@ class MainActivity : ComponentActivity() {
       calendarDateKey != null || calendarOpenAddEvent || calendarOpenEventId != null || calendarViewModeName != null -> parsedTool ?: Tool.CALENDAR
       hasElementsNavigationExtras -> parsedTool ?: Tool.ELEMENTS
       hasGuitarTunerNavigationExtras -> parsedTool ?: Tool.GUITAR_TUNER
+      hasRecipeNavigationExtras -> parsedTool ?: Tool.RECIPES
       else -> parsedTool
     }
     if (savedInstanceState == null &&
@@ -429,6 +455,12 @@ class MainActivity : ComponentActivity() {
     val hasGuitarTunerNavigationExtras = guitarTunerPresetKey != null ||
       guitarTunerOpenSearch ||
       guitarTunerRequestMic
+    val recipeMealTimeName = parseRecipeMealTimeName(intent)
+    val recipeOpenId = parseRecipeOpenId(intent)
+    val recipeOpenSearch = parseRecipeOpenSearch(intent)
+    val hasRecipeNavigationExtras = recipeMealTimeName != null ||
+      recipeOpenId != null ||
+      recipeOpenSearch
     val hasNotesNavigationExtras = parseNotesFilterFromIntent(intent) != null ||
       !intent.getStringExtra(EXTRA_NOTES_OPEN_NOTE_ID).isNullOrBlank()
     val incomingTool = when {
@@ -443,6 +475,7 @@ class MainActivity : ComponentActivity() {
       calendarDateKey != null || calendarOpenAddEvent || calendarOpenEventId != null || calendarViewModeName != null -> parsedTool ?: Tool.CALENDAR
       hasElementsNavigationExtras -> parsedTool ?: Tool.ELEMENTS
       hasGuitarTunerNavigationExtras -> parsedTool ?: Tool.GUITAR_TUNER
+      hasRecipeNavigationExtras -> parsedTool ?: Tool.RECIPES
       else -> parsedTool
     }
     if ((incomingTool != null || parsedFolder != null) &&
@@ -557,6 +590,15 @@ class MainActivity : ComponentActivity() {
             if (guitarTunerRequestMic) {
               putExtra(EXTRA_GUITAR_TUNER_REQUEST_MIC, true)
             }
+            if (recipeMealTimeName != null) {
+              putExtra(EXTRA_RECIPE_MEAL_TIME, recipeMealTimeName)
+            }
+            if (recipeOpenId != null) {
+              putExtra(EXTRA_RECIPE_OPEN_ID, recipeOpenId)
+            }
+            if (recipeOpenSearch) {
+              putExtra(EXTRA_RECIPE_OPEN_SEARCH, true)
+            }
           }
         }
         startActivity(launchIntent)
@@ -601,6 +643,9 @@ class MainActivity : ComponentActivity() {
     } else if (hasGuitarTunerNavigationExtras) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.GUITAR_TUNER
+    } else if (hasRecipeNavigationExtras) {
+      initialFolderState.value = null
+      standaloneToolState.value = parsedTool ?: Tool.RECIPES
     } else if (parsedTool != null) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool

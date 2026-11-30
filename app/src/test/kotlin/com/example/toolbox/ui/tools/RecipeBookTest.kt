@@ -4,8 +4,11 @@ import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 class RecipeBookTest {
 
@@ -237,7 +240,12 @@ class RecipeBookTest {
             maxCount = 3
         )
         assertTrue(favBreakfast.isFromFavorites)
+        assertEquals(3, favBreakfast.recipes.size)
         assertEquals("shakshuka", favBreakfast.recipes.first().id)
+        assertFalse(
+            "Unrelated dinner favorite should not displace breakfast catalog recipes",
+            favBreakfast.recipes.any { it.id == "pan_seared_salmon" }
+        )
 
         val favDinner = RecipeBookEngine.suggestRecipesForMealTime(
             mealTime = MealTimeOfDay.DINNER,
@@ -246,7 +254,218 @@ class RecipeBookTest {
             maxCount = 3
         )
         assertTrue(favDinner.isFromFavorites)
+        assertEquals(3, favDinner.recipes.size)
         assertEquals("pan_seared_salmon", favDinner.recipes.first().id)
+    }
+
+    @Test
+    fun suggestRecipesForMealTime_showsUpToThreeSuggestionsPerCategoryEvenWithOneOrTwoFavorites() {
+        val catalog = RecipeBookEngine.BUILT_IN_RECIPES
+        val favPancakes = catalog.first { it.id == "fluffy_pancakes" }.copy(isFavorite = true)
+
+        // Only 1 Breakfast favorite saved: all 3 meal categories still return 3 distinct suggestions
+        for (mealTime in MealTimeOfDay.entries) {
+            val result = RecipeBookEngine.suggestRecipesForMealTime(
+                mealTime = mealTime,
+                savedRecipes = listOf(favPancakes),
+                catalog = catalog,
+                maxCount = 3
+            )
+            assertEquals("Expected 3 suggestions for $mealTime", 3, result.recipes.size)
+            assertEquals("Expected distinct recipe IDs for $mealTime", 3, result.recipes.map { it.id }.distinct().size)
+        }
+
+        // With 2 Breakfast favorites, Breakfast includes both favorites + 1 catalog Breakfast recipe = 3
+        val favShakshuka = catalog.first { it.id == "shakshuka" }.copy(isFavorite = true)
+        val twoFavBreakfast = RecipeBookEngine.suggestRecipesForMealTime(
+            mealTime = MealTimeOfDay.BREAKFAST,
+            savedRecipes = listOf(favPancakes, favShakshuka),
+            catalog = catalog,
+            maxCount = 3
+        )
+        assertTrue(twoFavBreakfast.isFromFavorites)
+        assertEquals(3, twoFavBreakfast.recipes.size)
+        val returnedIds = twoFavBreakfast.recipes.map { it.id }
+        assertTrue("fluffy_pancakes" in returnedIds)
+        assertTrue("shakshuka" in returnedIds)
+        assertTrue(twoFavBreakfast.recipes.all { it.category == RecipeCategory.BREAKFAST })
+    }
+
+    @Test
+    fun recipeSuggestionsWidget_updatesAutomaticallyWithTimeOfDayAndSupportsChevronStepping() {
+        RecipeBookWidgets.clearInMemoryStateForTesting()
+        val tz = TimeZone.getTimeZone("UTC")
+        fun calendarAt(year: Int, month: Int, day: Int, hour: Int, minute: Int = 0): Calendar {
+            return Calendar.getInstance(tz).apply {
+                set(year, month - 1, day, hour, minute, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+        }
+
+        val repo = InMemoryRecipeBookRepository()
+
+        // 1. Morning (8:00 AM): widget defaults to Breakfast with 3 suggestions
+        val morningCal = calendarAt(2026, 11, 30, 8, 0)
+        val morningState = RecipeBookWidgets.resolveWidgetState(
+            context = null,
+            repository = repo,
+            calendar = morningCal
+        )
+        assertEquals(MealTimeOfDay.BREAKFAST, morningState.mealTime)
+        assertEquals("Breakfast Suggestions", morningState.headerTitle)
+        assertEquals(3, morningState.suggestions.size)
+
+        // 2. User steps '<' to Dinner during morning (8:15 AM): stays on Dinner within same morning window
+        val morningLaterCal = calendarAt(2026, 11, 30, 8, 15)
+        assertEquals(
+            MealTimeOfDay.DINNER,
+            RecipeBookWidgets.stepSelectedMealTime(context = null, delta = -1, calendar = morningLaterCal)
+        )
+        assertEquals(
+            MealTimeOfDay.DINNER,
+            RecipeBookWidgets.resolveWidgetState(
+                context = null,
+                repository = repo,
+                calendar = calendarAt(2026, 11, 30, 10, 30)
+            ).mealTime
+        )
+
+        // 3. Time of day reaches 11:05 AM (Lunch window): widget automatically updates itself to Lunch
+        val lunchCal = calendarAt(2026, 11, 30, 11, 5)
+        val lunchState = RecipeBookWidgets.resolveWidgetState(
+            context = null,
+            repository = repo,
+            calendar = lunchCal
+        )
+        assertEquals(MealTimeOfDay.LUNCH, lunchState.mealTime)
+        assertEquals("Lunch Suggestions", lunchState.headerTitle)
+        assertEquals(3, lunchState.suggestions.size)
+
+        // User steps '>' during Lunch to Dinner, then '>' to Breakfast
+        assertEquals(
+            MealTimeOfDay.DINNER,
+            RecipeBookWidgets.stepSelectedMealTime(context = null, delta = 1, calendar = lunchCal)
+        )
+        assertEquals(
+            MealTimeOfDay.BREAKFAST,
+            RecipeBookWidgets.stepSelectedMealTime(context = null, delta = 1, calendar = lunchCal)
+        )
+
+        // 4. Time of day reaches 4:00 PM (Dinner window): widget automatically updates itself to Dinner
+        val dinnerCal = calendarAt(2026, 11, 30, 16, 0)
+        val dinnerState = RecipeBookWidgets.resolveWidgetState(
+            context = null,
+            repository = repo,
+            calendar = dinnerCal
+        )
+        assertEquals(MealTimeOfDay.DINNER, dinnerState.mealTime)
+        assertEquals("Dinner Suggestions", dinnerState.headerTitle)
+        assertEquals(3, dinnerState.suggestions.size)
+
+        // Overnight (1:30 AM next calendar date) belongs to the same overnight Dinner slot
+        assertEquals(
+            MealTimeOfDay.currentWindowSlotKey(calendarAt(2026, 11, 30, 22, 0)),
+            MealTimeOfDay.currentWindowSlotKey(calendarAt(2026, 12, 1, 1, 30))
+        )
+
+        // 5. Next morning at 5:00 AM: automatically transitions back to Breakfast
+        val nextMorningState = RecipeBookWidgets.resolveWidgetState(
+            context = null,
+            repository = repo,
+            calendar = calendarAt(2026, 12, 1, 5, 0)
+        )
+        assertEquals(MealTimeOfDay.BREAKFAST, nextMorningState.mealTime)
+
+        // Verify next transition timestamps (5 AM -> 11 AM -> 4 PM -> next day 5 AM)
+        assertEquals(
+            calendarAt(2026, 11, 30, 5, 0).timeInMillis,
+            MealTimeOfDay.nextTransitionTimeMillis(calendarAt(2026, 11, 30, 2, 15).timeInMillis, tz)
+        )
+        assertEquals(
+            calendarAt(2026, 11, 30, 11, 0).timeInMillis,
+            MealTimeOfDay.nextTransitionTimeMillis(morningCal.timeInMillis, tz)
+        )
+        assertEquals(
+            calendarAt(2026, 11, 30, 16, 0).timeInMillis,
+            MealTimeOfDay.nextTransitionTimeMillis(lunchCal.timeInMillis, tz)
+        )
+        assertEquals(
+            calendarAt(2026, 12, 1, 5, 0).timeInMillis,
+            MealTimeOfDay.nextTransitionTimeMillis(dinnerCal.timeInMillis, tz)
+        )
+
+        RecipeBookWidgets.clearInMemoryStateForTesting()
+    }
+
+    @Test
+    fun recipeSuggestionsWidget_togglesFavoriteAndComputesDistinctScrollableItemIds() {
+        RecipeBookWidgets.clearInMemoryStateForTesting()
+        val repo = InMemoryRecipeBookRepository()
+        val initialBreakfast = RecipeBookWidgets.resolveWidgetState(
+            context = null,
+            repository = repo,
+            mealTimeOverride = MealTimeOfDay.BREAKFAST
+        )
+        assertFalse(initialBreakfast.isFromFavorites)
+        assertEquals(3, initialBreakfast.suggestions.size)
+
+        val firstSuggestion = initialBreakfast.suggestions.first()
+        assertTrue(
+            RecipeBookWidgets.toggleRecipeFavoriteFromWidget(
+                context = null,
+                recipeId = firstSuggestion.id,
+                repository = repo
+            )
+        )
+        val afterStarState = RecipeBookWidgets.resolveWidgetState(
+            context = null,
+            repository = repo,
+            mealTimeOverride = MealTimeOfDay.BREAKFAST
+        )
+        assertTrue(afterStarState.isFromFavorites)
+        assertEquals(3, afterStarState.suggestions.size)
+        assertTrue(firstSuggestion.id in afterStarState.favoriteRecipeIds)
+
+        val itemIdsBreakfast = afterStarState.suggestions.mapIndexed { idx, recipe ->
+            RecipeBookWidgets.computeRecipeListItemId(
+                recipe = recipe,
+                position = idx,
+                mealTime = MealTimeOfDay.BREAKFAST,
+                isFavorite = recipe.id in afterStarState.favoriteRecipeIds,
+                palette = afterStarState.palette
+            )
+        }
+        assertEquals(3, itemIdsBreakfast.distinct().size)
+
+        val sameRecipeUnfavoritedId = RecipeBookWidgets.computeRecipeListItemId(
+            recipe = firstSuggestion,
+            position = 0,
+            mealTime = MealTimeOfDay.BREAKFAST,
+            isFavorite = false,
+            palette = afterStarState.palette
+        )
+        val sameRecipeLunchId = RecipeBookWidgets.computeRecipeListItemId(
+            recipe = firstSuggestion,
+            position = 0,
+            mealTime = MealTimeOfDay.LUNCH,
+            isFavorite = true,
+            palette = afterStarState.palette
+        )
+        assertFalse(itemIdsBreakfast.first() == sameRecipeUnfavoritedId)
+        assertFalse(itemIdsBreakfast.first() == sameRecipeLunchId)
+
+        // Pending widget navigation request round-trip
+        RecipeBookEngine.requestWidgetNavigation(
+            mealTime = MealTimeOfDay.DINNER,
+            openRecipeId = "pan_seared_salmon",
+            openCatalogSearch = false
+        )
+        val navReq = RecipeBookEngine.consumePendingWidgetNavigationRequest()
+        assertEquals(MealTimeOfDay.DINNER, navReq?.mealTime)
+        assertEquals("pan_seared_salmon", navReq?.openRecipeId)
+        assertEquals(false, navReq?.openCatalogSearch)
+        assertNull(RecipeBookEngine.consumePendingWidgetNavigationRequest())
+        RecipeBookWidgets.clearInMemoryStateForTesting()
     }
 
     @Test

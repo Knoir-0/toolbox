@@ -1122,6 +1122,36 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <receiver
+            android:name=".ui.tools.RecipeBookWidgetProvider"
+            android:exported="true"
+            android:icon="@mipmap/ic_tool_recipe_book"
+            android:roundIcon="@mipmap/ic_tool_recipe_book"
+            android:label="@string/recipe_book_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.toolbox.recipes.ACTION_WIDGET_REFRESH" />
+                <action android:name="com.example.toolbox.recipes.ACTION_WIDGET_PREV_MEAL" />
+                <action android:name="com.example.toolbox.recipes.ACTION_WIDGET_NEXT_MEAL" />
+                <action android:name="com.example.toolbox.recipes.ACTION_WIDGET_SET_MEAL" />
+                <action android:name="com.example.toolbox.recipes.ACTION_WIDGET_ITEM_CLICK" />
+                <action android:name="com.example.toolbox.recipes.ACTION_WIDGET_MEAL_TIME_BOUNDARY" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/recipe_book_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".ui.tools.RecipeBookWidgetRemoteViewsService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
         <service
             android:name=".ui.tools.ScreenRecorderForegroundService"
             android:exported="false"
