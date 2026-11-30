@@ -657,6 +657,16 @@ class CameraEngineTest {
       )
     )
     assertEquals(listOf("Coffee cup", "Laptop"), hypernymFiltered.map { it.label })
+
+    // Verify COCO -> ImageNet-1000 crop refinement compatibility guardrails
+    assertTrue(CameraEngine.isCompatibleVisionRefinement("Dog", "Golden retriever"))
+    assertTrue(CameraEngine.isCompatibleVisionRefinement("Cup", "Coffee mug"))
+    assertTrue(CameraEngine.isCompatibleVisionRefinement("Potted plant", "Orchid"))
+    assertTrue(CameraEngine.isCompatibleVisionRefinement("Cat", "Tabby"))
+    assertFalse(CameraEngine.isCompatibleVisionRefinement("Laptop", "Web site"))
+    assertFalse(CameraEngine.isCompatibleVisionRefinement("Potted plant", "Window shade"))
+    assertFalse(CameraEngine.isCompatibleVisionRefinement("Dog", "Envelope"))
+    assertFalse(CameraEngine.isCompatibleVisionRefinement("Person", "Web site"))
   }
 
   @Test
@@ -2329,5 +2339,133 @@ class CameraEngineTest {
       runEnhancedPass = { null },
     )
     assertEquals(0, liveCardinalCalls)
+  }
+
+  @Test
+  fun visionLabelPlacements_rotateAndStayNonOverlappingWhenDeviceHeldHorizontally() {
+    val tags = listOf(
+      CameraVisionTag("Monitor", 0.92f, boundingBox = CameraVisionBoundingBox(0.18f, 0.20f, 0.80f, 0.62f)),
+      CameraVisionTag("Screen", 0.86f, boundingBox = CameraVisionBoundingBox(0.20f, 0.22f, 0.72f, 0.54f)),
+      CameraVisionTag("Keyboard", 0.81f, boundingBox = CameraVisionBoundingBox(0.20f, 0.22f, 0.68f, 0.50f)),
+    )
+
+    // 90° (device turned 90° CCW): visual height > visual width, starts from TOP_RIGHT (user's top-left)
+    val rot90 = CameraEngine.computeNonOverlappingVisionLabelPlacements(
+      tags = tags,
+      stageWidthPx = 420f,
+      usableTopPx = 80f,
+      usableBottomPx = 640f,
+      labelRotationDegrees = 90,
+    )
+    assertEquals(3, rot90.size)
+    assertEquals(CameraVisionLabelCorner.TOP_RIGHT, rot90.first().corner)
+    rot90.forEach { p ->
+      assertTrue("At 90° visual height (${p.heightPx}) must exceed visual width (${p.widthPx})", p.heightPx > p.widthPx)
+      assertTrue(p.leftPx >= 12f && p.rightPx <= 408f)
+      assertTrue(p.topPx >= 80f && p.bottomPx <= 640f)
+    }
+    for (i in rot90.indices) {
+      for (j in i + 1 until rot90.size) {
+        assertFalse(rot90[i].overlapsWith(rot90[j], paddingPx = 2f))
+      }
+    }
+
+    // 270° (device turned 90° CW): visual height > visual width, starts from BOTTOM_LEFT (user's top-left)
+    val rot270 = CameraEngine.computeNonOverlappingVisionLabelPlacements(
+      tags = tags,
+      stageWidthPx = 420f,
+      usableTopPx = 80f,
+      usableBottomPx = 640f,
+      labelRotationDegrees = 270,
+    )
+    assertEquals(3, rot270.size)
+    assertEquals(CameraVisionLabelCorner.BOTTOM_LEFT, rot270.first().corner)
+    rot270.forEach { p ->
+      assertTrue("At 270° visual height (${p.heightPx}) must exceed visual width (${p.widthPx})", p.heightPx > p.widthPx)
+      assertTrue(p.leftPx >= 12f && p.rightPx <= 408f)
+      assertTrue(p.topPx >= 80f && p.bottomPx <= 640f)
+    }
+    for (i in rot270.indices) {
+      for (j in i + 1 until rot270.size) {
+        assertFalse(rot270[i].overlapsWith(rot270[j], paddingPx = 2f))
+      }
+    }
+
+    // 180° (upside down): visual width > visual height, starts from BOTTOM_RIGHT (user's top-left)
+    val rot180 = CameraEngine.computeNonOverlappingVisionLabelPlacements(
+      tags = tags,
+      stageWidthPx = 420f,
+      usableTopPx = 80f,
+      usableBottomPx = 640f,
+      labelRotationDegrees = 180,
+    )
+    assertEquals(3, rot180.size)
+    assertEquals(CameraVisionLabelCorner.BOTTOM_RIGHT, rot180.first().corner)
+    rot180.forEach { p ->
+      assertTrue(p.widthPx > p.heightPx)
+    }
+  }
+
+  @Test
+  fun focusReticleColorPillPlacement_orbitsToPhysicalBottomAndClampsToStage() {
+    val cx = 200f
+    val cy = 300f
+    val radius = 32f
+    val gap = 6f
+    val pillW = 86f
+    val pillH = 28f
+    val stageW = 400f
+    val stageH = 600f
+    val margin = 8f
+    val expectedOrbit = radius + gap + pillH * 0.5f
+
+    // Portrait (0°): below reticle ring
+    val portrait = CameraEngine.computeFocusReticleColorPillPlacement(
+      cx, cy, radius, gap, pillW, pillH, stageW, stageH, margin, rotationDegrees = 0f,
+    )
+    assertEquals(cx, portrait.centerXPx, 0.5f)
+    assertEquals(cy + expectedOrbit, portrait.centerYPx, 0.5f)
+    assertEquals(pillW, portrait.visualWidthPx, 0.5f)
+    assertEquals(pillH, portrait.visualHeightPx, 0.5f)
+
+    // Horizontal (+90°, device turned 90° CCW): physical bottom is screen left
+    val landscapeCcw = CameraEngine.computeFocusReticleColorPillPlacement(
+      cx, cy, radius, gap, pillW, pillH, stageW, stageH, margin, rotationDegrees = 90f,
+    )
+    assertEquals(cx - expectedOrbit, landscapeCcw.centerXPx, 0.5f)
+    assertEquals(cy, landscapeCcw.centerYPx, 0.5f)
+    assertEquals(pillH, landscapeCcw.visualWidthPx, 0.5f)
+    assertEquals(pillW, landscapeCcw.visualHeightPx, 0.5f)
+
+    // Horizontal (-90° / 270°, device turned 90° CW): physical bottom is screen right
+    val landscapeCw = CameraEngine.computeFocusReticleColorPillPlacement(
+      cx, cy, radius, gap, pillW, pillH, stageW, stageH, margin, rotationDegrees = -90f,
+    )
+    assertEquals(cx + expectedOrbit, landscapeCw.centerXPx, 0.5f)
+    assertEquals(cy, landscapeCw.centerYPx, 0.5f)
+    assertEquals(pillH, landscapeCw.visualWidthPx, 0.5f)
+    assertEquals(pillW, landscapeCw.visualHeightPx, 0.5f)
+
+    // Upside down (180°): physical bottom is screen top
+    val upsideDown = CameraEngine.computeFocusReticleColorPillPlacement(
+      cx, cy, radius, gap, pillW, pillH, stageW, stageH, margin, rotationDegrees = 180f,
+    )
+    assertEquals(cx, upsideDown.centerXPx, 0.5f)
+    assertEquals(cy - expectedOrbit, upsideDown.centerYPx, 0.5f)
+
+    // Edge clamping near left border when rotated +90°
+    val clampedLeft = CameraEngine.computeFocusReticleColorPillPlacement(
+      centerXPx = 20f,
+      centerYPx = cy,
+      reticleRadiusPx = radius,
+      gapPx = gap,
+      pillWidthPx = pillW,
+      pillHeightPx = pillH,
+      stageWidthPx = stageW,
+      stageHeightPx = stageH,
+      edgeMarginPx = margin,
+      rotationDegrees = 90f,
+    )
+    assertTrue(clampedLeft.centerXPx - clampedLeft.visualWidthPx * 0.5f >= margin - 0.1f)
   }
 }

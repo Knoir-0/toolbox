@@ -5,6 +5,7 @@ import com.example.toolbox.ui.main.ThemeMode
 import java.io.File
 import java.nio.file.Files
 import junit.framework.TestCase.assertEquals
+import junit.framework.TestCase.assertFalse
 import junit.framework.TestCase.assertNotNull
 import junit.framework.TestCase.assertNull
 import junit.framework.TestCase.assertTrue
@@ -1469,5 +1470,44 @@ class GalleryEngineTest {
     assertEquals("gif", resolveCachedImageExtension("funny_cat.GIF", "image/png"))
     assertEquals("webp", resolveCachedImageExtension("sticker", "image/webp"))
     assertEquals("jpg", resolveCachedImageExtension("IMG_001.jpeg", "image/jpeg"))
+  }
+
+  @Test
+  fun smartTaggingHeuristics_avoidFalseReceiptDocumentNotesAndGateScreenshots() {
+    val cameraDir = File(tempRootDir, "DCIM/Camera").apply { mkdirs() }
+    val screenshotsDir = File(tempRootDir, "Pictures/Screenshots").apply { mkdirs() }
+    val streetPhoto = File(cameraDir, "IMG_20261130.jpg")
+    val screenshotFile = File(screenshotsDir, "Screenshot_20261130.png")
+
+    // Garbled 1-2 char OCR noise must not add "Text"
+    val noiseTags = GalleryEngine.deriveAutoTagsForPhoto(
+      file = streetPhoto,
+      ocrText = "| 0",
+      scannedCodes = emptyList(),
+    )
+    assertFalse(noiseTags.contains("Text"))
+    assertFalse(noiseTags.contains("Document"))
+
+    // Substrings like "taxi", "totally", "syntax", "footnotes" must not trigger Receipt/Document/Notes
+    val streetSignTags = GalleryEngine.deriveAutoTagsForPhoto(
+      file = streetPhoto,
+      ocrText = "Yellow Taxi Stand\nTotally Free Footnotes\nSyntax Cafe",
+      scannedCodes = emptyList(),
+    )
+    assertTrue(streetSignTags.contains("Text"))
+    assertFalse(streetSignTags.contains("Receipt"))
+    assertFalse(streetSignTags.contains("Document"))
+    assertFalse(streetSignTags.contains("Notes"))
+
+    // Screenshots and text-heavy receipts skip COCO/ImageNet visual classification; regular photos do not
+    assertTrue(GalleryEngine.shouldSkipVisualTaggingForPhoto(screenshotFile, ""))
+    assertTrue(
+      GalleryEngine.shouldSkipVisualTaggingForPhoto(
+        streetPhoto,
+        "ACME MARKET\nSubtotal $18.40\nSales Tax $1.47\nTotal $19.87",
+      )
+    )
+    assertFalse(GalleryEngine.shouldSkipVisualTaggingForPhoto(streetPhoto, "STOP"))
+    assertFalse(GalleryEngine.shouldSkipVisualTaggingForPhoto(streetPhoto, ""))
   }
 }

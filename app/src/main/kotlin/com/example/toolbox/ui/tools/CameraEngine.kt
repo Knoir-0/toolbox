@@ -787,6 +787,19 @@ data class CameraVisionLabelPlacement(
 }
 
 /**
+ * Computed layout offset and screen-space visual bounds for the autofocus reticle's hex color pill
+ * when rotated around the reticle circle to match the physical bottom of the device.
+ */
+data class CameraFocusColorPillPlacement(
+  val leftPx: Float,
+  val topPx: Float,
+  val centerXPx: Float,
+  val centerYPx: Float,
+  val visualWidthPx: Float,
+  val visualHeightPx: Float,
+)
+
+/**
  * Represents a single ML Kit Image Labeling tag with its confidence score (`0.50f..1.0f`),
  * knowledge-graph label index, spatial [boundingBox] in normalized viewfinder coordinates,
  * optional multi-frame [trackingId], [consecutiveFrames] lock count, and [missedFrames] dropout counter.
@@ -7918,11 +7931,9 @@ object CameraEngine {
    * visible [tags] inside a stage of size [stageWidthPx] × [stageHeightPx] (with badges clamped to
    * the unobstructed vertical range [usableTopPx]..[usableBottomPx]).
    *
-   * Evaluates candidate corners ([CameraVisionLabelCorner.TOP_LEFT], [CameraVisionLabelCorner.TOP_RIGHT],
-   * [CameraVisionLabelCorner.BOTTOM_LEFT], [CameraVisionLabelCorner.BOTTOM_RIGHT],
-   * [CameraVisionLabelCorner.TOP_CENTER], [CameraVisionLabelCorner.BOTTOM_CENTER]) and vertical offset steps
-   * within each bounding box so that overlapping or nested boxes place their labels in distinct corners
-   * and never overlap one another.
+   * When [labelRotationDegrees] is `90°` or `270°` (device held horizontally), visual badge width
+   * and height swap so labels render horizontally relative to the user's eyes, corner preference
+   * starts from the user's top-left corner, and collision avoidance operates in rotated screen space.
    */
   fun computeNonOverlappingVisionLabelPlacements(
     tags: List<CameraVisionTag>,
@@ -7936,6 +7947,7 @@ object CameraEngine {
     collisionPaddingPx: Float = 4f,
     edgeMarginPx: Float = 12f,
     stageHeightPx: Float = usableBottomPx,
+    labelRotationDegrees: Int = 0,
   ): List<CameraVisionLabelPlacement> {
     if (tags.isEmpty()) return emptyList()
     val safeStageW = stageWidthPx.coerceAtLeast(160f)
@@ -7943,15 +7955,46 @@ object CameraEngine {
     val safeUsableBottom = usableBottomPx.coerceAtLeast(safeUsableTop + 80f)
     val safeStageH = stageHeightPx.coerceAtLeast(safeUsableBottom)
 
+    val snappedRot = (((labelRotationDegrees % 360) + 360) % 360).let {
+      ((it + 45) / 90 * 90) % 360
+    }
+    val isQuarterTurn = snappedRot == 90 || snappedRot == 270
+
     val placements = mutableListOf<CameraVisionLabelPlacement>()
-    val cornersOrder = listOf(
-      CameraVisionLabelCorner.TOP_LEFT,
-      CameraVisionLabelCorner.TOP_RIGHT,
-      CameraVisionLabelCorner.BOTTOM_LEFT,
-      CameraVisionLabelCorner.BOTTOM_RIGHT,
-      CameraVisionLabelCorner.TOP_CENTER,
-      CameraVisionLabelCorner.BOTTOM_CENTER,
-    )
+    val cornersOrder = when (snappedRot) {
+      90 -> listOf(
+        CameraVisionLabelCorner.TOP_RIGHT,
+        CameraVisionLabelCorner.BOTTOM_RIGHT,
+        CameraVisionLabelCorner.TOP_LEFT,
+        CameraVisionLabelCorner.BOTTOM_LEFT,
+        CameraVisionLabelCorner.TOP_CENTER,
+        CameraVisionLabelCorner.BOTTOM_CENTER,
+      )
+      270 -> listOf(
+        CameraVisionLabelCorner.BOTTOM_LEFT,
+        CameraVisionLabelCorner.TOP_LEFT,
+        CameraVisionLabelCorner.BOTTOM_RIGHT,
+        CameraVisionLabelCorner.TOP_RIGHT,
+        CameraVisionLabelCorner.TOP_CENTER,
+        CameraVisionLabelCorner.BOTTOM_CENTER,
+      )
+      180 -> listOf(
+        CameraVisionLabelCorner.BOTTOM_RIGHT,
+        CameraVisionLabelCorner.BOTTOM_LEFT,
+        CameraVisionLabelCorner.TOP_RIGHT,
+        CameraVisionLabelCorner.TOP_LEFT,
+        CameraVisionLabelCorner.BOTTOM_CENTER,
+        CameraVisionLabelCorner.TOP_CENTER,
+      )
+      else -> listOf(
+        CameraVisionLabelCorner.TOP_LEFT,
+        CameraVisionLabelCorner.TOP_RIGHT,
+        CameraVisionLabelCorner.BOTTOM_LEFT,
+        CameraVisionLabelCorner.BOTTOM_RIGHT,
+        CameraVisionLabelCorner.TOP_CENTER,
+        CameraVisionLabelCorner.BOTTOM_CENTER,
+      )
+    }
 
     tags.forEachIndexed { idx, tag ->
       val normBox = (tag.boundingBox ?: defaultVisionBoundingBoxForRank(idx)).coerceNormalized()
@@ -7967,32 +8010,70 @@ object CameraEngine {
       )
 
       val textChars = tag.label.length + "${tag.confidencePercent}%".length
-      val estWidth = (baseBadgePaddingPx + textChars * charWidthPx)
-        .coerceIn(76f, (safeStageW - edgeMarginPx * 2f).coerceAtLeast(76f))
-      val estHeight = badgeHeightPx.coerceAtLeast(18f)
+      val maxBadgeSpan = if (isQuarterTurn) {
+        (safeUsableBottom - safeUsableTop).coerceAtLeast(76f)
+      } else {
+        (safeStageW - edgeMarginPx * 2f).coerceAtLeast(76f)
+      }
+      val unrotatedWidth = (baseBadgePaddingPx + textChars * charWidthPx)
+        .coerceIn(76f, maxBadgeSpan)
+      val unrotatedHeight = badgeHeightPx.coerceAtLeast(18f)
+
+      val visualWidth = if (isQuarterTurn) unrotatedHeight else unrotatedWidth
+      val visualHeight = if (isQuarterTurn) unrotatedWidth else unrotatedHeight
 
       val minAllowedX = edgeMarginPx
-      val maxAllowedX = (safeStageW - estWidth - edgeMarginPx).coerceAtLeast(minAllowedX)
+      val maxAllowedX = (safeStageW - visualWidth - edgeMarginPx).coerceAtLeast(minAllowedX)
       val minAllowedY = safeUsableTop
-      val maxAllowedY = (safeUsableBottom - estHeight).coerceAtLeast(minAllowedY)
+      val maxAllowedY = (safeUsableBottom - visualHeight).coerceAtLeast(minAllowedY)
 
       fun buildCandidate(corner: CameraVisionLabelCorner, step: Int): CameraVisionLabelPlacement {
-        val rawX = when (corner) {
-          CameraVisionLabelCorner.TOP_LEFT,
-          CameraVisionLabelCorner.BOTTOM_LEFT -> boxLeft + insetPx
-          CameraVisionLabelCorner.TOP_RIGHT,
-          CameraVisionLabelCorner.BOTTOM_RIGHT -> boxRight - estWidth - insetPx
-          CameraVisionLabelCorner.TOP_CENTER,
-          CameraVisionLabelCorner.BOTTOM_CENTER -> (boxLeft + boxRight - estWidth) * 0.5f
-        }
-        val stepShiftY = step * (estHeight + collisionPaddingPx * 1.5f)
-        val rawY = when (corner) {
-          CameraVisionLabelCorner.TOP_LEFT,
-          CameraVisionLabelCorner.TOP_RIGHT,
-          CameraVisionLabelCorner.TOP_CENTER -> boxTop + insetPx + stepShiftY
-          CameraVisionLabelCorner.BOTTOM_LEFT,
-          CameraVisionLabelCorner.BOTTOM_RIGHT,
-          CameraVisionLabelCorner.BOTTOM_CENTER -> boxBottom - estHeight - insetPx - stepShiftY
+        val rawX: Float
+        val rawY: Float
+        if (!isQuarterTurn) {
+          rawX = when (corner) {
+            CameraVisionLabelCorner.TOP_LEFT,
+            CameraVisionLabelCorner.BOTTOM_LEFT -> boxLeft + insetPx
+            CameraVisionLabelCorner.TOP_RIGHT,
+            CameraVisionLabelCorner.BOTTOM_RIGHT -> boxRight - visualWidth - insetPx
+            CameraVisionLabelCorner.TOP_CENTER,
+            CameraVisionLabelCorner.BOTTOM_CENTER -> (boxLeft + boxRight - visualWidth) * 0.5f
+          }
+          val stepShiftY = step * (visualHeight + collisionPaddingPx * 1.5f)
+          rawY = when (corner) {
+            CameraVisionLabelCorner.TOP_LEFT,
+            CameraVisionLabelCorner.TOP_RIGHT,
+            CameraVisionLabelCorner.TOP_CENTER -> boxTop + insetPx + stepShiftY
+            CameraVisionLabelCorner.BOTTOM_LEFT,
+            CameraVisionLabelCorner.BOTTOM_RIGHT,
+            CameraVisionLabelCorner.BOTTOM_CENTER -> boxBottom - visualHeight - insetPx - stepShiftY
+          }
+        } else {
+          val stepShiftX = step * (visualWidth + collisionPaddingPx * 1.5f)
+          rawX = when (corner) {
+            CameraVisionLabelCorner.TOP_LEFT,
+            CameraVisionLabelCorner.BOTTOM_LEFT -> boxLeft + insetPx + stepShiftX
+            CameraVisionLabelCorner.TOP_RIGHT,
+            CameraVisionLabelCorner.BOTTOM_RIGHT -> boxRight - visualWidth - insetPx - stepShiftX
+            CameraVisionLabelCorner.TOP_CENTER -> if (snappedRot == 90) {
+              boxRight - visualWidth - insetPx - stepShiftX
+            } else {
+              boxLeft + insetPx + stepShiftX
+            }
+            CameraVisionLabelCorner.BOTTOM_CENTER -> if (snappedRot == 90) {
+              boxLeft + insetPx + stepShiftX
+            } else {
+              boxRight - visualWidth - insetPx - stepShiftX
+            }
+          }
+          rawY = when (corner) {
+            CameraVisionLabelCorner.TOP_LEFT,
+            CameraVisionLabelCorner.TOP_RIGHT -> boxTop + insetPx
+            CameraVisionLabelCorner.BOTTOM_LEFT,
+            CameraVisionLabelCorner.BOTTOM_RIGHT -> boxBottom - visualHeight - insetPx
+            CameraVisionLabelCorner.TOP_CENTER,
+            CameraVisionLabelCorner.BOTTOM_CENTER -> (boxTop + boxBottom - visualHeight) * 0.5f
+          }
         }
         val clampedX = rawX.coerceIn(minAllowedX, maxAllowedX)
         val clampedY = rawY.coerceIn(minAllowedY, maxAllowedY)
@@ -8001,8 +8082,8 @@ object CameraEngine {
           corner = corner,
           leftPx = clampedX,
           topPx = clampedY,
-          rightPx = clampedX + estWidth,
-          bottomPx = clampedY + estHeight,
+          rightPx = clampedX + visualWidth,
+          bottomPx = clampedY + visualHeight,
         )
       }
 
@@ -8011,7 +8092,7 @@ object CameraEngine {
       var minOverlapArea = Float.MAX_VALUE
 
       // Try all 6 corners at step 0 first (keeps labels tucked cleanly into box corners),
-      // then try inward vertical steps if all corners are occupied.
+      // then try inward vertical steps (relative to user orientation) if all corners are occupied.
       outerLoop@ for (step in 0..3) {
         for (corner in cornersOrder) {
           val candidate = buildCandidate(corner, step)
@@ -8032,10 +8113,67 @@ object CameraEngine {
         }
       }
 
-      placements.add(chosenPlacement ?: bestFallback ?: buildCandidate(CameraVisionLabelCorner.TOP_LEFT, idx))
+      placements.add(chosenPlacement ?: bestFallback ?: buildCandidate(cornersOrder.first(), idx))
     }
 
     return placements
+  }
+
+  /**
+   * Computes the layout offset (`leftPx`, `topPx`) and visual bounds of the autofocus reticle's
+   * sampled hex color pill so it orbits smoothly to the physical bottom of the reticle ring
+   * according to [rotationDegrees] (`0°` = below ring, `+90°` = left of ring when device is turned
+   * 90° CCW, `180°` = above ring, `-90°`/`270°` = right of ring when device is turned 90° CW)
+   * while remaining clamped inside the viewfinder bounds.
+   */
+  fun computeFocusReticleColorPillPlacement(
+    centerXPx: Float,
+    centerYPx: Float,
+    reticleRadiusPx: Float,
+    gapPx: Float,
+    pillWidthPx: Float,
+    pillHeightPx: Float,
+    stageWidthPx: Float,
+    stageHeightPx: Float,
+    edgeMarginPx: Float,
+    rotationDegrees: Float = 0f,
+  ): CameraFocusColorPillPlacement {
+    val safeW = pillWidthPx.coerceAtLeast(1f)
+    val safeH = pillHeightPx.coerceAtLeast(1f)
+    val safeStageW = stageWidthPx.coerceAtLeast(1f)
+    val safeStageH = stageHeightPx.coerceAtLeast(1f)
+    val safeMargin = edgeMarginPx.coerceAtLeast(0f)
+
+    val rad = Math.toRadians(rotationDegrees.toDouble())
+    val sinR = sin(rad).toFloat()
+    val cosR = cos(rad).toFloat()
+
+    // User's "down" (physical bottom) direction in screen coordinates is (-sin(theta), cos(theta))
+    val orbitRadius = reticleRadiusPx + gapPx + safeH * 0.5f
+    val targetCenterX = centerXPx - orbitRadius * sinR
+    val targetCenterY = centerYPx + orbitRadius * cosR
+
+    val visualW = abs(safeW * cosR) + abs(safeH * sinR)
+    val visualH = abs(safeW * sinR) + abs(safeH * cosR)
+    val halfVisW = visualW * 0.5f
+    val halfVisH = visualH * 0.5f
+
+    val minCenterX = safeMargin + halfVisW
+    val maxCenterX = (safeStageW - safeMargin - halfVisW).coerceAtLeast(minCenterX)
+    val minCenterY = safeMargin + halfVisH
+    val maxCenterY = (safeStageH - safeMargin - halfVisH).coerceAtLeast(minCenterY)
+
+    val clampedCenterX = targetCenterX.coerceIn(minCenterX, maxCenterX)
+    val clampedCenterY = targetCenterY.coerceIn(minCenterY, maxCenterY)
+
+    return CameraFocusColorPillPlacement(
+      leftPx = clampedCenterX - safeW * 0.5f,
+      topPx = clampedCenterY - safeH * 0.5f,
+      centerXPx = clampedCenterX,
+      centerYPx = clampedCenterY,
+      visualWidthPx = visualW,
+      visualHeightPx = visualH,
+    )
   }
 
   /**
@@ -8376,6 +8514,87 @@ object CameraEngine {
   )
 
   /**
+   * Domain-specific keywords used to verify that an ImageNet-1000 fine-grained crop label is
+   * semantically compatible with its parent COCO object detection before replacing it.
+   * Prevents unrelated ImageNet classes (e.g. `"Web site"`, `"Envelope"`, `"Window shade"`) from
+   * overwriting accurate COCO detections like `"Laptop"`, `"Potted plant"`, or `"Dog"`.
+   */
+  private val COCO_REFINEMENT_COMPATIBLE_KEYWORDS: Map<String, Set<String>> = mapOf(
+    "dog" to setOf(
+      "dog", "puppy", "hound", "terrier", "retriever", "shepherd", "poodle", "spaniel",
+      "bulldog", "beagle", "husky", "corgi", "pug", "chihuahua", "collie", "dalmatian",
+      "mastiff", "boxer", "dachshund", "pomeranian", "schnauzer", "setter", "pointer",
+      "greyhound", "whippet", "rottweiler", "doberman", "maltese", "shih", "akita",
+      "malamute", "samoyed", "chow", "pekinese", "papillon", "borzoi", "saluki",
+      "basenji", "vizsla", "weimaraner", "newfoundland", "bernese", "great dane",
+      "saint bernard", "st bernard", "komondor", "kuvasz", "schipperke", "kelpie",
+      "dhole", "dingo", "coyote", "wolf",
+    ),
+    "cat" to setOf(
+      "cat", "kitten", "tabby", "persian", "siamese", "egyptian", "lynx", "cougar",
+      "cheetah", "leopard", "jaguar", "tiger", "lion",
+    ),
+    "bird" to setOf(
+      "bird", "robin", "jay", "magpie", "owl", "eagle", "hawk", "falcon", "vulture",
+      "duck", "goose", "swan", "parrot", "macaw", "flamingo", "penguin", "hummingbird",
+      "sparrow", "finch", "pelican", "heron", "stork", "crane", "pigeon", "dove",
+      "crow", "raven", "cockatoo", "toucan", "kingfisher", "peacock", "rooster", "hen",
+      "chickadee", "goldfinch", "junco", "bunting", "bulbul", "albatross", "gull",
+      "ostrich", "quail", "partridge", "pheasant", "lorikeet", "hornbill", "spoonbill",
+    ),
+    "horse" to setOf("horse", "pony", "stallion", "mare", "colt", "sorrel", "zebra", "donkey", "mule"),
+    "sheep" to setOf("sheep", "ram", "lamb", "bighorn", "goat", "ibex"),
+    "cow" to setOf("cow", "ox", "bull", "calf", "bison", "buffalo", "cattle"),
+    "bear" to setOf("bear", "grizzly", "panda", "koala", "sloth bear"),
+    "cup" to setOf("cup", "mug", "espresso", "coffee", "teacup", "goblet", "chalice", "beaker", "pitcher"),
+    "bottle" to setOf("bottle", "wine", "beer", "thermos", "flask", "jug", "carafe", "perfume", "canteen"),
+    "wine glass" to setOf("wine", "glass", "goblet", "champagne", "cocktail", "chalice"),
+    "bowl" to setOf("bowl", "soup", "ramen", "salad", "cereal", "dish", "plate", "wok", "mortar"),
+    "cake" to setOf("cake", "cupcake", "pastry", "bakery", "dessert", "pie", "tart", "brownie", "muffin", "cheesecake", "trifle"),
+    "pizza" to setOf("pizza", "flatbread", "pie"),
+    "sandwich" to setOf("sandwich", "burger", "cheeseburger", "hamburger", "hotdog", "hot dog", "sub", "bagel", "burrito", "taco", "panini", "toast"),
+    "potted plant" to setOf(
+      "plant", "flowerpot", "pot", "orchid", "bonsai", "cactus", "succulent", "fern",
+      "daisy", "rose", "sunflower", "tulip", "lily", "flower", "blossom", "leaf", "bouquet",
+    ),
+    "vase" to setOf("vase", "pitcher", "urn", "jar", "pottery", "flowerpot", "amphora"),
+    "car" to setOf(
+      "car", "sedan", "suv", "convertible", "coupe", "minivan", "jeep", "limousine",
+      "cab", "taxi", "racer", "hatchback", "wagon", "model t", "buggy", "automobile",
+    ),
+    "truck" to setOf("truck", "pickup", "van", "fire engine", "ambulance", "trailer", "tractor", "lorry"),
+    "boat" to setOf(
+      "boat", "yacht", "sailboat", "canoe", "kayak", "catamaran", "trimaran",
+      "gondola", "speedboat", "lifeboat", "schooner", "liner", "ship", "ferry", "yawl",
+    ),
+    "airplane" to setOf("airplane", "airliner", "jet", "warplane", "biplane", "plane", "aircraft"),
+    "clock" to setOf("clock", "watch", "stopwatch", "alarm", "sundial", "hourglass", "timer"),
+    "laptop" to setOf("laptop", "notebook", "computer", "macbook", "chromebook"),
+    "cell phone" to setOf("phone", "smartphone", "cellular", "iphone", "handset", "ipod"),
+    "smartphone" to setOf("phone", "smartphone", "cellular", "iphone", "handset", "ipod"),
+    "tv" to setOf("tv", "television", "monitor", "screen", "display"),
+    "television" to setOf("tv", "television", "monitor", "screen", "display"),
+    "keyboard" to setOf("keyboard", "typewriter", "keypad", "space bar"),
+  )
+
+  /**
+   * Returns `true` if [candidateLabel] (from ImageNet-1000) is a semantically compatible
+   * fine-grained refinement of the COCO object detection [cocoLabel].
+   */
+  fun isCompatibleVisionRefinement(cocoLabel: String, candidateLabel: String): Boolean {
+    val cocoLower = cocoLabel.trim().lowercase(Locale.US)
+    val candLower = candidateLabel.trim().lowercase(Locale.US)
+    if (cocoLower.isEmpty() || candLower.isEmpty()) return false
+    if (candLower == cocoLower || candLower.contains(cocoLower) || cocoLower.contains(candLower)) {
+      return true
+    }
+    val keywords = COCO_REFINEMENT_COMPATIBLE_KEYWORDS[cocoLower] ?: return false
+    return keywords.any { kw ->
+      candLower == kw || candLower.contains(kw)
+    }
+  }
+
+  /**
    * Runs a two-stage on-device MediaPipe Tasks Vision pipeline on [bitmap]:
    * 1. **Object Detection** (`models/efficientdet_lite2.tflite`, COCO 80 classes) for accurate
    *    neural-network bounding boxes and direct everyday object recognition, plus IoU-based
@@ -8434,8 +8653,17 @@ object CameraEngine {
         emptyList()
       }
 
-      // Stage 2 helper: MediaPipe EfficientNet-Lite2 Image Classifier (ImageNet 1,000 classes)
-      fun runFilteredClassifierOnBitmap(targetBmp: Bitmap): List<Pair<String, Pair<Float, Int>>> {
+      // Stage 2 helper: MediaPipe EfficientNet-Lite2 Image Classifier (ImageNet 1,000 classes).
+      // Single-image (Gallery) mode has no multi-frame temporal stabilization, so it requires
+      // stricter raw softmax scores to suppress ImageNet-1000 false positives.
+      val minRawDetectionScore = if (streamMode) 0.32f else 0.50f
+      val minRawStandaloneClassificationScore = if (streamMode) 0.22f else 0.48f
+      val minRawCropRefinementScore = if (streamMode) 0.22f else 0.44f
+
+      fun runFilteredClassifierOnBitmap(
+        targetBmp: Bitmap,
+        minRawScore: Float = minRawStandaloneClassificationScore,
+      ): List<Pair<String, Pair<Float, Int>>> {
         val classifier = imageClassifier ?: return emptyList()
         val (argbBmp, shouldRecycle) = toArgb8888ForMediaPipe(targetBmp)
         return try {
@@ -8446,6 +8674,7 @@ object CameraEngine {
           val categories = result?.classificationResult()?.classifications()?.firstOrNull()?.categories().orEmpty()
           val dedup = linkedMapOf<String, Pair<String, Pair<Float, Int>>>()
           for (cat in categories) {
+            if (cat.score() < minRawScore) continue
             val rawName = cat.displayName().takeIf { !it.isNullOrBlank() } ?: cat.categoryName().orEmpty()
             val normalizedLabel = normalizeAndFilterMlKitLabel(rawName) ?: continue
             val calibratedScore = calibrateMediaPipeClassificationScore(cat.score())
@@ -8497,10 +8726,11 @@ object CameraEngine {
         val box = CameraVisionBoundingBox(left, top, right, bottom).coerceNormalized()
         val isFullBleedBorder = box.area > 0.97f &&
           box.left <= 0.01f && box.top <= 0.01f && box.right >= 0.99f && box.bottom >= 0.99f
-        if (box.width < 0.04f || box.height < 0.04f || isFullBleedBorder) {
+        val topCategory = det.categories().maxByOrNull { it.score() }
+        val rawScore = topCategory?.score() ?: 0f
+        if (box.width < 0.04f || box.height < 0.04f || isFullBleedBorder || rawScore < minRawDetectionScore) {
           null
         } else {
-          val topCategory = det.categories().maxByOrNull { it.score() }
           val rawName = topCategory?.displayName()?.takeIf { it.isNotBlank() }
             ?: topCategory?.categoryName().orEmpty()
           val cleanLabel = normalizeAndFilterMlKitLabel(rawName)
@@ -8521,16 +8751,25 @@ object CameraEngine {
         }
       }.sortedByDescending { candidate ->
         val centerScore = computeCenterProximityScore(candidate.normBox)
-        val trackBonus = if (candidate.trackingId != null && candidate.trackingId in previousTagByTrackingId) 0.14f else 0f
-        centerScore * 0.50f +
-          candidate.normBox.area.coerceIn(0.04f, 0.70f) * centerScore * 0.30f +
-          candidate.detectedConfidence * 0.35f +
-          trackBonus
+        if (streamMode) {
+          val trackBonus = if (candidate.trackingId != null && candidate.trackingId in previousTagByTrackingId) 0.14f else 0f
+          centerScore * 0.50f +
+            candidate.normBox.area.coerceIn(0.04f, 0.70f) * centerScore * 0.30f +
+            candidate.detectedConfidence * 0.35f +
+            trackBonus
+        } else {
+          // Single-image (Gallery) mode: prioritize detection confidence & subject size rather than
+          // live-viewfinder center aiming so off-center subjects in photos are ranked accurately.
+          candidate.detectedConfidence * 0.65f +
+            candidate.normBox.area.coerceIn(0.04f, 0.70f) * 0.25f +
+            centerScore * 0.10f
+        }
       }
 
-      // Run full-frame EfficientNet-Lite2 when few/no COCO objects are found or in single-image mode
-      val fullFrameLabels = if (!streamMode || validObjectBoxes.size <= 1) {
-        runFilteredClassifierOnBitmap(oriented)
+      // Run full-frame EfficientNet-Lite2 only when no COCO objects were found (or <= 1 in live stream
+      // mode), avoiding unrelated ImageNet-1000 labels boosting/polluting already-detected COCO objects.
+      val fullFrameLabels = if (validObjectBoxes.isEmpty() || (streamMode && validObjectBoxes.size <= 1)) {
+        runFilteredClassifierOnBitmap(oriented, minRawScore = minRawStandaloneClassificationScore)
       } else {
         emptyList()
       }
@@ -8539,8 +8778,8 @@ object CameraEngine {
       val localizedTags = mutableListOf<CameraVisionTag>()
       val claimedLabelsLower = mutableSetOf<String>()
 
-      // Limit per-box crop classification in live stream mode to keep latency well under 120ms
-      val maxCropClassifications = if (streamMode) 2 else maxLabels.coerceAtLeast(1)
+      // Limit per-box crop classification to avoid latency spikes and noisy ImageNet overrides
+      val maxCropClassifications = if (streamMode) 2 else minOf(3, maxLabels.coerceAtLeast(1))
       var cropClassificationsRun = 0
 
       for (objCandidate in validObjectBoxes.take(maxLabels.coerceAtLeast(1))) {
@@ -8552,7 +8791,7 @@ object CameraEngine {
 
         val shouldRunCropClassifier = imageClassifier != null &&
           cropClassificationsRun < maxCropClassifications &&
-          (cocoLabel == null || cocoLower in REFINABLE_COCO_LABELS || cocoConf < 0.86f)
+          (cocoLabel == null || cocoLower in REFINABLE_COCO_LABELS || (streamMode && cocoConf < 0.86f))
 
         val cropLabels = if (shouldRunCropClassifier) {
           val cropRegion = computeContextualCropBounds(
@@ -8573,7 +8812,7 @@ object CameraEngine {
             if (cropBmp != null) {
               cropClassificationsRun++
               try {
-                runFilteredClassifierOnBitmap(cropBmp)
+                runFilteredClassifierOnBitmap(cropBmp, minRawScore = minRawCropRefinementScore)
               } finally {
                 if (cropBmp !== oriented && !cropBmp.isRecycled) {
                   cropBmp.recycle()
@@ -8600,7 +8839,7 @@ object CameraEngine {
           if (key in claimedLabelsLower) continue
           val cropConf = scoreAndIdx.first
           val fullMatch = fullFrameByKey[key]
-          val matchesCoco = cocoLower != null && (key == cocoLower || key.contains(cocoLower) || cocoLower.contains(key))
+          val matchesCoco = cocoLabel != null && isCompatibleVisionRefinement(cocoLabel, labelText)
           val prevBoxForLabel = previousBoxByLabel[key]
           val prevBoxIou = prevBoxForLabel?.let { objCandidate.normBox.intersectionOverUnion(it) } ?: 0f
           val matchesTrackedHistory = (prevTrackedKey != null && prevTrackedKey == key) || prevBoxIou >= 0.35f
@@ -8643,12 +8882,17 @@ object CameraEngine {
         } else {
           0f
         }
+        val cropCompatibleWithCoco = cocoLabel != null &&
+          bestCropLabel != null &&
+          isCompatibleVisionRefinement(cocoLabel, bestCropLabel)
 
-        // Prefer fine-grained EfficientNet-Lite2 label when COCO label is broad/refinable and
-        // EfficientNet is strongly confident, or when COCO had no unclaimed label.
+        // Prefer fine-grained EfficientNet-Lite2 label only when it is semantically compatible with
+        // a refinable COCO label (preventing unrelated ImageNet-1000 hallucinations from overwriting
+        // accurate COCO detections), or when COCO had no unclaimed label.
         if (bestCropLabel != null &&
           bestCropConfidence >= 0.84f &&
-          (!cocoUnclaimed || cocoLower in REFINABLE_COCO_LABELS || bestCropConfidence >= cocoBoostedConf + 0.05f)
+          ((cocoUnclaimed && cocoLower in REFINABLE_COCO_LABELS && cropCompatibleWithCoco) ||
+            (!cocoUnclaimed && (streamMode || bestCropConfidence >= 0.86f)))
         ) {
           bestLabel = bestCropLabel
           bestConfidence = bestCropConfidence
@@ -8657,7 +8901,11 @@ object CameraEngine {
           bestLabel = cocoLabel
           bestConfidence = cocoBoostedConf
           bestIndex = objCandidate.detectedIndex
-        } else if (bestCropLabel != null && bestCropConfidence >= VISION_HYSTERESIS_HOLD_CONFIDENCE) {
+        } else if (
+          bestCropLabel != null &&
+          (!cocoUnclaimed || cropCompatibleWithCoco) &&
+          bestCropConfidence >= (if (streamMode) VISION_HYSTERESIS_HOLD_CONFIDENCE else 0.86f)
+        ) {
           bestLabel = bestCropLabel
           bestConfidence = bestCropConfidence
           bestIndex = bestCropIndex
@@ -8695,6 +8943,8 @@ object CameraEngine {
       if (localizedTags.isEmpty()) {
         val foregroundContours = extractSalientRegionsFromBitmap(oriented, maxRegions = 3)
         cachedForegroundContours = foregroundContours
+        val salientMinConfidence = if (streamMode) VISION_HYSTERESIS_HOLD_CONFIDENCE else 0.87f
+        val fullFrameFallbackMinConfidence = if (streamMode) VISION_HYSTERESIS_HOLD_CONFIDENCE else 0.86f
 
         // Try classifying top 1–2 salient crops directly with EfficientNet-Lite2
         for (contour in foregroundContours.take(2)) {
@@ -8713,7 +8963,7 @@ object CameraEngine {
             }
             if (cropBmp != null) {
               val salientCropLabels = try {
-                runFilteredClassifierOnBitmap(cropBmp)
+                runFilteredClassifierOnBitmap(cropBmp, minRawScore = minRawStandaloneClassificationScore)
               } finally {
                 if (cropBmp !== oriented && !cropBmp.isRecycled) {
                   cropBmp.recycle()
@@ -8726,9 +8976,11 @@ object CameraEngine {
                   scoreAndIdx.first + computeVisionLabelSpecificityBonus(lbl) + fullBonus
                 }
               if (bestSalient != null) {
-                val boost = if (bestSalient.first.lowercase(Locale.US) in fullFrameByKey) 0.03f else 0f
+                val corroboratedByFullFrame = bestSalient.first.lowercase(Locale.US) in fullFrameByKey
+                val boost = if (corroboratedByFullFrame) 0.03f else 0f
                 val conf = (bestSalient.second.first + boost).coerceIn(0f, 0.99f)
-                if (conf >= VISION_HYSTERESIS_HOLD_CONFIDENCE) {
+                val requiredConf = if (corroboratedByFullFrame) effectiveThreshold else salientMinConfidence
+                if (conf >= requiredConf) {
                   claimedLabelsLower.add(bestSalient.first.lowercase(Locale.US))
                   localizedTags.add(
                     CameraVisionTag(
@@ -8756,7 +9008,7 @@ object CameraEngine {
               if (labelText.lowercase(Locale.US) !in claimedLabelsLower) {
                 val adjustedConfidence = (scoreAndIdx.first + minOf(0f, computeVisionLabelSpecificityBonus(labelText)))
                   .coerceIn(0f, 1f)
-                if (adjustedConfidence >= VISION_HYSTERESIS_HOLD_CONFIDENCE) {
+                if (adjustedConfidence >= fullFrameFallbackMinConfidence) {
                   val prevBox = previousBoxByLabel[labelText.lowercase(Locale.US)]
                   val chosenContour = if (remainingContours.isNotEmpty()) {
                     val best = if (prevBox != null) {

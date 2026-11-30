@@ -3501,7 +3501,7 @@ object GalleryEngine {
     }
   }
 
-  private const val GALLERY_INDEX_CACHE_SCHEMA_VERSION = 3
+  private const val GALLERY_INDEX_CACHE_SCHEMA_VERSION = 4
 
   /**
    * Ensures [cacheFile] has been loaded into the in-memory [photoIndexCache] at least once,
@@ -3818,6 +3818,39 @@ object GalleryEngine {
   }
 
   /**
+   * Returns `true` when [file] is clearly a screenshot, scan, receipt, or text-heavy document
+   * where running COCO/ImageNet visual object classification tends to hallucinate noisy labels
+   * (e.g. `"Web site"`, `"Monitor"`, `"Envelope"`, `"Scoreboard"`).
+   */
+  fun shouldSkipVisualTaggingForPhoto(
+    file: File,
+    ocrText: String,
+  ): Boolean {
+    val lowerName = file.name.lowercase(Locale.ROOT)
+    val lowerParent = file.parentFile?.name?.lowercase(Locale.ROOT).orEmpty()
+    if (lowerName.contains("screenshot") || lowerParent.contains("screenshot")) {
+      return true
+    }
+    if (lowerName.startsWith("scan_") || lowerName.startsWith("ocr_") || lowerParent.contains("scan")) {
+      return true
+    }
+    val trimmedOcr = ocrText.trim()
+    if (trimmedOcr.isEmpty()) return false
+    val lines = trimmedOcr.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val wordCount = trimmedOcr.split(Regex("\\s+")).count { token ->
+      token.any { it.isLetterOrDigit() }
+    }
+    if (wordCount >= 24 || (lines.size >= 4 && wordCount >= 12)) {
+      return true
+    }
+    val hasStrongReceiptKeywords = Regex(
+      """\b(receipt|subtotal|invoice|amount\s+due|total\s+paid|grand\s+total|sales\s+tax)\b""",
+      RegexOption.IGNORE_CASE,
+    ).containsMatchIn(trimmedOcr)
+    return hasStrongReceiptKeywords && lines.size >= 2
+  }
+
+  /**
    * Derives automatic smart tags for a gallery media [file] by combining:
    * 1. ML Kit visual scene/object labels ([imageLabels])
    * 2. Decoded QR code and 1D/2D barcode classifications ([scannedCodes])
@@ -3875,19 +3908,27 @@ object GalleryEngine {
 
     // 3. OCR Text & Document classification tags
     val trimmedOcr = ocrText.trim()
-    if (trimmedOcr.isNotEmpty()) {
+    val alphaNumCount = trimmedOcr.count { it.isLetterOrDigit() }
+    if (alphaNumCount >= 4) {
       tags.add("Text")
       val lowerOcr = trimmedOcr.lowercase(Locale.ROOT)
       val lines = trimmedOcr.lines().map { it.trim() }.filter { it.isNotEmpty() }
-      val wordCount = trimmedOcr.split(Regex("\\s+")).count { it.isNotEmpty() }
+      val wordCount = trimmedOcr.split(Regex("\\s+")).count { token ->
+        token.any { it.isLetterOrDigit() }
+      }
 
       val hasCurrencyAmount = Regex("""(\$|€|£)\s*\d+(\.\d{2})?""").containsMatchIn(trimmedOcr)
-      val hasReceiptKeywords = listOf("receipt", "subtotal", "total", "tax", "invoice", "amount due", "total paid")
-        .any { lowerOcr.contains(it) }
-      if (hasReceiptKeywords || (hasCurrencyAmount && lines.size >= 2)) {
+      val hasStrongReceiptKeywords = Regex(
+        """\b(receipt|subtotal|invoice|amount\s+due|total\s+paid|grand\s+total|sales\s+tax)\b""",
+        RegexOption.IGNORE_CASE,
+      ).containsMatchIn(trimmedOcr)
+      val hasTotalOrTaxWord = Regex("""\b(total|tax)\b""", RegexOption.IGNORE_CASE)
+        .containsMatchIn(trimmedOcr)
+
+      if (hasStrongReceiptKeywords || (hasCurrencyAmount && (hasTotalOrTaxWord || lines.size >= 3))) {
         tags.add("Receipt")
         tags.add("Document")
-      } else if (lines.size >= 3 || wordCount >= 10) {
+      } else if ((lines.size >= 4 && wordCount >= 12) || wordCount >= 24) {
         tags.add("Document")
       }
 
@@ -3899,7 +3940,11 @@ object GalleryEngine {
           line.startsWith("[x]", ignoreCase = true) ||
           Regex("""^\d+\.\s+.*""").matches(line)
       } >= 2
-      if (hasBulletOrNumberedLines || lowerOcr.contains("notes") || lowerOcr.contains("checklist")) {
+      val hasNotesHeader = Regex(
+        """\b(meeting\s+notes|checklist|to-do|todo)\b|^\s*notes\s*:""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
+      ).containsMatchIn(trimmedOcr)
+      if (hasBulletOrNumberedLines || hasNotesHeader) {
         tags.add("Notes")
       }
 
@@ -4028,8 +4073,11 @@ object GalleryEngine {
 
     ensureActive()
 
-    // 5. Run MediaPipe EfficientDet-Lite2 + EfficientNet-Lite2 (single-image mode) for specific object tags & real bounding boxes
-    val mlKitVisionResult = if (bitmap != null && bitmap.width > 16 && bitmap.height > 16) {
+    // 5. Run MediaPipe EfficientDet-Lite2 + EfficientNet-Lite2 (single-image mode) for specific object tags & real bounding boxes.
+    // Skip visual object classification on screenshots and text-heavy documents/receipts, where
+    // COCO/ImageNet models frequently hallucinate noisy tags like "Web site", "Monitor", or "Menu".
+    val shouldRunVisualObjectTagging = !shouldSkipVisualTaggingForPhoto(file = file, ocrText = finalOcrText)
+    val mlKitVisionResult = if (shouldRunVisualObjectTagging && bitmap != null && bitmap.width > 16 && bitmap.height > 16) {
       CameraEngine.recognizeVisionTagsFromBitmapWithMlKit(
         bitmap = bitmap,
         confidenceThreshold = DEFAULT_ML_KIT_LABEL_CONFIDENCE_THRESHOLD,

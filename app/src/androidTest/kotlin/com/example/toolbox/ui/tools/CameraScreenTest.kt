@@ -506,4 +506,45 @@ class CameraScreenTest {
     composeTestRule.onNodeWithTag("camera_focus_indicator").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_smart_af_indicator").assertIsDisplayed()
   }
+
+  @Test
+  fun cameraScreen_rotatesVisionLabelsAndReticleHexPillWhenHeldHorizontally() {
+    composeTestRule.setContent {
+      ToolboxTheme {
+        CameraScreen(
+          initialDirectory = tempCameraDir,
+          initialCaptureMode = CameraCaptureMode.VISION,
+          deviceOrientationOverride = 270,
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Trigger Vision capture to display bounding box labels while held horizontally (270° -> +90° UI rotation)
+    composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
+    composeTestRule.waitForIdle()
+
+    val plantBounds = composeTestRule.onNodeWithTag("vision_box_badge_Plant").fetchSemanticsNode().boundsInRoot
+    val leafBounds = composeTestRule.onNodeWithTag("vision_box_badge_Leaf").fetchSemanticsNode().boundsInRoot
+    val flowerpotBounds = composeTestRule.onNodeWithTag("vision_box_badge_Flowerpot").fetchSemanticsNode().boundsInRoot
+
+    // Rotated 90° on the portrait-locked screen means height > width in root coordinates (horizontal to the user)
+    assertTrue("Plant badge should be rotated horizontally for landscape holding", plantBounds.height > plantBounds.width)
+    assertTrue("Leaf badge should be rotated horizontally for landscape holding", leafBounds.height > leafBounds.width)
+    assertTrue("Flowerpot badge should be rotated horizontally for landscape holding", flowerpotBounds.height > flowerpotBounds.width)
+    assertFalse(plantBounds.overlaps(leafBounds))
+    assertFalse(plantBounds.overlaps(flowerpotBounds))
+    assertFalse(leafBounds.overlaps(flowerpotBounds))
+
+    // Tap viewfinder center to place manual focus reticle and verify the hex color pill rotated to the physical bottom (screen left at +90°)
+    composeTestRule.onNodeWithTag("camera_viewfinder_box").performClick()
+    composeTestRule.waitForIdle()
+    val viewfinderBounds = composeTestRule.onNodeWithTag("camera_viewfinder_box").fetchSemanticsNode().boundsInRoot
+    val hexPillBounds = composeTestRule.onNodeWithTag("camera_focus_color_pill").fetchSemanticsNode().boundsInRoot
+    assertTrue("Reticle hex pill should be rotated horizontally for landscape holding", hexPillBounds.height > hexPillBounds.width)
+    assertTrue(
+      "Reticle hex pill should sit on the physical bottom (left of center at 270° device orientation)",
+      hexPillBounds.center.x < viewfinderBounds.center.x,
+    )
+  }
 }

@@ -219,6 +219,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -233,7 +234,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -722,15 +725,17 @@ fun CameraScreen(
     }
   }
 
-  var iconRotationTargetDegrees by remember { mutableFloatStateOf(0f) }
-  LaunchedEffect(effectiveDeviceOrientationDegrees) {
-    val desiredSnapped = CameraEngine.computeUiIconRotationDegrees(
+  val snappedUiRotationDegrees = remember(effectiveDeviceOrientationDegrees) {
+    CameraEngine.computeUiIconRotationDegrees(
       deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
       displayRotationDegrees = currentDisplayRotationDegrees(),
     )
+  }
+  var iconRotationTargetDegrees by remember { mutableFloatStateOf(snappedUiRotationDegrees.toFloat()) }
+  LaunchedEffect(snappedUiRotationDegrees) {
     iconRotationTargetDegrees = CameraEngine.computeShortestRotationTarget(
       currentAnimatedDegrees = iconRotationTargetDegrees,
-      targetSnappedDegrees = desiredSnapped,
+      targetSnappedDegrees = snappedUiRotationDegrees,
     )
   }
   val iconRotationDegrees by animateFloatAsState(
@@ -2251,6 +2256,8 @@ fun CameraScreen(
           VisionReticleOverlayCanvas(
             visionResult = latestVisionResult,
             topInset = reticleTopInset,
+            labelRotationDegrees = iconRotationDegrees,
+            snappedLabelRotationDegrees = snappedUiRotationDegrees,
             modifier = Modifier
               .fillMaxSize()
               .testTag("camera_vision_reticle_overlay"),
@@ -2339,6 +2346,7 @@ fun CameraScreen(
         lensFacing = lensFacing,
         colorFilter = colorFilter,
         exposureEv = exposureEv,
+        iconRotationDegreesProvider = { iconRotationDegrees },
         onOpenColorInColorsTool = { hex -> openColorInColorsTool(hex) },
       )
     }
@@ -5505,6 +5513,8 @@ private fun VisionReticleOverlayCanvas(
   visionResult: CameraVisionAnalysisResult?,
   modifier: Modifier = Modifier,
   topInset: Dp = 16.dp,
+  labelRotationDegrees: Float = 0f,
+  snappedLabelRotationDegrees: Int = 0,
 ) {
   val targetTags = remember(visionResult) {
     CameraEngine.suppressOverlappingVisionTags(
@@ -5731,7 +5741,17 @@ private fun VisionReticleOverlayCanvas(
 
     // Attached Label + Confidence Percentage Pills on each colored bounding box
     if (visibleTags.isNotEmpty()) {
-      val labelPlacements = remember(visibleTags, stageW, stageH, usableTop, usableBottom, density) {
+      val edgeMarginPx = with(density) { 12.dp.toPx() }
+      val isQuarterTurn = snappedLabelRotationDegrees == 90 || snappedLabelRotationDegrees == 270
+      val labelPlacements = remember(
+        visibleTags,
+        stageW,
+        stageH,
+        usableTop,
+        usableBottom,
+        density,
+        snappedLabelRotationDegrees,
+      ) {
         CameraEngine.computeNonOverlappingVisionLabelPlacements(
           tags = visibleTags,
           stageWidthPx = stageW,
@@ -5742,8 +5762,9 @@ private fun VisionReticleOverlayCanvas(
           badgeHeightPx = with(density) { 26.dp.toPx() },
           insetPx = with(density) { 6.dp.toPx() },
           collisionPaddingPx = with(density) { 4.dp.toPx() },
-          edgeMarginPx = with(density) { 12.dp.toPx() },
+          edgeMarginPx = edgeMarginPx,
           stageHeightPx = stageH,
+          labelRotationDegrees = snappedLabelRotationDegrees,
         )
       }
       Box(
@@ -5757,6 +5778,9 @@ private fun VisionReticleOverlayCanvas(
           val borderColor = boxStrokeColors[colorSlot % boxStrokeColors.size]
           val containerColor = badgeContainerColors[colorSlot % badgeContainerColors.size]
           val contentColor = badgeContentColors[colorSlot % badgeContentColors.size]
+          var measuredBadgeSize by remember(tag.label, tag.confidencePercent) {
+            mutableStateOf(IntSize.Zero)
+          }
 
           Surface(
             shape = RoundedCornerShape(8.dp),
@@ -5764,12 +5788,39 @@ private fun VisionReticleOverlayCanvas(
             border = BorderStroke(1.5.dp, borderColor),
             tonalElevation = 3.dp,
             modifier = Modifier
+              .onSizeChanged { measuredBadgeSize = it }
               .offset {
+                val badgeW = if (measuredBadgeSize.width > 0) {
+                  measuredBadgeSize.width.toFloat()
+                } else {
+                  if (isQuarterTurn) placement.heightPx else placement.widthPx
+                }
+                val badgeH = if (measuredBadgeSize.height > 0) {
+                  measuredBadgeSize.height.toFloat()
+                } else {
+                  if (isQuarterTurn) placement.widthPx else placement.heightPx
+                }
+                val centerX = (placement.leftPx + placement.rightPx) * 0.5f
+                val centerY = (placement.topPx + placement.bottomPx) * 0.5f
+                val rad = Math.toRadians(labelRotationDegrees.toDouble())
+                val cosA = abs(cos(rad)).toFloat()
+                val sinA = abs(sin(rad)).toFloat()
+                val halfVisW = (badgeW * cosA + badgeH * sinA) * 0.5f
+                val halfVisH = (badgeW * sinA + badgeH * cosA) * 0.5f
+                val clampedCenterX = centerX.coerceIn(
+                  edgeMarginPx + halfVisW,
+                  (stageW - edgeMarginPx - halfVisW).coerceAtLeast(edgeMarginPx + halfVisW),
+                )
+                val clampedCenterY = centerY.coerceIn(
+                  usableTop + halfVisH,
+                  (usableBottom - halfVisH).coerceAtLeast(usableTop + halfVisH),
+                )
                 IntOffset(
-                  x = placement.leftPx.roundToInt(),
-                  y = placement.topPx.roundToInt(),
+                  x = (clampedCenterX - badgeW * 0.5f).roundToInt(),
+                  y = (clampedCenterY - badgeH * 0.5f).roundToInt(),
                 )
               }
+              .graphicsLayer { rotationZ = labelRotationDegrees }
               .testTag("vision_box_badge_${tag.label}"),
           ) {
             Row(
@@ -6682,6 +6733,7 @@ private fun CameraFocusReticleOverlay(
   lensFacing: CameraLensFacing,
   colorFilter: CameraColorFilter,
   exposureEv: Float,
+  iconRotationDegreesProvider: () -> Float = { 0f },
   onOpenColorInColorsTool: (String) -> Unit,
 ) {
   val density = LocalDensity.current
@@ -6710,12 +6762,12 @@ private fun CameraFocusReticleOverlay(
         focusRingColor
       }
     }
-    var measuredPillWidthPx by remember { mutableIntStateOf(0) }
+    var measuredPillSizePx by remember { mutableStateOf(IntSize.Zero) }
     val radiusPx = with(density) { 32.dp.toPx() }
     val gapPx = with(density) { 6.dp.toPx() }
     val edgeMarginPx = with(density) { 8.dp.toPx() }
     val fallbackPillWidthPx = with(density) { 86.dp.toPx() }
-    val pillBottomGuardPx = with(density) { 36.dp.toPx() }
+    val fallbackPillHeightPx = with(density) { 28.dp.toPx() }
     val strokeWidthPx = with(density) { 2.dp.toPx() }
     val centerDotRadiusPx = with(density) { 4.dp.toPx() }
 
@@ -6746,32 +6798,38 @@ private fun CameraFocusReticleOverlay(
         )
       }
 
-      // Hex Color Pill below the auto-focus circle
+      // Hex Color Pill orbiting to the physical bottom of the auto-focus circle
       val focusPillShape = if (currentHexagonIconButtons()) HorizontalHexagonShape else CircleShape
       Surface(
         shape = focusPillShape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f),
         border = BorderStroke(1.dp, swatchColor.copy(alpha = 0.65f)),
         modifier = Modifier
-          .onSizeChanged { measuredPillWidthPx = it.width }
+          .onSizeChanged { measuredPillSizePx = it }
           .offset {
             val point = focusPointNormalized ?: smartAutoFocusPointProvider() ?: Offset(0.5f, 0.5f)
             val cx = boxW * point.x
             val cy = boxH * point.y
-            val effectivePillW = if (measuredPillWidthPx > 0) measuredPillWidthPx.toFloat() else fallbackPillWidthPx
-            val pillLeftPx = (cx - effectivePillW / 2f).coerceIn(
-              edgeMarginPx,
-              (boxW - effectivePillW - edgeMarginPx).coerceAtLeast(edgeMarginPx),
-            )
-            val pillTopPx = (cy + radiusPx + gapPx).coerceIn(
-              edgeMarginPx,
-              (boxH - pillBottomGuardPx).coerceAtLeast(edgeMarginPx),
+            val effectivePillW = if (measuredPillSizePx.width > 0) measuredPillSizePx.width.toFloat() else fallbackPillWidthPx
+            val effectivePillH = if (measuredPillSizePx.height > 0) measuredPillSizePx.height.toFloat() else fallbackPillHeightPx
+            val pillPlacement = CameraEngine.computeFocusReticleColorPillPlacement(
+              centerXPx = cx,
+              centerYPx = cy,
+              reticleRadiusPx = radiusPx,
+              gapPx = gapPx,
+              pillWidthPx = effectivePillW,
+              pillHeightPx = effectivePillH,
+              stageWidthPx = boxW,
+              stageHeightPx = boxH,
+              edgeMarginPx = edgeMarginPx,
+              rotationDegrees = iconRotationDegreesProvider(),
             )
             IntOffset(
-              x = pillLeftPx.roundToInt(),
-              y = pillTopPx.roundToInt(),
+              x = pillPlacement.leftPx.roundToInt(),
+              y = pillPlacement.topPx.roundToInt(),
             )
           }
+          .graphicsLayer { rotationZ = iconRotationDegreesProvider() }
           .clip(focusPillShape)
           .clickable { onOpenColorInColorsTool(activeHex) }
           .testTag("camera_focus_color_pill"),
