@@ -135,7 +135,7 @@ ToolboxTopBar(
 ---
 
 ### 5.2 Dialog Design Pattern vs. Full-Screen Drill-Down Views
-- **When to Use a Full-Screen View (`ToolboxTopBar` + `onNavigateBack` + `BackHandler`)**: Any multi-field editor or creation form (2+ inputs or multiline textareas), interactive reader/checklist, code/text/image previewer, tabbed inspector, folder/app/device browser, or searchable reference catalog **must be rendered as a full-screen view** (`Column(Modifier.fillMaxSize().toolboxScreenBackground(...).imePadding())` with `ToolboxTopBar(onNavigateBack = ...)`), never stuffed inside a scrollable `AlertDialog` or cramped modal box.
+- **When to Use a Full-Screen View (`ToolboxTopBar` + `onNavigateBack` + `BackHandler`)**: Any multi-field editor or creation form (2+ inputs or multiline textareas), interactive reader/checklist, code/text/image previewer, tabbed inspector, folder/app/device browser, or searchable reference catalog **must be rendered as a full-screen view** (`Column(Modifier.fillMaxSize().toolboxScreenBackground(...).imePadding())` with `ToolboxTopBar(onNavigateBack = ...)`), never stuffed inside a scrollable `AlertDialog` or cramped modal box. Place primary confirm/save/commit actions as `36.dp` `IconButton`s (`20.dp` `primary`-tinted icons when enabled, `onSurfaceVariant.copy(alpha = 0.38f)` when disabled) in `ToolboxTopBar.actions` and rely on `onNavigateBack` for cancel/close — **never** add a bottom Cancel/Save `Surface` action bar.
 - **When to Use a Modal Dialog (`AlertDialog`)**: Reserve `AlertDialog` strictly for lightweight, atomic single-field prompts (e.g., Rename, New Folder, Unlock Password) and concise destructive/discard confirmations.
 
 Dialogs must not be bare or plain. They must feature:

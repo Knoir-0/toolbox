@@ -12,18 +12,18 @@ import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifier as MediaPipeImageClassifier
+import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector as MediaPipeObjectDetector
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.label.ImageLabeler
-import com.google.mlkit.vision.label.ImageLabeling
-import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
-import com.google.mlkit.vision.objects.DetectedObject
-import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.ObjectDetector
-import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.google.mlkit.vision.text.Text as MlKitText
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
@@ -148,6 +148,22 @@ const val STICKY_AF_SWITCH_HYSTERESIS_MARGIN = 0.20f
  * when detections momentarily drop out between frames.
  */
 const val STICKY_AF_DROPOUT_HOLD_DURATION_MS = 1800L
+
+/**
+ * One-Euro adaptive low-pass filter defaults for smoothing raw ML Kit bounding-box centers
+ * before feeding them into [CameraEngine.stepStickyAutofocusTrajectory].
+ */
+const val STICKY_AF_ONE_EURO_MIN_CUTOFF_HZ = 1.4f
+const val STICKY_AF_ONE_EURO_BETA = 2.8f
+const val STICKY_AF_ONE_EURO_DERIVATIVE_CUTOFF_HZ = 1.0f
+
+/**
+ * Minimum interval (`220ms`) and destination shift (`0.028f` normalized units) between
+ * hardware Camera2 `CONTROL_AF_REGIONS` repeating-request updates during continuous Smart AF,
+ * preventing 60/120 Hz reticle frames from thrashing the HAL's 3A convergence loop.
+ */
+const val STICKY_AF_HARDWARE_MIN_INTERVAL_MS = 220L
+const val STICKY_AF_HARDWARE_MIN_DELTA_NORM = 0.028f
 
 val CAMERA_ZOOM_PRESETS: List<Float> = listOf(1.0f, 2.0f, 3.0f, 5.0f)
 
@@ -322,6 +338,7 @@ data class CameraSmartFocusTarget(
   val lockStrength: Float = 1.0f,
   val missedDetectionFrames: Int = 0,
   val cornerPath: CameraAutofocusCornerPath? = null,
+  val tangentialAccelNormPerSecSq: Float = 0f,
 ) {
   val clampedX: Float get() = (if (normX.isFinite()) normX else 0.5f).coerceIn(0.08f, 0.92f)
   val clampedY: Float get() = (if (normY.isFinite()) normY else 0.5f).coerceIn(0.08f, 0.92f)
@@ -351,6 +368,19 @@ data class CameraSmartFocusTarget(
       CameraFocusSource.CONTINUOUS_AUTO -> "AF"
     }
 }
+
+/**
+ * Persistent state for the 2D One-Euro adaptive low-pass filter used to damp ML Kit
+ * bounding-box jitter while remaining responsive to fast subject movement.
+ */
+data class CameraAutofocusOneEuroState(
+  val filteredX: Float,
+  val filteredY: Float,
+  val filteredDx: Float = 0f,
+  val filteredDy: Float = 0f,
+  val trackingId: Int? = null,
+  val lastTimestampMs: Long = 0L,
+)
 
 /**
  * Sensor-array pixel coordinates (`left`, `top`, `right`, `bottom`) and metering weight (`1..1000`)
@@ -1102,6 +1132,16 @@ data class CameraScannedDocument(
 ) {
   val bodyContent: String get() = body
   val timestampFormatted: String get() = FileManagerEngine.formatTimestamp(scannedAtMs)
+}
+
+/**
+ * Execution profile for on-device ML Kit OCR in [CameraEngine.recognizeTextFromBitmapWithMlKit].
+ */
+enum class OcrRecognitionMode {
+  /** Fast pass with selective deskew & sharpening for real-time live camera preview. */
+  LIVE_FAST,
+  /** Full adaptive multi-pass (deskew, contrast/sharpen, 90°/180°/270° & ±25° tilt recovery). */
+  ADAPTIVE_FULL,
 }
 
 /**
@@ -6248,50 +6288,136 @@ object CameraEngine {
     }
   }
 
+  const val MEDIAPIPE_OBJECT_DETECTOR_ASSET_PATH = "models/efficientdet_lite2.tflite"
+  const val MEDIAPIPE_IMAGE_CLASSIFIER_ASSET_PATH = "models/efficientnet_lite2.tflite"
+
   private val mlKitClientLock = Any()
+  private val mediaPipeDetectorLock = Any()
+  private val mediaPipeClassifierLock = Any()
+  private val nextSyntheticTrackingId = java.util.concurrent.atomic.AtomicInteger(1)
 
   @Volatile
-  private var cachedStreamObjectDetector: ObjectDetector? = null
+  private var visionApplicationContext: Context? = null
 
   @Volatile
-  private var cachedSingleImageObjectDetector: ObjectDetector? = null
+  private var cachedMediaPipeObjectDetector: MediaPipeObjectDetector? = null
 
   @Volatile
-  private var cachedSharedImageLabeler: ImageLabeler? = null
+  private var cachedMediaPipeImageClassifier: MediaPipeImageClassifier? = null
 
   @Volatile
   private var cachedSharedTextRecognizer: TextRecognizer? = null
 
-  private fun getOrCreateObjectDetector(streamMode: Boolean): ObjectDetector {
-    return synchronized(mlKitClientLock) {
-      if (streamMode) {
-        cachedStreamObjectDetector ?: ObjectDetection.getClient(
-          ObjectDetectorOptions.Builder()
-            .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
-            .enableMultipleObjects()
-            .enableClassification()
-            .build()
-        ).also { cachedStreamObjectDetector = it }
-      } else {
-        cachedSingleImageObjectDetector ?: ObjectDetection.getClient(
-          ObjectDetectorOptions.Builder()
-            .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
-            .enableMultipleObjects()
-            .enableClassification()
-            .build()
-        ).also { cachedSingleImageObjectDetector = it }
+  /**
+   * Stores an application [Context] so on-device MediaPipe vision models (`efficientdet_lite2.tflite`
+   * and `efficientnet_lite2.tflite`) can be loaded lazily from `assets/models/`.
+   */
+  fun initializeVisionContext(context: Context) {
+    visionApplicationContext = context.applicationContext ?: context
+  }
+
+  private fun resolveVisionContext(context: Context?): Context? {
+    val resolved = context?.applicationContext ?: context ?: visionApplicationContext
+    if (resolved != null && visionApplicationContext == null) {
+      visionApplicationContext = resolved
+    }
+    return resolved
+  }
+
+  private fun getOrCreateMediaPipeObjectDetector(context: Context?): MediaPipeObjectDetector? {
+    val appCtx = resolveVisionContext(context) ?: return null
+    return synchronized(mediaPipeDetectorLock) {
+      cachedMediaPipeObjectDetector ?: try {
+        val baseOptions = BaseOptions.builder()
+          .setModelAssetPath(MEDIAPIPE_OBJECT_DETECTOR_ASSET_PATH)
+          .setDelegate(Delegate.CPU)
+          .build()
+        val options = MediaPipeObjectDetector.ObjectDetectorOptions.builder()
+          .setBaseOptions(baseOptions)
+          .setRunningMode(RunningMode.IMAGE)
+          .setMaxResults(8)
+          .setScoreThreshold(0.32f)
+          .build()
+        MediaPipeObjectDetector.createFromOptions(appCtx, options).also {
+          cachedMediaPipeObjectDetector = it
+        }
+      } catch (_: Throwable) {
+        null
       }
     }
   }
 
-  private fun getOrCreateSharedImageLabeler(): ImageLabeler {
-    return synchronized(mlKitClientLock) {
-      cachedSharedImageLabeler ?: ImageLabeling.getClient(
-        ImageLabelerOptions.Builder()
-          .setConfidenceThreshold(0.45f)
+  private fun getOrCreateMediaPipeImageClassifier(context: Context?): MediaPipeImageClassifier? {
+    val appCtx = resolveVisionContext(context) ?: return null
+    return synchronized(mediaPipeClassifierLock) {
+      cachedMediaPipeImageClassifier ?: try {
+        val baseOptions = BaseOptions.builder()
+          .setModelAssetPath(MEDIAPIPE_IMAGE_CLASSIFIER_ASSET_PATH)
+          .setDelegate(Delegate.CPU)
           .build()
-      ).also { cachedSharedImageLabeler = it }
+        val options = MediaPipeImageClassifier.ImageClassifierOptions.builder()
+          .setBaseOptions(baseOptions)
+          .setRunningMode(RunningMode.IMAGE)
+          .setMaxResults(8)
+          .setScoreThreshold(0.22f)
+          .build()
+        MediaPipeImageClassifier.createFromOptions(appCtx, options).also {
+          cachedMediaPipeImageClassifier = it
+        }
+      } catch (_: Throwable) {
+        null
+      }
     }
+  }
+
+  private fun toArgb8888ForMediaPipe(bitmap: Bitmap): Pair<Bitmap, Boolean> {
+    return if (bitmap.config == Bitmap.Config.ARGB_8888) {
+      bitmap to false
+    } else {
+      val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+      if (converted != null) converted to true else bitmap to false
+    }
+  }
+
+  /**
+   * Calibrates raw EfficientDet-Lite2 COCO detection scores (`0.32..0.95`) onto Toolbox's
+   * unified `[0, 1]` confidence scale so genuine detections (`>= 0.46`) cleanly cross
+   * [MIN_VISION_CONFIDENCE_THRESHOLD] (`0.80`) while weak false positives stay below it.
+   */
+  fun calibrateMediaPipeDetectionScore(rawScore: Float): Float {
+    if (!rawScore.isFinite() || rawScore < 0.32f) return 0f
+    val t = ((rawScore - 0.32f) / 0.58f).coerceIn(0f, 1f)
+    return (0.74f + t * 0.25f).coerceIn(0f, 0.99f)
+  }
+
+  /**
+   * Calibrates raw EfficientNet-Lite2 1,000-class ImageNet softmax probabilities (`0.22..0.90`)
+   * onto Toolbox's unified `[0, 1]` confidence scale so strong top-1 predictions (`>= 0.37`)
+   * cleanly cross [MIN_VISION_CONFIDENCE_THRESHOLD] (`0.80`).
+   */
+  fun calibrateMediaPipeClassificationScore(rawScore: Float): Float {
+    if (!rawScore.isFinite() || rawScore < 0.22f) return 0f
+    val t = ((rawScore - 0.22f) / 0.62f).coerceIn(0f, 1f)
+    return (0.74f + t * 0.25f).coerceIn(0f, 0.99f)
+  }
+
+  private fun assignSyntheticTrackingId(
+    box: CameraVisionBoundingBox,
+    previousTrackedBoxes: List<Pair<Int, CameraVisionBoundingBox>>,
+    claimedTrackIds: MutableSet<Int>,
+  ): Int {
+    val bestMatch = previousTrackedBoxes
+      .filter { (id, _) -> id !in claimedTrackIds }
+      .map { (id, prevBox) -> id to box.intersectionOverUnion(prevBox) }
+      .filter { (_, iou) -> iou >= 0.30f }
+      .maxByOrNull { (_, iou) -> iou }
+    if (bestMatch != null) {
+      claimedTrackIds.add(bestMatch.first)
+      return bestMatch.first
+    }
+    val freshId = nextSyntheticTrackingId.getAndIncrement()
+    claimedTrackIds.add(freshId)
+    return freshId
   }
 
   private fun getOrCreateSharedTextRecognizer(): TextRecognizer {
@@ -6358,79 +6484,658 @@ object CameraEngine {
     }
   }
 
+  internal data class OcrPassCandidate(
+    val document: CameraScannedDocument,
+    val avgConfidence: Float?,
+    val medianLineAngleDeg: Float?,
+    val score: Float,
+  )
+
+  private const val OCR_STRONG_SCORE_THRESHOLD = 18f
+  private const val OCR_SHARPEN_CONFIDENCE_THRESHOLD = 0.80f
+  private const val OCR_LOW_SHARPNESS_THRESHOLD = 75f
+  private const val OCR_MIN_DESKEW_DEGREES = 5.5f
+  private const val OCR_MAX_DESKEW_DEGREES = 45f
+
+  /**
+   * Scores an OCR candidate by combining meaningful word count, alphanumeric cleanliness,
+   * character volume, and ML Kit recognition confidence (when available).
+   */
+  fun scoreOcrCandidate(
+    rawText: String,
+    wordCount: Int,
+    avgConfidence: Float? = null,
+  ): Float {
+    val trimmed = rawText.trim()
+    if (trimmed.isEmpty()) return 0f
+    var alnumChars = 0
+    var nonSpaceChars = 0
+    for (ch in trimmed) {
+      if (!ch.isWhitespace()) {
+        nonSpaceChars++
+        if (ch.isLetterOrDigit()) alnumChars++
+      }
+    }
+    if (nonSpaceChars == 0) return 0f
+
+    val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val meaningfulWords = tokens.count { token ->
+      var letters = 0
+      var digits = 0
+      for (ch in token) {
+        if (ch.isLetter()) letters++ else if (ch.isDigit()) digits++
+      }
+      (letters + digits) >= 2 && (letters >= 1 || digits >= 2)
+    }
+    val effectiveWordCount = maxOf(wordCount, tokens.size)
+    val shortWords = (effectiveWordCount - meaningfulWords).coerceAtLeast(0)
+
+    val cleanRatio = alnumChars.toFloat() / nonSpaceChars.toFloat()
+    val validWordScore = meaningfulWords * 3.0f
+    val shortWordScore = shortWords * 0.6f
+    val charScore = alnumChars.coerceAtMost(2000) * 0.25f
+
+    val confidenceMultiplier = if (avgConfidence != null && avgConfidence.isFinite()) {
+      0.55f + 0.65f * avgConfidence.coerceIn(0f, 1f)
+    } else {
+      1.0f
+    }
+    val cleanlinessMultiplier = if (cleanRatio < 0.45f) {
+      0.40f + cleanRatio
+    } else {
+      0.75f + 0.25f * cleanRatio
+    }
+    return ((validWordScore + shortWordScore + charScore) * confidenceMultiplier * cleanlinessMultiplier)
+      .coerceAtLeast(0f)
+  }
+
+  /**
+   * Computes the median line tilt angle (in degrees) from ML Kit [Text.Line.angle] values when
+   * lines exhibit a consistent non-trivial skew (`5.5°..45°`). Returns `null` if text is already
+   * nearly horizontal or no consistent tilt is present.
+   */
+  fun computeDominantLineSkewDegrees(lineAnglesDegrees: List<Float>): Float? {
+    val tilted = lineAnglesDegrees
+      .filter { it.isFinite() && abs(it) in OCR_MIN_DESKEW_DEGREES..OCR_MAX_DESKEW_DEGREES }
+      .sorted()
+    if (tilted.isEmpty()) return null
+    val mid = tilted.size / 2
+    val median = if (tilted.size % 2 == 1) {
+      tilted[mid]
+    } else {
+      (tilted[mid - 1] + tilted[mid]) * 0.5f
+    }
+    return median.takeIf { abs(it) >= OCR_MIN_DESKEW_DEGREES }
+  }
+
+  /**
+   * Estimates image sharpness via the variance of a discrete 4-neighbor Laplacian over a strided
+   * luminance grid. Higher values indicate crisper edges; blurry/out-of-focus frames score low.
+   */
+  fun estimateImageSharpnessFromPixels(
+    pixels: IntArray,
+    width: Int,
+    height: Int,
+  ): Float {
+    if (width < 8 || height < 8 || pixels.size < width * height) return 0f
+    val step = maxOf(1, maxOf(width, height) / 160)
+    var sum = 0.0
+    var sumSq = 0.0
+    var count = 0
+
+    fun luma(argb: Int): Int {
+      val r = (argb ushr 16) and 0xFF
+      val g = (argb ushr 8) and 0xFF
+      val b = argb and 0xFF
+      return (77 * r + 150 * g + 29 * b) ushr 8
+    }
+
+    var y = step
+    while (y < height - step) {
+      val rowOffset = y * width
+      val prevRowOffset = (y - step) * width
+      val nextRowOffset = (y + step) * width
+      var x = step
+      while (x < width - step) {
+        val c = luma(pixels[rowOffset + x])
+        val l = luma(pixels[rowOffset + x - step])
+        val r = luma(pixels[rowOffset + x + step])
+        val t = luma(pixels[prevRowOffset + x])
+        val b = luma(pixels[nextRowOffset + x])
+        val lap = (4 * c - l - r - t - b).toDouble()
+        sum += lap
+        sumSq += lap * lap
+        count++
+        x += step
+      }
+      y += step
+    }
+    if (count == 0) return 0f
+    val mean = sum / count
+    return ((sumSq / count) - mean * mean).coerceAtLeast(0.0).toFloat()
+  }
+
+  /**
+   * Low-allocation sharpness estimator for an Android [Bitmap] using 3 row buffers at a time.
+   */
+  fun estimateBitmapSharpness(bitmap: Bitmap): Float {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w < 8 || h < 8) return 0f
+    return try {
+      val step = maxOf(1, maxOf(w, h) / 160)
+      val prevRow = IntArray(w)
+      val currRow = IntArray(w)
+      val nextRow = IntArray(w)
+      var sum = 0.0
+      var sumSq = 0.0
+      var count = 0
+
+      fun luma(argb: Int): Int {
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        return (77 * r + 150 * g + 29 * b) ushr 8
+      }
+
+      var y = step
+      while (y < h - step) {
+        bitmap.getPixels(prevRow, 0, w, 0, y - step, w, 1)
+        bitmap.getPixels(currRow, 0, w, 0, y, w, 1)
+        bitmap.getPixels(nextRow, 0, w, 0, y + step, w, 1)
+        var x = step
+        while (x < w - step) {
+          val c = luma(currRow[x])
+          val l = luma(currRow[x - step])
+          val r = luma(currRow[x + step])
+          val t = luma(prevRow[x])
+          val b = luma(nextRow[x])
+          val lap = (4 * c - l - r - t - b).toDouble()
+          sum += lap
+          sumSq += lap * lap
+          count++
+          x += step
+        }
+        y += step
+      }
+      if (count == 0) 0f else ((sumSq / count) - (sum / count).let { it * it }).coerceAtLeast(0.0).toFloat()
+    } catch (_: Throwable) {
+      0f
+    }
+  }
+
+  /**
+   * Applies percentile contrast stretching (2nd–98th luminance percentile) followed by a 3×3
+   * unsharp mask to sharpen mildly blurry or low-contrast text for OCR.
+   */
+  fun enhancePixelsForOcr(
+    pixels: IntArray,
+    width: Int,
+    height: Int,
+    sharpenStrength: Float = 1.35f,
+  ): IntArray {
+    val total = width * height
+    if (width <= 0 || height <= 0 || pixels.size < total) return pixels.copyOf()
+    val luma = IntArray(total)
+    val hist = IntArray(256)
+    for (i in 0 until total) {
+      val argb = pixels[i]
+      val r = (argb ushr 16) and 0xFF
+      val g = (argb ushr 8) and 0xFF
+      val b = argb and 0xFF
+      val y = (77 * r + 150 * g + 29 * b) ushr 8
+      luma[i] = y
+      hist[y]++
+    }
+
+    // 2nd and 98th percentile contrast stretch
+    val lowTarget = (total * 0.02f).toInt()
+    val highTarget = (total * 0.98f).toInt()
+    var acc = 0
+    var low = 0
+    var high = 255
+    for (v in 0..255) {
+      acc += hist[v]
+      if (acc >= lowTarget) {
+        low = v
+        break
+      }
+    }
+    acc = 0
+    for (v in 0..255) {
+      acc += hist[v]
+      if (acc >= highTarget) {
+        high = v
+        break
+      }
+    }
+
+    val stretched = IntArray(total)
+    val range = high - low
+    if (range >= 8) {
+      val scale = 255f / range.toFloat()
+      for (i in 0 until total) {
+        stretched[i] = ((luma[i] - low) * scale).roundToInt().coerceIn(0, 255)
+      }
+    } else {
+      System.arraycopy(luma, 0, stretched, 0, total)
+    }
+
+    // 3×3 Gaussian-approximated unsharp mask
+    val out = IntArray(total)
+    val strength = sharpenStrength.coerceIn(0f, 3f)
+    for (y in 0 until height) {
+      val row = y * width
+      val prevRow = maxOf(0, y - 1) * width
+      val nextRow = minOf(height - 1, y + 1) * width
+      for (x in 0 until width) {
+        val xl = maxOf(0, x - 1)
+        val xr = minOf(width - 1, x + 1)
+        val c = stretched[row + x]
+        val blur = (
+          4 * c +
+            2 * (stretched[row + xl] + stretched[row + xr] + stretched[prevRow + x] + stretched[nextRow + x]) +
+            stretched[prevRow + xl] + stretched[prevRow + xr] + stretched[nextRow + xl] + stretched[nextRow + xr]
+          ) ushr 4
+        val sharp = (c + strength * (c - blur)).roundToInt().coerceIn(0, 255)
+        out[row + x] = (0xFF shl 24) or (sharp shl 16) or (sharp shl 8) or sharp
+      }
+    }
+    return out
+  }
+
+  /**
+   * Creates a contrast-stretched and sharpened copy of [source] for blurry/low-contrast OCR passes.
+   * Caps working edge at 2048px to keep latency and memory bounded.
+   */
+  fun createEnhancedOcrBitmap(
+    source: Bitmap,
+    sharpenStrength: Float = 1.35f,
+  ): Bitmap? {
+    if (source.width <= 16 || source.height <= 16) return null
+    var scaled: Bitmap? = null
+    return try {
+      val maxEdge = maxOf(source.width, source.height)
+      val working = if (maxEdge > 2048) {
+        val ratio = 2048f / maxEdge.toFloat()
+        val nw = (source.width * ratio).roundToInt().coerceAtLeast(32)
+        val nh = (source.height * ratio).roundToInt().coerceAtLeast(32)
+        Bitmap.createScaledBitmap(source, nw, nh, true).also { scaled = it }
+      } else {
+        source
+      }
+      val w = working.width
+      val h = working.height
+      val pixels = IntArray(w * h)
+      working.getPixels(pixels, 0, w, 0, 0, w, h)
+      val enhanced = enhancePixelsForOcr(pixels, w, h, sharpenStrength = sharpenStrength)
+      Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+        setPixels(enhanced, 0, w, 0, 0, w, h)
+      }
+    } catch (_: Throwable) {
+      null
+    } finally {
+      if (scaled != null && scaled !== source) {
+        scaled.recycle()
+      }
+    }
+  }
+
+  /**
+   * Rotates [source] by arbitrary [degrees] into a full bounding-box bitmap filled with the
+   * average border color so deskewed text near image edges is never clipped.
+   */
+  fun createRotatedOcrBitmap(
+    source: Bitmap,
+    degrees: Float,
+  ): Bitmap? {
+    if (source.width <= 16 || source.height <= 16 || !degrees.isFinite()) return null
+    return try {
+      val w = source.width
+      val h = source.height
+      val rad = Math.toRadians(degrees.toDouble())
+      val cosA = abs(cos(rad))
+      val sinA = abs(sin(rad))
+      val newW = (w * cosA + h * sinA).roundToInt().coerceIn(32, 3072)
+      val newH = (w * sinA + h * cosA).roundToInt().coerceIn(32, 3072)
+
+      // Sample the 4 corners to choose a clean neutral border fill color
+      val c0 = source.getPixel(0, 0)
+      val c1 = source.getPixel(w - 1, 0)
+      val c2 = source.getPixel(0, h - 1)
+      val c3 = source.getPixel(w - 1, h - 1)
+      val avgR = (((c0 ushr 16) and 0xFF) + ((c1 ushr 16) and 0xFF) + ((c2 ushr 16) and 0xFF) + ((c3 ushr 16) and 0xFF)) / 4
+      val avgG = (((c0 ushr 8) and 0xFF) + ((c1 ushr 8) and 0xFF) + ((c2 ushr 8) and 0xFF) + ((c3 ushr 8) and 0xFF)) / 4
+      val avgB = ((c0 and 0xFF) + (c1 and 0xFF) + (c2 and 0xFF) + (c3 and 0xFF)) / 4
+      val bgColor = (0xFF shl 24) or (avgR shl 16) or (avgG shl 8) or avgB
+
+      val out = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
+      val canvas = Canvas(out)
+      canvas.drawColor(bgColor)
+      val matrix = Matrix().apply {
+        postTranslate(-w * 0.5f, -h * 0.5f)
+        postRotate(degrees)
+        postTranslate(newW * 0.5f, newH * 0.5f)
+      }
+      val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+      canvas.drawBitmap(source, matrix, paint)
+      out
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /**
+   * Executes a single ML Kit OCR pass on [bitmap] with [rotationDegrees] and returns an
+   * [OcrPassCandidate] including average element/line confidence and dominant line skew angle.
+   */
+  private suspend fun runSingleMlKitOcrPass(
+    recognizer: TextRecognizer,
+    bitmap: Bitmap,
+    rotationDegrees: Int,
+    scannedAtMs: Long,
+  ): OcrPassCandidate? {
+    if (bitmap.width <= 16 || bitmap.height <= 16) return null
+    val inputImage = InputImage.fromBitmap(bitmap, rotationDegrees)
+    val visionText = suspendCancellableCoroutine<MlKitText?> { continuation ->
+      recognizer.process(inputImage)
+        .addOnSuccessListener { result ->
+          if (continuation.isActive) {
+            continuation.resume(result)
+          }
+        }
+        .addOnFailureListener {
+          if (continuation.isActive) {
+            continuation.resume(null)
+          }
+        }
+    } ?: return null
+
+    val rawText = visionText.text.trim()
+    if (rawText.isEmpty()) return null
+
+    val normRot = ((rotationDegrees % 360) + 360) % 360
+    val swapDims = normRot == 90 || normRot == 270
+    val bw = (if (swapDims) bitmap.height else bitmap.width).toFloat().coerceAtLeast(1f)
+    val bh = (if (swapDims) bitmap.width else bitmap.height).toFloat().coerceAtLeast(1f)
+
+    val lineAngles = mutableListOf<Float>()
+    val confidences = mutableListOf<Float>()
+
+    val blocks = visionText.textBlocks.mapNotNull { block ->
+      val blockText = block.text.trim()
+      if (blockText.isEmpty()) return@mapNotNull null
+      val blockLines = block.lines.mapNotNull { line ->
+        val lineText = line.text.trim()
+        if (lineText.isEmpty()) return@mapNotNull null
+        if (line.angle.isFinite()) {
+          lineAngles.add(line.angle)
+        }
+        if (line.confidence.isFinite() && line.confidence > 0f) {
+          confidences.add(line.confidence)
+        } else {
+          for (el in line.elements) {
+            if (el.confidence.isFinite() && el.confidence > 0f) {
+              confidences.add(el.confidence)
+            }
+          }
+        }
+        lineText
+      }
+      val cornerPts = block.cornerPoints?.map { pt ->
+        Pair(
+          (pt.x / bw).coerceIn(0f, 1f),
+          (pt.y / bh).coerceIn(0f, 1f),
+        )
+      }.orEmpty()
+      val normBox = if (cornerPts.isNotEmpty()) {
+        cornerPts
+      } else {
+        val rect = block.boundingBox
+        if (rect != null && rect.width() > 0 && rect.height() > 0) {
+          val l = (rect.left / bw).coerceIn(0f, 1f)
+          val t = (rect.top / bh).coerceIn(0f, 1f)
+          val r = (rect.right / bw).coerceIn(0f, 1f)
+          val b = (rect.bottom / bh).coerceIn(0f, 1f)
+          listOf(l to t, r to t, r to b, l to b)
+        } else {
+          emptyList()
+        }
+      }
+      CameraScannedTextBlock(
+        text = blockText,
+        lines = blockLines.ifEmpty { blockText.lines() },
+        boundingBoxNormalized = normBox,
+      )
+    }
+
+    val doc = analyzeScannedDocumentText(
+      rawText = rawText,
+      blocks = blocks,
+      scannedAtMs = scannedAtMs,
+    )
+    val avgConf = if (confidences.isNotEmpty()) {
+      confidences.sum() / confidences.size.toFloat()
+    } else {
+      null
+    }
+    val medianSkew = computeDominantLineSkewDegrees(lineAngles)
+    val score = scoreOcrCandidate(
+      rawText = doc.rawText,
+      wordCount = doc.wordCount,
+      avgConfidence = avgConf,
+    )
+    return OcrPassCandidate(
+      document = doc,
+      avgConfidence = avgConf,
+      medianLineAngleDeg = medianSkew,
+      score = score,
+    )
+  }
+
+  /**
+   * Adaptive multi-pass OCR strategy coordinator, factored for pure-JVM unit testing.
+   *
+   * 1. Base pass (`0°`, raw) — exits immediately when text is crisp, straight, and high-confidence.
+   * 2. Auto-deskew pass — straightens tilted lines using ML Kit's median line angle (`-skewDeg`).
+   * 3. Sharpen + contrast enhancement pass — recovers blurry or low-contrast text.
+   * 4. Cardinal orientation recovery (`90°`, `270°`, `180°`) — `ADAPTIVE_FULL` only, when text is still empty/weak.
+   * 5. Diagonal tilt probes (`-25°`, `+25°`) — `ADAPTIVE_FULL` only, when all cardinal passes failed.
+   */
+  internal suspend fun runAdaptiveOcrPasses(
+    mode: OcrRecognitionMode,
+    estimatedSharpness: Float,
+    runBasePass: suspend () -> OcrPassCandidate?,
+    runCardinalPass: suspend (deltaDegrees: Int) -> OcrPassCandidate?,
+    runDeskewPass: suspend (angleDegrees: Float, enhanced: Boolean) -> OcrPassCandidate?,
+    runEnhancedPass: suspend () -> OcrPassCandidate?,
+  ): OcrPassCandidate? {
+    fun pickBetter(current: OcrPassCandidate?, candidate: OcrPassCandidate?): OcrPassCandidate? {
+      if (candidate == null) return current
+      if (current == null) return candidate
+      return if (candidate.score > current.score) candidate else current
+    }
+
+    // Pass 1: Fast base pass (0°, raw)
+    val base = runBasePass()
+    var best = base
+    val baseSkew = base?.medianLineAngleDeg
+
+    // Fast path: crisp, straight, high-confidence text needs no extra passes
+    if (best != null &&
+      best.score >= OCR_STRONG_SCORE_THRESHOLD &&
+      best.document.wordCount >= 3 &&
+      (best.avgConfidence == null || best.avgConfidence >= 0.82f) &&
+      baseSkew == null &&
+      estimatedSharpness >= OCR_LOW_SHARPNESS_THRESHOLD
+    ) {
+      return best
+    }
+
+    // Pass 2: Auto-deskew if Pass 1 detected tilted lines
+    var activeDeskewDeg: Float? = null
+    if (baseSkew != null) {
+      val deskewed = runDeskewPass(-baseSkew, false)
+      val improved = deskewed != null && deskewed.score > (best?.score ?: -1f)
+      if (improved) {
+        best = deskewed
+        activeDeskewDeg = -baseSkew
+      } else if (abs(baseSkew) >= 8f) {
+        activeDeskewDeg = -baseSkew
+      }
+    }
+
+    // Pass 3: Contrast stretch + unsharp mask for blurry or low-confidence reads
+    val needsEnhancement = best == null ||
+      best.score < OCR_STRONG_SCORE_THRESHOLD ||
+      (best.avgConfidence != null && best.avgConfidence < OCR_SHARPEN_CONFIDENCE_THRESHOLD) ||
+      estimatedSharpness < OCR_LOW_SHARPNESS_THRESHOLD
+
+    if (needsEnhancement) {
+      val enhanced = if (activeDeskewDeg != null) {
+        runDeskewPass(activeDeskewDeg, true)
+      } else {
+        runEnhancedPass()
+      }
+      best = pickBetter(best, enhanced)
+
+      // If raw Pass 1 missed completely but enhanced pass found tilted text, deskew it too
+      if (base == null && enhanced?.medianLineAngleDeg != null && activeDeskewDeg == null) {
+        val enhancedDeskew = runDeskewPass(-enhanced.medianLineAngleDeg, true)
+        best = pickBetter(best, enhancedDeskew)
+      }
+    }
+
+    if (mode == OcrRecognitionMode.LIVE_FAST) {
+      return best
+    }
+
+    // Pass 4 (ADAPTIVE_FULL): Cardinal orientation recovery (90°, 270°, 180°) when still empty/weak
+    val needsOrientationSearch = best == null ||
+      best.score < OCR_STRONG_SCORE_THRESHOLD ||
+      best.document.wordCount < 3 ||
+      (best.avgConfidence != null && best.avgConfidence < 0.68f)
+
+    if (needsOrientationSearch) {
+      for (delta in intArrayOf(90, 270, 180)) {
+        val rotated = runCardinalPass(delta)
+        if (rotated != null && (best == null || rotated.score > best.score)) {
+          best = rotated
+          val rotSkew = rotated.medianLineAngleDeg
+          if (rotSkew != null) {
+            val totalAngle = (delta.toFloat() - rotSkew)
+            val deskewedCardinal = runDeskewPass(totalAngle, false)
+            best = pickBetter(best, deskewedCardinal)
+          }
+          val currentBest = best ?: continue
+          if (currentBest.score >= OCR_STRONG_SCORE_THRESHOLD &&
+            currentBest.document.wordCount >= 3 &&
+            (currentBest.avgConfidence == null || currentBest.avgConfidence >= 0.80f)
+          ) {
+            break
+          }
+        }
+      }
+    }
+
+    // Pass 5 (ADAPTIVE_FULL): Diagonal tilt probes (-25°, +25°) on enhanced image if still nearly empty
+    if (best == null || (best.document.wordCount < 2 && best.score < 8f)) {
+      for (probeAngle in floatArrayOf(-25f, 25f)) {
+        val probed = runDeskewPass(probeAngle, true)
+        if (probed != null && (best == null || probed.score > best.score)) {
+          best = probed
+          val residualSkew = probed.medianLineAngleDeg
+          if (residualSkew != null) {
+            val refined = runDeskewPass(probeAngle - residualSkew, true)
+            best = pickBetter(best, refined)
+          }
+        }
+      }
+    }
+
+    return best
+  }
+
   /**
    * Runs Google ML Kit on-device Text Recognition v2 (`com.google.mlkit:text-recognition`) on [bitmap]
-   * using a persistent reusable [TextRecognizer] client and returns the recognized [CameraScannedDocument],
-   * or `null` if no text was recognized or ML Kit runtime is unavailable.
+   * using an adaptive multi-pass pipeline that automatically handles tilted/skewed lines, blurry or
+   * low-contrast text, and rotated (`90°`/`180°`/`270°` or diagonal) images while keeping crisp,
+   * straight images on a fast single-pass path.
    */
   suspend fun recognizeTextFromBitmapWithMlKit(
     bitmap: Bitmap,
     rotationDegrees: Int = 0,
     scannedAtMs: Long = System.currentTimeMillis(),
+    mode: OcrRecognitionMode = OcrRecognitionMode.ADAPTIVE_FULL,
   ): CameraScannedDocument? {
     if (bitmap.width <= 16 || bitmap.height <= 16) return null
+    val normBaseRot = ((rotationDegrees % 360) + 360) % 360
+    var cachedEnhancedBitmap: Bitmap? = null
     return try {
       val recognizer = getOrCreateSharedTextRecognizer()
-      val inputImage = InputImage.fromBitmap(bitmap, rotationDegrees)
-      val visionText = suspendCancellableCoroutine<MlKitText?> { continuation ->
-        recognizer.process(inputImage)
-          .addOnSuccessListener { result ->
-            if (continuation.isActive) {
-              continuation.resume(result)
-            }
-          }
-          .addOnFailureListener {
-            if (continuation.isActive) {
-              continuation.resume(null)
-            }
-          }
-      } ?: return null
+      val sharpness = estimateBitmapSharpness(bitmap)
 
-      val rawText = visionText.text.trim()
-      if (rawText.isEmpty()) return null
-
-      val normRot = ((rotationDegrees % 360) + 360) % 360
-      val swapDims = normRot == 90 || normRot == 270
-      val bw = (if (swapDims) bitmap.height else bitmap.width).toFloat().coerceAtLeast(1f)
-      val bh = (if (swapDims) bitmap.width else bitmap.height).toFloat().coerceAtLeast(1f)
-      val blocks = visionText.textBlocks.mapNotNull { block ->
-        val blockText = block.text.trim()
-        if (blockText.isEmpty()) return@mapNotNull null
-        val blockLines = block.lines.map { it.text.trim() }.filter { it.isNotEmpty() }
-        val cornerPts = block.cornerPoints?.map { pt ->
-          Pair(
-            (pt.x / bw).coerceIn(0f, 1f),
-            (pt.y / bh).coerceIn(0f, 1f),
-          )
-        }.orEmpty()
-        val normBox = if (cornerPts.isNotEmpty()) {
-          cornerPts
-        } else {
-          val rect = block.boundingBox
-          if (rect != null && rect.width() > 0 && rect.height() > 0) {
-            val l = (rect.left / bw).coerceIn(0f, 1f)
-            val t = (rect.top / bh).coerceIn(0f, 1f)
-            val r = (rect.right / bw).coerceIn(0f, 1f)
-            val b = (rect.bottom / bh).coerceIn(0f, 1f)
-            listOf(l to t, r to t, r to b, l to b)
-          } else {
-            emptyList()
-          }
+      fun getOrCreateEnhanced(): Bitmap? {
+        if (cachedEnhancedBitmap == null) {
+          cachedEnhancedBitmap = createEnhancedOcrBitmap(bitmap)
         }
-        CameraScannedTextBlock(
-          text = blockText,
-          lines = blockLines.ifEmpty { blockText.lines() },
-          boundingBoxNormalized = normBox,
-        )
+        return cachedEnhancedBitmap
       }
 
-      analyzeScannedDocumentText(
-        rawText = rawText,
-        blocks = blocks,
-        scannedAtMs = scannedAtMs,
+      val best = runAdaptiveOcrPasses(
+        mode = mode,
+        estimatedSharpness = sharpness,
+        runBasePass = {
+          runSingleMlKitOcrPass(
+            recognizer = recognizer,
+            bitmap = bitmap,
+            rotationDegrees = normBaseRot,
+            scannedAtMs = scannedAtMs,
+          )
+        },
+        runCardinalPass = { delta ->
+          val targetRot = (normBaseRot + delta) % 360
+          runSingleMlKitOcrPass(
+            recognizer = recognizer,
+            bitmap = bitmap,
+            rotationDegrees = targetRot,
+            scannedAtMs = scannedAtMs,
+          )
+        },
+        runDeskewPass = { angleDegrees, enhanced ->
+          val source = if (enhanced) (getOrCreateEnhanced() ?: bitmap) else bitmap
+          val totalDeg = normBaseRot.toFloat() + angleDegrees
+          val rotatedBmp = createRotatedOcrBitmap(source, totalDeg) ?: return@runAdaptiveOcrPasses null
+          try {
+            runSingleMlKitOcrPass(
+              recognizer = recognizer,
+              bitmap = rotatedBmp,
+              rotationDegrees = 0,
+              scannedAtMs = scannedAtMs,
+            )
+          } finally {
+            if (rotatedBmp !== source && rotatedBmp !== bitmap) {
+              rotatedBmp.recycle()
+            }
+          }
+        },
+        runEnhancedPass = {
+          val enhancedBmp = getOrCreateEnhanced() ?: return@runAdaptiveOcrPasses null
+          runSingleMlKitOcrPass(
+            recognizer = recognizer,
+            bitmap = enhancedBmp,
+            rotationDegrees = normBaseRot,
+            scannedAtMs = scannedAtMs,
+          )
+        },
       )
+      best?.document
     } catch (_: Throwable) {
       null
+    } finally {
+      if (cachedEnhancedBitmap != null && cachedEnhancedBitmap !== bitmap) {
+        cachedEnhancedBitmap?.recycle()
+      }
     }
   }
 
@@ -6755,11 +7460,14 @@ object CameraEngine {
    * `null` if the label is in [BLOCKED_GENERIC_ML_KIT_LABELS].
    */
   fun normalizeAndFilterMlKitLabel(rawLabel: String): String? {
-    val trimmed = rawLabel.trim()
-    if (trimmed.isEmpty()) return null
-    val lower = trimmed.lowercase(Locale.US)
+    val primaryTerm = rawLabel
+      .substringBefore(',')
+      .replace('_', ' ')
+      .trim()
+    if (primaryTerm.isEmpty()) return null
+    val lower = primaryTerm.lowercase(Locale.US)
     if (lower in BLOCKED_GENERIC_ML_KIT_LABELS) return null
-    val canonical = CANONICAL_ML_KIT_LABEL_MAP[lower] ?: trimmed
+    val canonical = CANONICAL_ML_KIT_LABEL_MAP[lower] ?: primaryTerm
     if (canonical.lowercase(Locale.US) in BLOCKED_GENERIC_ML_KIT_LABELS) return null
     return canonical.replaceFirstChar { ch ->
       if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
@@ -7656,15 +8364,27 @@ object CameraEngine {
   }
 
   /**
-   * Runs a two-stage on-device Google ML Kit vision pipeline on [bitmap]:
-   * 1. **Object Detection & Tracking** (`com.google.mlkit:object-detection`) using a persistent reusable
-   *    detector (`STREAM_MODE` for live camera preview frames so `DetectedObject.trackingId` tracks
-   *    objects across frames, or `SINGLE_IMAGE_MODE` when [streamMode] is `false`) with multi-object
-   *    detection and classification enabled.
-   * 2. **Fine-Grained Classification** (`com.google.mlkit:image-labeling`) using a persistent reusable
-   *    labeler on each detected object's aspect-balanced contextual crop ([computeContextualCropBounds])
-   *    and on the full frame, filtered through [normalizeAndFilterMlKitLabel],
-   *    [suppressGenericHypernymVisionTags], and [stabilizeVisionTagsAcrossFrames].
+   * COCO categories from EfficientDet-Lite2 that benefit from fine-grained refinement by
+   * EfficientNet-Lite2 (e.g. `"Dog"` -> `"Golden retriever"`, `"Cup"` -> `"Coffee mug"`,
+   * `"Potted plant"` -> `"Orchid"`).
+   */
+  private val REFINABLE_COCO_LABELS: Set<String> = setOf(
+    "bird", "cat", "dog", "horse", "sheep", "cow", "bear",
+    "cup", "bottle", "wine glass", "bowl", "cake", "pizza", "sandwich",
+    "potted plant", "vase", "car", "truck", "boat", "airplane", "clock",
+    "laptop", "cell phone", "smartphone", "tv", "television", "keyboard",
+  )
+
+  /**
+   * Runs a two-stage on-device MediaPipe Tasks Vision pipeline on [bitmap]:
+   * 1. **Object Detection** (`models/efficientdet_lite2.tflite`, COCO 80 classes) for accurate
+   *    neural-network bounding boxes and direct everyday object recognition, plus IoU-based
+   *    synthetic `trackingId` continuity in [streamMode].
+   * 2. **Fine-Grained Classification** (`models/efficientnet_lite2.tflite`, ImageNet 1,000 classes)
+   *    on contextual object crops (to refine broad COCO classes and corroborate detections) and on
+   *    the full frame / salient crops (to recognize objects outside COCO's 80 classes), filtered
+   *    through [normalizeAndFilterMlKitLabel], [suppressGenericHypernymVisionTags], and
+   *    [stabilizeVisionTagsAcrossFrames].
    */
   suspend fun recognizeVisionTagsFromBitmapWithMlKit(
     bitmap: Bitmap,
@@ -7676,137 +8396,192 @@ object CameraEngine {
     analyzedAtMs: Long = System.currentTimeMillis(),
     previousResult: CameraVisionAnalysisResult? = null,
     streamMode: Boolean = true,
+    context: Context? = null,
   ): CameraVisionAnalysisResult? {
     if (bitmap.width <= 16 || bitmap.height <= 16) return null
     val effectiveThreshold = confidenceThreshold.coerceIn(MIN_VISION_CONFIDENCE_THRESHOLD, 0.98f)
-    val detectorMin = maxOf(0.48f, minOf(effectiveThreshold, baseDetectorMinConfidence) - 0.14f)
-      .coerceIn(0.48f, 0.88f)
+    val detectorMin = maxOf(0.72f, minOf(effectiveThreshold, baseDetectorMinConfidence) - 0.08f)
+      .coerceIn(0.72f, 0.88f)
+    var orientedBitmap: Bitmap? = null
     return try {
       val startNs = System.nanoTime()
-      val orientedBitmap = orientBitmapIfNeeded(bitmap, rotationDegrees)
-      val bw = orientedBitmap.width
-      val bh = orientedBitmap.height
+      val oriented = orientBitmapIfNeeded(bitmap, rotationDegrees)
+      orientedBitmap = oriented
+      val bw = oriented.width
+      val bh = oriented.height
       if (bw <= 16 || bh <= 16) return null
 
-      // Stage 1: Persistent ML Kit Object Detector for neural-network bounding boxes + trackingId
-      val objectDetector = getOrCreateObjectDetector(streamMode = streamMode)
-      val fullInputImage = InputImage.fromBitmap(orientedBitmap, 0)
+      // Stage 1: MediaPipe EfficientDet-Lite2 Object Detector (COCO 80 classes + tight boxes)
+      val objectDetector = getOrCreateMediaPipeObjectDetector(context)
+      val imageClassifier = getOrCreateMediaPipeImageClassifier(context)
+      if (objectDetector == null && imageClassifier == null) return null
 
-      val detectedObjects: List<DetectedObject> = try {
-        suspendCancellableCoroutine { continuation ->
-          objectDetector.process(fullInputImage)
-            .addOnSuccessListener { results ->
-              if (continuation.isActive) {
-                continuation.resume(results.orEmpty())
-              }
-            }
-            .addOnFailureListener {
-              if (continuation.isActive) {
-                continuation.resume(emptyList())
-              }
-            }
+      val rawDetections = if (objectDetector != null) {
+        val (argbBmp, shouldRecycle) = toArgb8888ForMediaPipe(oriented)
+        try {
+          val mpImage = BitmapImageBuilder(argbBmp).build()
+          synchronized(mediaPipeDetectorLock) {
+            objectDetector.detect(mpImage)?.detections().orEmpty()
+          }
+        } catch (_: Throwable) {
+          emptyList()
+        } finally {
+          if (shouldRecycle && argbBmp !== oriented && !argbBmp.isRecycled) {
+            argbBmp.recycle()
+          }
         }
-      } catch (_: Throwable) {
+      } else {
         emptyList()
       }
 
-      // Stage 2: Persistent ML Kit Image Labeler (with generic/abstract label filtering & canonical normalization)
-      val labeler = getOrCreateSharedImageLabeler()
-
-      suspend fun runFilteredLabelerOnBitmap(targetBmp: Bitmap): List<Pair<String, Pair<Float, Int>>> {
-        val img = InputImage.fromBitmap(targetBmp, 0)
-        return suspendCancellableCoroutine { continuation ->
-          labeler.process(img)
-            .addOnSuccessListener { results ->
-              val dedup = linkedMapOf<String, Pair<String, Pair<Float, Int>>>()
-              for (item in results) {
-                val normalizedLabel = normalizeAndFilterMlKitLabel(item.text) ?: continue
-                if (item.confidence < detectorMin) continue
-                val key = normalizedLabel.lowercase(Locale.US)
-                val existing = dedup[key]
-                if (existing == null || item.confidence > existing.second.first) {
-                  dedup[key] = normalizedLabel to (item.confidence to item.index)
-                }
-              }
-              if (continuation.isActive) {
-                continuation.resume(dedup.values.toList())
-              }
+      // Stage 2 helper: MediaPipe EfficientNet-Lite2 Image Classifier (ImageNet 1,000 classes)
+      fun runFilteredClassifierOnBitmap(targetBmp: Bitmap): List<Pair<String, Pair<Float, Int>>> {
+        val classifier = imageClassifier ?: return emptyList()
+        val (argbBmp, shouldRecycle) = toArgb8888ForMediaPipe(targetBmp)
+        return try {
+          val mpImage = BitmapImageBuilder(argbBmp).build()
+          val result = synchronized(mediaPipeClassifierLock) {
+            classifier.classify(mpImage)
+          }
+          val categories = result?.classificationResult()?.classifications()?.firstOrNull()?.categories().orEmpty()
+          val dedup = linkedMapOf<String, Pair<String, Pair<Float, Int>>>()
+          for (cat in categories) {
+            val rawName = cat.displayName().takeIf { !it.isNullOrBlank() } ?: cat.categoryName().orEmpty()
+            val normalizedLabel = normalizeAndFilterMlKitLabel(rawName) ?: continue
+            val calibratedScore = calibrateMediaPipeClassificationScore(cat.score())
+            if (calibratedScore < detectorMin) continue
+            val key = normalizedLabel.lowercase(Locale.US)
+            val existing = dedup[key]
+            if (existing == null || calibratedScore > existing.second.first) {
+              dedup[key] = normalizedLabel to (calibratedScore to cat.index())
             }
-            .addOnFailureListener {
-              if (continuation.isActive) {
-                continuation.resume(emptyList())
-              }
-            }
+          }
+          dedup.values.toList()
+        } catch (_: Throwable) {
+          emptyList()
+        } finally {
+          if (shouldRecycle && argbBmp !== targetBmp && !argbBmp.isRecycled) {
+            argbBmp.recycle()
+          }
         }
       }
-
-      val fullFrameLabels = runFilteredLabelerOnBitmap(orientedBitmap)
-      val fullFrameByKey = fullFrameLabels.associateBy { it.first.lowercase(Locale.US) }
 
       data class RealObjectCandidate(
         val normBox: CameraVisionBoundingBox,
         val trackingId: Int?,
-        val coarseCategoryLower: String?,
-        val coarseConfidence: Float,
-        val coarseIndex: Int,
+        val detectedLabel: String?,
+        val detectedLabelLower: String?,
+        val detectedConfidence: Float,
+        val detectedIndex: Int,
       )
 
       val previousBoxByLabel = rememberPreviousVisionBoxesByLabel(previousResult)
       val previousTagByTrackingId = rememberPreviousVisionTagsByTrackingId(previousResult)
+      val previousTrackedBoxes = if (streamMode) {
+        previousResult?.tags.orEmpty().mapNotNull { tag ->
+          val id = tag.trackingId ?: return@mapNotNull null
+          val prevBox = tag.boundingBox ?: return@mapNotNull null
+          id to prevBox
+        }
+      } else {
+        emptyList()
+      }
+      val claimedTrackIds = mutableSetOf<Int>()
 
-      val validObjectBoxes = detectedObjects.mapNotNull { obj ->
-        val rect = obj.boundingBox
-        val left = (rect.left.toFloat() / bw.toFloat()).coerceIn(0f, 1f)
-        val top = (rect.top.toFloat() / bh.toFloat()).coerceIn(0f, 1f)
-        val right = (rect.right.toFloat() / bw.toFloat()).coerceIn(0f, 1f)
-        val bottom = (rect.bottom.toFloat() / bh.toFloat()).coerceIn(0f, 1f)
-        val box = CameraVisionBoundingBox(left, top, right, bottom)
-        // Filter out tiny specks (< 4% edge) and full-bleed frame backgrounds (> 92% area)
-        if (box.width < 0.04f || box.height < 0.04f || box.area > 0.92f) {
+      val validObjectBoxes = rawDetections.mapNotNull { det ->
+        val rect = det.boundingBox()
+        val left = (rect.left / bw.toFloat()).coerceIn(0f, 1f)
+        val top = (rect.top / bh.toFloat()).coerceIn(0f, 1f)
+        val right = (rect.right / bw.toFloat()).coerceIn(0f, 1f)
+        val bottom = (rect.bottom / bh.toFloat()).coerceIn(0f, 1f)
+        val box = CameraVisionBoundingBox(left, top, right, bottom).coerceNormalized()
+        val isFullBleedBorder = box.area > 0.97f &&
+          box.left <= 0.01f && box.top <= 0.01f && box.right >= 0.99f && box.bottom >= 0.99f
+        if (box.width < 0.04f || box.height < 0.04f || isFullBleedBorder) {
           null
         } else {
-          val topCoarse = obj.labels.maxByOrNull { it.confidence }
+          val topCategory = det.categories().maxByOrNull { it.score() }
+          val rawName = topCategory?.displayName()?.takeIf { it.isNotBlank() }
+            ?: topCategory?.categoryName().orEmpty()
+          val cleanLabel = normalizeAndFilterMlKitLabel(rawName)
+          val calibratedConf = topCategory?.let { calibrateMediaPipeDetectionScore(it.score()) } ?: 0f
+          val trackId = if (streamMode) {
+            assignSyntheticTrackingId(box, previousTrackedBoxes, claimedTrackIds)
+          } else {
+            null
+          }
           RealObjectCandidate(
-            normBox = box.coerceNormalized(),
-            trackingId = obj.trackingId,
-            coarseCategoryLower = topCoarse?.text?.trim()?.lowercase(Locale.US),
-            coarseConfidence = topCoarse?.confidence ?: 0f,
-            coarseIndex = topCoarse?.index ?: -1,
+            normBox = box,
+            trackingId = trackId,
+            detectedLabel = cleanLabel,
+            detectedLabelLower = cleanLabel?.lowercase(Locale.US),
+            detectedConfidence = calibratedConf,
+            detectedIndex = topCategory?.index() ?: -1,
           )
         }
       }.sortedByDescending { candidate ->
-        // Prioritize centrally-framed objects closer to the center of the view, followed by prominence, confidence, and track continuity
         val centerScore = computeCenterProximityScore(candidate.normBox)
         val trackBonus = if (candidate.trackingId != null && candidate.trackingId in previousTagByTrackingId) 0.14f else 0f
-        centerScore * 0.55f +
-          candidate.normBox.area.coerceIn(0.04f, 0.65f) * centerScore * 0.35f +
-          candidate.coarseConfidence * 0.30f +
+        centerScore * 0.50f +
+          candidate.normBox.area.coerceIn(0.04f, 0.70f) * centerScore * 0.30f +
+          candidate.detectedConfidence * 0.35f +
           trackBonus
       }
+
+      // Run full-frame EfficientNet-Lite2 when few/no COCO objects are found or in single-image mode
+      val fullFrameLabels = if (!streamMode || validObjectBoxes.size <= 1) {
+        runFilteredClassifierOnBitmap(oriented)
+      } else {
+        emptyList()
+      }
+      val fullFrameByKey = fullFrameLabels.associateBy { it.first.lowercase(Locale.US) }
 
       val localizedTags = mutableListOf<CameraVisionTag>()
       val claimedLabelsLower = mutableSetOf<String>()
 
-      // Classify each real DetectedObject bounding box using an aspect-balanced contextual crop + multi-source corroboration
-      for (objCandidate in validObjectBoxes.take(maxLabels.coerceAtLeast(1))) {
-        val cropRegion = computeContextualCropBounds(
-          normBox = objCandidate.normBox,
-          frameWidth = bw,
-          frameHeight = bh,
-          paddingFraction = 0.18f,
-          maxAspectRatio = 1.35f,
-        )
-        val cropW = cropRegion.width
-        val cropH = cropRegion.height
+      // Limit per-box crop classification in live stream mode to keep latency well under 120ms
+      val maxCropClassifications = if (streamMode) 2 else maxLabels.coerceAtLeast(1)
+      var cropClassificationsRun = 0
 
-        val cropLabels = if (cropW >= 24 && cropH >= 24) {
-          val cropBmp = try {
-            Bitmap.createBitmap(orientedBitmap, cropRegion.left, cropRegion.top, cropW, cropH)
-          } catch (_: Throwable) {
-            null
-          }
-          if (cropBmp != null) {
-            runFilteredLabelerOnBitmap(cropBmp)
+      for (objCandidate in validObjectBoxes.take(maxLabels.coerceAtLeast(1))) {
+        val cocoLabel = objCandidate.detectedLabel
+        val cocoLower = objCandidate.detectedLabelLower
+        val cocoConf = objCandidate.detectedConfidence
+        val prevTrackedTag = objCandidate.trackingId?.let { previousTagByTrackingId[it] }
+        val prevTrackedKey = prevTrackedTag?.label?.trim()?.lowercase(Locale.US)
+
+        val shouldRunCropClassifier = imageClassifier != null &&
+          cropClassificationsRun < maxCropClassifications &&
+          (cocoLabel == null || cocoLower in REFINABLE_COCO_LABELS || cocoConf < 0.86f)
+
+        val cropLabels = if (shouldRunCropClassifier) {
+          val cropRegion = computeContextualCropBounds(
+            normBox = objCandidate.normBox,
+            frameWidth = bw,
+            frameHeight = bh,
+            paddingFraction = 0.16f,
+            maxAspectRatio = 1.35f,
+          )
+          val cropW = cropRegion.width
+          val cropH = cropRegion.height
+          if (cropW >= 24 && cropH >= 24) {
+            val cropBmp = try {
+              Bitmap.createBitmap(oriented, cropRegion.left, cropRegion.top, cropW, cropH)
+            } catch (_: Throwable) {
+              null
+            }
+            if (cropBmp != null) {
+              cropClassificationsRun++
+              try {
+                runFilteredClassifierOnBitmap(cropBmp)
+              } finally {
+                if (cropBmp !== oriented && !cropBmp.isRecycled) {
+                  cropBmp.recycle()
+                }
+              }
+            } else {
+              emptyList()
+            }
           } else {
             emptyList()
           }
@@ -7814,96 +8589,79 @@ object CameraEngine {
           emptyList()
         }
 
-        val allowedKeywordsForCoarse = objCandidate.coarseCategoryLower?.let {
-          OBJECT_DETECTOR_CATEGORY_KEYWORDS[it]
-        }
-        val prevTrackedTag = objCandidate.trackingId?.let { previousTagByTrackingId[it] }
-        val prevTrackedKey = prevTrackedTag?.label?.trim()?.lowercase(Locale.US)
+        // Evaluate fine-grained EfficientNet-Lite2 crop candidate
+        var bestCropLabel: String? = null
+        var bestCropConfidence = 0f
+        var bestCropIndex = -1
+        var bestCropRank = -1f
 
-        var bestLabel: String? = null
-        var bestConfidence = 0f
-        var bestIndex = -1
-        var bestRankingScore = -1f
-
-        // 1. Evaluate crop labels corroborated by full-frame labels, object detector category, or multi-frame tracking
         for ((labelText, scoreAndIdx) in cropLabels) {
           val key = labelText.lowercase(Locale.US)
           if (key in claimedLabelsLower) continue
           val cropConf = scoreAndIdx.first
           val fullMatch = fullFrameByKey[key]
-          val matchesCoarseDomain = allowedKeywordsForCoarse != null && key in allowedKeywordsForCoarse
+          val matchesCoco = cocoLower != null && (key == cocoLower || key.contains(cocoLower) || cocoLower.contains(key))
           val prevBoxForLabel = previousBoxByLabel[key]
           val prevBoxIou = prevBoxForLabel?.let { objCandidate.normBox.intersectionOverUnion(it) } ?: 0f
           val matchesTrackedHistory = (prevTrackedKey != null && prevTrackedKey == key) || prevBoxIou >= 0.35f
-          val isCorroborated = fullMatch != null || matchesCoarseDomain || matchesTrackedHistory
 
-          // Multi-source confidence calibration:
-          // - Corroborated by both full-frame and coarse domain/track: fuse scores with a small agreement boost
-          // - Corroborated by full-frame, coarse domain, or temporal track: combine scores cleanly
-          // - Uncorroborated crop-only on a valid mid-sized object box: apply a gentle 0.93x calibration factor
           val calibratedConf = when {
-            fullMatch != null && (matchesCoarseDomain || matchesTrackedHistory) ->
-              (maxOf(fullMatch.second.first, cropConf * 0.98f) + 0.025f).coerceAtMost(0.99f)
+            matchesCoco || (fullMatch != null && matchesTrackedHistory) ->
+              (maxOf(cropConf, cocoConf) + 0.03f).coerceAtMost(0.99f)
             fullMatch != null ->
-              maxOf(fullMatch.second.first, cropConf * 0.97f)
-            matchesCoarseDomain ->
-              maxOf(cropConf * 0.98f, objCandidate.coarseConfidence * 0.93f)
+              maxOf(fullMatch.second.first, cropConf)
             matchesTrackedHistory ->
-              maxOf(cropConf * 0.98f, (prevTrackedTag?.confidenceClamped ?: cropConf) * 0.92f)
-            objCandidate.normBox.area >= 0.025f ->
-              cropConf * 0.93f
+              maxOf(cropConf, (prevTrackedTag?.confidenceClamped ?: cropConf) * 0.94f)
             else ->
-              cropConf * 0.88f
+              cropConf
           }
-
-          val minRequiredForCandidate = if (matchesTrackedHistory) {
-            VISION_HYSTERESIS_HOLD_CONFIDENCE
-          } else {
-            MIN_VISION_CONFIDENCE_THRESHOLD
-          }
-          if (!isCorroborated && calibratedConf < maxOf(effectiveThreshold, 0.80f)) {
-            continue
-          }
-          if (calibratedConf < minRequiredForCandidate) continue
-
-          val temporalOverlapBonus = prevBoxIou * 0.07f + (if (matchesTrackedHistory) 0.05f else 0f)
-
-          val rankScore = calibratedConf +
+          val rank = calibratedConf +
             computeVisionLabelSpecificityBonus(labelText) +
-            (if (fullMatch != null) 0.05f else 0f) +
-            (if (matchesCoarseDomain) 0.04f else 0f) +
-            temporalOverlapBonus
+            (if (matchesCoco) 0.06f else 0f) +
+            (if (fullMatch != null) 0.04f else 0f) +
+            (if (matchesTrackedHistory) 0.05f else 0f)
 
-          if (rankScore > bestRankingScore) {
-            bestRankingScore = rankScore
-            bestLabel = labelText
-            bestConfidence = calibratedConf
-            bestIndex = scoreAndIdx.second
+          if (rank > bestCropRank) {
+            bestCropRank = rank
+            bestCropLabel = labelText
+            bestCropConfidence = calibratedConf
+            bestCropIndex = scoreAndIdx.second
           }
         }
 
-        // 2. If crop didn't yield a label, match an unclaimed full-frame label belonging to this object's category
-        if (bestLabel == null && allowedKeywordsForCoarse != null) {
-          val domainFullMatch = fullFrameLabels
-            .filter { (lbl, _) ->
-              val k = lbl.lowercase(Locale.US)
-              k !in claimedLabelsLower && k in allowedKeywordsForCoarse
-            }
-            .maxByOrNull { (lbl, scoreAndIdx) ->
-              val prevBox = previousBoxByLabel[lbl.lowercase(Locale.US)]
-              val iouBonus = prevBox?.let { objCandidate.normBox.intersectionOverUnion(it) * 0.07f } ?: 0f
-              scoreAndIdx.first + computeVisionLabelSpecificityBonus(lbl) + iouBonus
-            }
-          if (domainFullMatch != null) {
-            bestLabel = domainFullMatch.first
-            bestConfidence = domainFullMatch.second.first
-            bestIndex = domainFullMatch.second.second
-          }
+        // Choose between EfficientDet-Lite2 COCO label and EfficientNet-Lite2 fine-grained refinement
+        var bestLabel: String? = null
+        var bestConfidence = 0f
+        var bestIndex = -1
+
+        val cocoUnclaimed = cocoLabel != null && cocoLower != null && cocoLower !in claimedLabelsLower
+        val cocoFullMatch = cocoLower?.let { fullFrameByKey[it] }
+        val cocoMatchesTrack = cocoLower != null && prevTrackedKey == cocoLower
+        val cocoBoostedConf = if (cocoUnclaimed) {
+          val bonus = (if (cocoFullMatch != null) 0.03f else 0f) + (if (cocoMatchesTrack) 0.02f else 0f)
+          (cocoConf + bonus).coerceAtMost(0.99f)
+        } else {
+          0f
         }
 
-        // 3. If this object has a persistent STREAM_MODE trackingId from the previous frame, retain its verified label
-        // when the bounding box remains consistent
-        if (bestLabel == null &&
+        // Prefer fine-grained EfficientNet-Lite2 label when COCO label is broad/refinable and
+        // EfficientNet is strongly confident, or when COCO had no unclaimed label.
+        if (bestCropLabel != null &&
+          bestCropConfidence >= 0.84f &&
+          (!cocoUnclaimed || cocoLower in REFINABLE_COCO_LABELS || bestCropConfidence >= cocoBoostedConf + 0.05f)
+        ) {
+          bestLabel = bestCropLabel
+          bestConfidence = bestCropConfidence
+          bestIndex = bestCropIndex
+        } else if (cocoUnclaimed && cocoBoostedConf >= VISION_HYSTERESIS_HOLD_CONFIDENCE) {
+          bestLabel = cocoLabel
+          bestConfidence = cocoBoostedConf
+          bestIndex = objCandidate.detectedIndex
+        } else if (bestCropLabel != null && bestCropConfidence >= VISION_HYSTERESIS_HOLD_CONFIDENCE) {
+          bestLabel = bestCropLabel
+          bestConfidence = bestCropConfidence
+          bestIndex = bestCropIndex
+        } else if (
           prevTrackedTag != null &&
           prevTrackedKey != null &&
           prevTrackedKey !in claimedLabelsLower &&
@@ -7915,36 +8673,6 @@ object CameraEngine {
             prevTrackedTag.confidenceClamped * 0.96f,
           )
           bestIndex = prevTrackedTag.index
-        }
-
-        // 4. If still unmatched and this is the primary detected object, pair with the top specific full-frame label
-        if (bestLabel == null && localizedTags.isEmpty() && fullFrameLabels.isNotEmpty()) {
-          val topFull = fullFrameLabels
-            .filter { (lbl, _) -> lbl.lowercase(Locale.US) !in claimedLabelsLower }
-            .maxByOrNull { (lbl, scoreAndIdx) ->
-              val prevBox = previousBoxByLabel[lbl.lowercase(Locale.US)]
-              val iouBonus = prevBox?.let { objCandidate.normBox.intersectionOverUnion(it) * 0.07f } ?: 0f
-              scoreAndIdx.first + computeVisionLabelSpecificityBonus(lbl) + iouBonus
-            }
-          if (topFull != null) {
-            bestLabel = topFull.first
-            bestConfidence = topFull.second.first
-            bestIndex = topFull.second.second
-          }
-        }
-
-        // 5. Fallback to ObjectDetector's own coarse category ONLY if it is a concrete noun ("Plant" or "Food"),
-        // never internal categories like "Home good", "Fashion good", or "Place".
-        if (bestLabel == null &&
-          objCandidate.coarseCategoryLower in setOf("plant", "food") &&
-          objCandidate.coarseConfidence >= MIN_VISION_CONFIDENCE_THRESHOLD
-        ) {
-          val cleanCoarse = normalizeAndFilterMlKitLabel(objCandidate.coarseCategoryLower.orEmpty())
-          if (cleanCoarse != null && cleanCoarse.lowercase(Locale.US) !in claimedLabelsLower) {
-            bestLabel = cleanCoarse
-            bestConfidence = objCandidate.coarseConfidence
-            bestIndex = objCandidate.coarseIndex
-          }
         }
 
         if (bestLabel != null && bestConfidence >= VISION_HYSTERESIS_HOLD_CONFIDENCE) {
@@ -7961,68 +8689,131 @@ object CameraEngine {
         }
       }
 
-      // Only fall back to foreground contour extraction if ObjectDetector found 0 objects in the frame
+      // If EfficientDet-Lite2 found 0 objects (e.g. guitar, watch, flower, tool outside COCO),
+      // classify the top salient foreground crops + full frame with EfficientNet-Lite2.
       var cachedForegroundContours: List<CameraVisionBoundingBox>? = null
-      if (localizedTags.isEmpty() && fullFrameLabels.isNotEmpty()) {
-        val foregroundContours = extractSalientRegionsFromBitmap(orientedBitmap, maxRegions = 3)
+      if (localizedTags.isEmpty()) {
+        val foregroundContours = extractSalientRegionsFromBitmap(oriented, maxRegions = 3)
         cachedForegroundContours = foregroundContours
-        val remainingContours = foregroundContours.toMutableList()
-        fullFrameLabels
-          .sortedByDescending { (lbl, scoreAndIdx) ->
-            scoreAndIdx.first + computeVisionLabelSpecificityBonus(lbl)
-          }
-          .take(foregroundContours.size)
-          .forEach { (labelText, scoreAndIdx) ->
-            val adjustedConfidence = (scoreAndIdx.first + minOf(0f, computeVisionLabelSpecificityBonus(labelText)))
-              .coerceIn(0f, 1f)
-            if (adjustedConfidence >= VISION_HYSTERESIS_HOLD_CONFIDENCE && remainingContours.isNotEmpty()) {
-              val prevBox = previousBoxByLabel[labelText.lowercase(Locale.US)]
-              val chosenContour = if (prevBox != null) {
-                remainingContours.maxByOrNull { contour ->
-                  val iou = contour.intersectionOverUnion(prevBox)
-                  val dist = kotlin.math.hypot(
-                    (contour.centerX - prevBox.centerX).toDouble(),
-                    (contour.centerY - prevBox.centerY).toDouble(),
-                  ).toFloat()
-                  iou * 2.0f - dist * 0.5f
-                } ?: remainingContours.first()
-              } else {
-                remainingContours.first()
+
+        // Try classifying top 1–2 salient crops directly with EfficientNet-Lite2
+        for (contour in foregroundContours.take(2)) {
+          val cropRegion = computeContextualCropBounds(
+            normBox = contour,
+            frameWidth = bw,
+            frameHeight = bh,
+            paddingFraction = 0.16f,
+            maxAspectRatio = 1.35f,
+          )
+          if (cropRegion.width >= 24 && cropRegion.height >= 24) {
+            val cropBmp = try {
+              Bitmap.createBitmap(oriented, cropRegion.left, cropRegion.top, cropRegion.width, cropRegion.height)
+            } catch (_: Throwable) {
+              null
+            }
+            if (cropBmp != null) {
+              val salientCropLabels = try {
+                runFilteredClassifierOnBitmap(cropBmp)
+              } finally {
+                if (cropBmp !== oriented && !cropBmp.isRecycled) {
+                  cropBmp.recycle()
+                }
               }
-              remainingContours.remove(chosenContour)
-              localizedTags.add(
-                CameraVisionTag(
-                  label = labelText,
-                  confidence = adjustedConfidence,
-                  index = scoreAndIdx.second,
-                  boundingBox = chosenContour,
-                )
-              )
+              val bestSalient = salientCropLabels
+                .filter { (lbl, _) -> lbl.lowercase(Locale.US) !in claimedLabelsLower }
+                .maxByOrNull { (lbl, scoreAndIdx) ->
+                  val fullBonus = if (lbl.lowercase(Locale.US) in fullFrameByKey) 0.04f else 0f
+                  scoreAndIdx.first + computeVisionLabelSpecificityBonus(lbl) + fullBonus
+                }
+              if (bestSalient != null) {
+                val boost = if (bestSalient.first.lowercase(Locale.US) in fullFrameByKey) 0.03f else 0f
+                val conf = (bestSalient.second.first + boost).coerceIn(0f, 0.99f)
+                if (conf >= VISION_HYSTERESIS_HOLD_CONFIDENCE) {
+                  claimedLabelsLower.add(bestSalient.first.lowercase(Locale.US))
+                  localizedTags.add(
+                    CameraVisionTag(
+                      label = bestSalient.first,
+                      confidence = conf,
+                      index = bestSalient.second.second,
+                      boundingBox = contour,
+                    )
+                  )
+                }
+              }
             }
           }
+        }
+
+        // Fill any remaining slots with strong full-frame EfficientNet-Lite2 labels
+        if (localizedTags.isEmpty() && fullFrameLabels.isNotEmpty()) {
+          val remainingContours = foregroundContours.toMutableList()
+          fullFrameLabels
+            .sortedByDescending { (lbl, scoreAndIdx) ->
+              scoreAndIdx.first + computeVisionLabelSpecificityBonus(lbl)
+            }
+            .take(remainingContours.size.coerceAtLeast(1))
+            .forEachIndexed { idx, (labelText, scoreAndIdx) ->
+              if (labelText.lowercase(Locale.US) !in claimedLabelsLower) {
+                val adjustedConfidence = (scoreAndIdx.first + minOf(0f, computeVisionLabelSpecificityBonus(labelText)))
+                  .coerceIn(0f, 1f)
+                if (adjustedConfidence >= VISION_HYSTERESIS_HOLD_CONFIDENCE) {
+                  val prevBox = previousBoxByLabel[labelText.lowercase(Locale.US)]
+                  val chosenContour = if (remainingContours.isNotEmpty()) {
+                    val best = if (prevBox != null) {
+                      remainingContours.maxByOrNull { contour ->
+                        val iou = contour.intersectionOverUnion(prevBox)
+                        val dist = kotlin.math.hypot(
+                          (contour.centerX - prevBox.centerX).toDouble(),
+                          (contour.centerY - prevBox.centerY).toDouble(),
+                        ).toFloat()
+                        iou * 2.0f - dist * 0.5f
+                      } ?: remainingContours.first()
+                    } else {
+                      remainingContours.first()
+                    }
+                    remainingContours.remove(best)
+                    best
+                  } else {
+                    defaultVisionBoundingBoxForRank(idx)
+                  }
+                  claimedLabelsLower.add(labelText.lowercase(Locale.US))
+                  localizedTags.add(
+                    CameraVisionTag(
+                      label = labelText,
+                      confidence = adjustedConfidence,
+                      index = scoreAndIdx.second,
+                      boundingBox = chosenContour,
+                    )
+                  )
+                }
+              }
+            }
+        }
       }
 
-      val temporallyStabilized = stabilizeVisionTagsAcrossFrames(
-        currentTags = localizedTags,
-        previousResult = previousResult,
-        confidenceThreshold = effectiveThreshold,
-        analyzedAtMs = analyzedAtMs,
-      )
+      val temporallyStabilized = if (streamMode) {
+        stabilizeVisionTagsAcrossFrames(
+          currentTags = localizedTags,
+          previousResult = previousResult,
+          confidenceThreshold = effectiveThreshold,
+          analyzedAtMs = analyzedAtMs,
+        )
+      } else {
+        localizedTags.filter { it.confidenceClamped >= effectiveThreshold }
+      }
       val hypernymFiltered = suppressGenericHypernymVisionTags(temporallyStabilized)
 
-      // Provide unlabeled ML Kit object boxes or salient foreground regions so Smart Autofocus
-      // continues tracking smoothly in Vision mode even when no >=80% Vision tags are on screen.
       val fallbackFocusCandidates: List<RawDetectedObjectForFocus> = if (validObjectBoxes.isNotEmpty()) {
         validObjectBoxes.map { candidate ->
           RawDetectedObjectForFocus(
             boundingBox = candidate.normBox,
             trackingId = candidate.trackingId,
-            label = candidate.coarseCategoryLower?.let { cleanFocusCategoryLabel(it) },
-            confidence = if (candidate.coarseConfidence > 0f) candidate.coarseConfidence else 0.75f,
+            label = candidate.detectedLabel,
+            confidence = if (candidate.detectedConfidence > 0f) candidate.detectedConfidence else 0.75f,
           )
         }
       } else {
-        val salientBoxes = cachedForegroundContours ?: extractSalientRegionsFromBitmap(orientedBitmap, maxRegions = 3)
+        val salientBoxes = cachedForegroundContours ?: extractSalientRegionsFromBitmap(oriented, maxRegions = 3)
         salientBoxes.mapIndexed { idx, box ->
           RawDetectedObjectForFocus(
             boundingBox = box,
@@ -8047,6 +8838,10 @@ object CameraEngine {
       )
     } catch (_: Throwable) {
       null
+    } finally {
+      if (orientedBitmap != null && orientedBitmap !== bitmap && !orientedBitmap.isRecycled) {
+        orientedBitmap.recycle()
+      }
     }
   }
 
@@ -8614,12 +9409,18 @@ object CameraEngine {
     val vCallMax = minOf(vMax, initialSpeed + maxAllowedSpeedGain)
 
     val d1 = aDecel / (omega * omega)
+    val jMax = (aMax * 10.0f).coerceIn(4.0f, 32.0f)
 
     var x = startX
     var y = startY
     var theta = activePath.currentAngleRad
     var straightU = activePath.straightDistanceTraveled
     var speed = initialSpeed
+    var accel = if (currentTarget.tangentialAccelNormPerSecSq.isFinite()) {
+      currentTarget.tangentialAccelNormPerSecSq.coerceIn(-aDecel * 2f, aMax)
+    } else {
+      0f
+    }
     var (tx, ty) = if (theta < halfPi - 1e-5f && activePath.arcLength > 1e-5f) {
       activePath.unitTangentOnArc(theta)
     } else {
@@ -8647,6 +9448,7 @@ object CameraEngine {
         theta = halfPi
         straightU = activePath.straightLineLength
         speed = 0f
+        accel = 0f
         break
       }
 
@@ -8669,7 +9471,10 @@ object CameraEngine {
       val vTarget = minOf(vCallMax, vDesired)
 
       if (speed < vTarget) {
-        speed = minOf(vTarget, speed + aMax * h)
+        // Jerk-limited S-curve acceleration: ramp tangential acceleration smoothly up to aMax
+        // so starts feel cushioned without an asymptotic tail when reaching cruise speed.
+        accel = minOf(aMax, maxOf(0f, accel) + jMax * h)
+        speed = minOf(vTarget, speed + accel * h)
       } else if (speed > vDesired) {
         val kinematicDecel = (speed * speed) / (2f * remDist.coerceAtLeast(1e-4f))
         val decelRate = maxOf(
@@ -8677,7 +9482,10 @@ object CameraEngine {
           (speed - vDesired) / (tau * 0.55f).coerceAtLeast(0.03f),
           kinematicDecel,
         )
+        accel = maxOf(-decelRate, accel - jMax * 1.6f * h).coerceAtMost(-minOf(aDecel, decelRate))
         speed = maxOf(vDesired, speed - decelRate * h)
+      } else {
+        accel = if (accel > 0f) maxOf(0f, accel - jMax * h) else minOf(0f, accel + jMax * h)
       }
 
       speed = minOf(speed, remDist / h).coerceAtLeast(0f)
@@ -8743,21 +9551,15 @@ object CameraEngine {
       )
     }
 
-    val initialDist = kotlin.math.sqrt(initialDistSq)
-    val finalDist = kotlin.math.hypot((goalX - x).toDouble(), (goalY - y).toDouble()).toFloat()
-    val progress = if (initialDist > 1e-4f) {
-      (1f - (finalDist / initialDist)).coerceIn(0.08f, 1f)
-    } else {
-      1f
-    }
+    val boxAlpha = (1f - kotlin.math.exp(-7.5 * clampedDt.toDouble()).toFloat()).coerceIn(0.04f, 1f)
 
     val prevBox = currentTarget.boundingBox
     val interpolatedBox = if (prevBox != null && coercedGoalBox != null) {
       CameraVisionBoundingBox(
-        left = prevBox.left + (coercedGoalBox.left - prevBox.left) * progress,
-        top = prevBox.top + (coercedGoalBox.top - prevBox.top) * progress,
-        right = prevBox.right + (coercedGoalBox.right - prevBox.right) * progress,
-        bottom = prevBox.bottom + (coercedGoalBox.bottom - prevBox.bottom) * progress,
+        left = prevBox.left + (coercedGoalBox.left - prevBox.left) * boxAlpha,
+        top = prevBox.top + (coercedGoalBox.top - prevBox.top) * boxAlpha,
+        right = prevBox.right + (coercedGoalBox.right - prevBox.right) * boxAlpha,
+        bottom = prevBox.bottom + (coercedGoalBox.bottom - prevBox.bottom) * boxAlpha,
       ).coerceNormalized()
     } else {
       coercedGoalBox ?: prevBox
@@ -8773,6 +9575,7 @@ object CameraEngine {
       velocityX = vx,
       velocityY = vy,
       cornerPath = updatedCornerPath,
+      tangentialAccelNormPerSecSq = if (speed <= 1e-5f) 0f else accel,
       timestampMs = timestampMs,
     )
   }
@@ -9250,10 +10053,9 @@ object CameraEngine {
   }
 
   /**
-   * Runs on-device Google ML Kit Object Detection (`com.google.mlkit.vision.objects.ObjectDetection`)
-   * on [bitmap] using a persistent reusable detector (`STREAM_MODE` by default so ML Kit maintains
-   * multi-frame `trackingId`s and Kalman box filtering) to locate physical objects and determine
-   * the optimal smart autofocus target.
+   * Runs on-device MediaPipe EfficientDet-Lite2 Object Detection (`models/efficientdet_lite2.tflite`)
+   * on [bitmap] to locate physical objects and determine the optimal smart autofocus target,
+   * using IoU-based synthetic `trackingId` continuity and micro-jitter smoothing across live frames.
    */
   suspend fun detectSmartFocusObjectWithMlKit(
     bitmap: Bitmap,
@@ -9262,49 +10064,64 @@ object CameraEngine {
     fallbackToSalientRegion: Boolean = true,
     analyzedAtMs: Long = System.currentTimeMillis(),
     streamMode: Boolean = true,
+    context: Context? = null,
   ): CameraSmartFocusTarget? {
     if (bitmap.width <= 16 || bitmap.height <= 16) return null
+    var orientedBitmap: Bitmap? = null
     return try {
-      val orientedBitmap = orientBitmapIfNeeded(bitmap, rotationDegrees)
-      val bw = orientedBitmap.width
-      val bh = orientedBitmap.height
+      val oriented = orientBitmapIfNeeded(bitmap, rotationDegrees)
+      orientedBitmap = oriented
+      val bw = oriented.width
+      val bh = oriented.height
       if (bw <= 16 || bh <= 16) return null
 
-      val objectDetector = getOrCreateObjectDetector(streamMode = streamMode)
-      val inputImage = InputImage.fromBitmap(orientedBitmap, 0)
-
-      val detectedObjects: List<DetectedObject> = try {
-        suspendCancellableCoroutine { continuation ->
-          objectDetector.process(inputImage)
-            .addOnSuccessListener { results ->
-              if (continuation.isActive) {
-                continuation.resume(results.orEmpty())
-              }
-            }
-            .addOnFailureListener {
-              if (continuation.isActive) {
-                continuation.resume(emptyList())
-              }
-            }
+      val objectDetector = getOrCreateMediaPipeObjectDetector(context)
+      val rawDetections = if (objectDetector != null) {
+        val (argbBmp, shouldRecycle) = toArgb8888ForMediaPipe(oriented)
+        try {
+          val mpImage = BitmapImageBuilder(argbBmp).build()
+          synchronized(mediaPipeDetectorLock) {
+            objectDetector.detect(mpImage)?.detections().orEmpty()
+          }
+        } catch (_: Throwable) {
+          emptyList()
+        } finally {
+          if (shouldRecycle && argbBmp !== oriented && !argbBmp.isRecycled) {
+            argbBmp.recycle()
+          }
         }
-      } catch (_: Throwable) {
+      } else {
         emptyList()
       }
 
-      val mlKitCandidates = detectedObjects.mapNotNull { obj ->
-        val rect = obj.boundingBox
-        val left = (rect.left.toFloat() / bw.toFloat()).coerceIn(0f, 1f)
-        val top = (rect.top.toFloat() / bh.toFloat()).coerceIn(0f, 1f)
-        val right = (rect.right.toFloat() / bw.toFloat()).coerceIn(0f, 1f)
-        val bottom = (rect.bottom.toFloat() / bh.toFloat()).coerceIn(0f, 1f)
-        val rawBox = CameraVisionBoundingBox(left, top, right, bottom)
-        if (rawBox.width < 0.04f || rawBox.height < 0.04f || rawBox.area > 0.92f) {
+      val prevBox = previousTarget?.targetBoundingBox ?: previousTarget?.boundingBox
+      val previousTrackedBoxes = if (streamMode && prevBox != null && previousTarget?.trackingId != null) {
+        listOf(previousTarget.trackingId to prevBox)
+      } else {
+        emptyList()
+      }
+      val claimedTrackIds = mutableSetOf<Int>()
+
+      val detectedCandidates = rawDetections.mapNotNull { det ->
+        val rect = det.boundingBox()
+        val left = (rect.left / bw.toFloat()).coerceIn(0f, 1f)
+        val top = (rect.top / bh.toFloat()).coerceIn(0f, 1f)
+        val right = (rect.right / bw.toFloat()).coerceIn(0f, 1f)
+        val bottom = (rect.bottom / bh.toFloat()).coerceIn(0f, 1f)
+        val rawBox = CameraVisionBoundingBox(left, top, right, bottom).coerceNormalized()
+        val isFullBleedBorder = rawBox.area > 0.97f &&
+          rawBox.left <= 0.01f && rawBox.top <= 0.01f && rawBox.right >= 0.99f && rawBox.bottom >= 0.99f
+        if (rawBox.width < 0.04f || rawBox.height < 0.04f || isFullBleedBorder) {
           null
         } else {
-          val prevBox = previousTarget?.targetBoundingBox ?: previousTarget?.boundingBox
+          val trackId = if (streamMode) {
+            assignSyntheticTrackingId(rawBox, previousTrackedBoxes, claimedTrackIds)
+          } else {
+            null
+          }
           val smoothedBox = if (prevBox != null &&
-            obj.trackingId != null &&
-            obj.trackingId == previousTarget?.trackingId &&
+            trackId != null &&
+            trackId == previousTarget?.trackingId &&
             rawBox.intersectionOverUnion(prevBox) >= 0.30f
           ) {
             val maxEdgeDelta = maxOf(
@@ -9321,26 +10138,30 @@ object CameraEngine {
           } else {
             rawBox
           }
-          val topLabel = obj.labels.maxByOrNull { it.confidence }
+          val topCategory = det.categories().maxByOrNull { it.score() }
+          val rawName = topCategory?.displayName()?.takeIf { it.isNotBlank() }
+            ?: topCategory?.categoryName().orEmpty()
+          val cleanLabel = normalizeAndFilterMlKitLabel(rawName)
+          val calibratedConf = topCategory?.let { calibrateMediaPipeDetectionScore(it.score()) } ?: 0.75f
           RawDetectedObjectForFocus(
             boundingBox = smoothedBox,
-            trackingId = obj.trackingId,
-            label = topLabel?.text,
-            confidence = topLabel?.confidence ?: 0.75f,
+            trackingId = trackId,
+            label = cleanLabel,
+            confidence = calibratedConf.coerceAtLeast(0.75f),
           )
         }
       }
 
-      if (mlKitCandidates.isNotEmpty()) {
+      if (detectedCandidates.isNotEmpty()) {
         return selectSmartAutofocusTargetFromObjects(
-          objects = mlKitCandidates,
+          objects = detectedCandidates,
           previousTarget = previousTarget,
           timestampMs = analyzedAtMs,
         )
       }
 
       if (fallbackToSalientRegion) {
-        val salientBoxes = extractSalientRegionsFromBitmap(orientedBitmap, maxRegions = 3)
+        val salientBoxes = extractSalientRegionsFromBitmap(oriented, maxRegions = 3)
         if (salientBoxes.isNotEmpty()) {
           val salientCandidates = salientBoxes.mapIndexed { idx, box ->
             RawDetectedObjectForFocus(
@@ -9350,7 +10171,7 @@ object CameraEngine {
               confidence = (0.82f - idx * 0.08f).coerceAtLeast(0.60f),
             )
           }
-          // When holding a strong lock on a classified ML Kit object that dropped out for just 1-2 frames,
+          // When holding a strong lock on a classified object that dropped out for just 1-2 frames,
           // only switch to a salient fallback region if one aligns with the tracked subject; otherwise coast.
           if (previousTarget != null &&
             previousTarget.source == CameraFocusSource.ML_OBJECT_AUTO &&
@@ -9381,6 +10202,10 @@ object CameraEngine {
         previousTarget = previousTarget,
         timestampMs = analyzedAtMs,
       )
+    } finally {
+      if (orientedBitmap != null && orientedBitmap !== bitmap && !orientedBitmap.isRecycled) {
+        orientedBitmap.recycle()
+      }
     }
   }
 
@@ -9457,6 +10282,302 @@ object CameraEngine {
       bottom = bottom,
       weight = weight.coerceIn(1, 1000),
     )
+  }
+
+  /**
+   * Applies a 2D One-Euro adaptive low-pass filter to raw ML Kit autofocus target coordinates.
+   * Heavily damps bounding-box jitter while the subject is stationary (preventing mid-flight
+   * corner-path rebuilds), yet raises its cutoff frequency automatically during fast pans.
+   * Resets immediately on a subject switch (`trackingId` change or jump > `0.18f`) so
+   * [stepStickyAutofocusTrajectory] handles the long-distance glide cleanly.
+   */
+  fun filterSmartAutofocusGoalWithOneEuro(
+    state: CameraAutofocusOneEuroState?,
+    rawTarget: CameraSmartFocusTarget,
+    nowMs: Long = rawTarget.timestampMs,
+    minCutoffHz: Float = STICKY_AF_ONE_EURO_MIN_CUTOFF_HZ,
+    beta: Float = STICKY_AF_ONE_EURO_BETA,
+    derivativeCutoffHz: Float = STICKY_AF_ONE_EURO_DERIVATIVE_CUTOFF_HZ,
+  ): Pair<CameraAutofocusOneEuroState, CameraSmartFocusTarget> {
+    val rawX = rawTarget.clampedTargetX
+    val rawY = rawTarget.clampedTargetY
+    if (state == null || rawTarget.isManualOverride) {
+      val fresh = CameraAutofocusOneEuroState(
+        filteredX = rawX,
+        filteredY = rawY,
+        filteredDx = 0f,
+        filteredDy = 0f,
+        trackingId = rawTarget.trackingId,
+        lastTimestampMs = nowMs,
+      )
+      return Pair(fresh, rawTarget)
+    }
+
+    val dtSec = ((nowMs - state.lastTimestampMs) / 1000f)
+    val jumpDist = kotlin.math.hypot((rawX - state.filteredX).toDouble(), (rawY - state.filteredY).toDouble()).toFloat()
+    val trackingSwitched = state.trackingId != null &&
+      rawTarget.trackingId != null &&
+      state.trackingId != rawTarget.trackingId
+    if (dtSec <= 0.001f || dtSec > 1.5f || trackingSwitched || jumpDist > 0.18f) {
+      val fresh = CameraAutofocusOneEuroState(
+        filteredX = rawX,
+        filteredY = rawY,
+        filteredDx = 0f,
+        filteredDy = 0f,
+        trackingId = rawTarget.trackingId,
+        lastTimestampMs = nowMs,
+      )
+      return Pair(fresh, rawTarget)
+    }
+
+    fun smoothingAlpha(cutoffHz: Float, dt: Float): Float {
+      val safeCutoff = cutoffHz.coerceAtLeast(0.05f)
+      val tau = 1f / (2f * kotlin.math.PI.toFloat() * safeCutoff)
+      return (1f / (1f + tau / dt)).coerceIn(0.01f, 1f)
+    }
+
+    val safeMinCutoff = if (minCutoffHz.isFinite()) minCutoffHz.coerceIn(0.2f, 10f) else STICKY_AF_ONE_EURO_MIN_CUTOFF_HZ
+    val safeBeta = if (beta.isFinite()) beta.coerceIn(0f, 20f) else STICKY_AF_ONE_EURO_BETA
+    val safeDCutoff = if (derivativeCutoffHz.isFinite()) derivativeCutoffHz.coerceIn(0.2f, 10f) else STICKY_AF_ONE_EURO_DERIVATIVE_CUTOFF_HZ
+
+    val rawDx = (rawX - state.filteredX) / dtSec
+    val rawDy = (rawY - state.filteredY) / dtSec
+    val alphaD = smoothingAlpha(safeDCutoff, dtSec)
+    val filtDx = state.filteredDx + alphaD * (rawDx - state.filteredDx)
+    val filtDy = state.filteredDy + alphaD * (rawDy - state.filteredDy)
+
+    val speed = kotlin.math.hypot(filtDx.toDouble(), filtDy.toDouble()).toFloat()
+    val adaptiveCutoff = safeMinCutoff + safeBeta * speed
+    val alpha = smoothingAlpha(adaptiveCutoff, dtSec)
+
+    val filtX = (state.filteredX + alpha * (rawX - state.filteredX)).coerceIn(0.08f, 0.92f)
+    val filtY = (state.filteredY + alpha * (rawY - state.filteredY)).coerceIn(0.08f, 0.92f)
+
+    val nextState = CameraAutofocusOneEuroState(
+      filteredX = filtX,
+      filteredY = filtY,
+      filteredDx = filtDx,
+      filteredDy = filtDy,
+      trackingId = rawTarget.trackingId,
+      lastTimestampMs = nowMs,
+    )
+    return Pair(
+      nextState,
+      rawTarget.copy(
+        targetNormX = filtX,
+        targetNormY = filtY,
+      ),
+    )
+  }
+
+  /**
+   * Seeds [smartTarget]'s current reticle position from [manualTarget] when a 7-second manual
+   * tap-to-focus override expires, so the reticle glides smoothly back to the smart-AF subject
+   * instead of teleporting.
+   */
+  fun handoffManualToSmartFocus(
+    manualTarget: CameraSmartFocusTarget,
+    smartTarget: CameraSmartFocusTarget?,
+    nowMs: Long = System.currentTimeMillis(),
+  ): CameraSmartFocusTarget? {
+    val smart = smartTarget ?: return null
+    return smart.copy(
+      normX = manualTarget.clampedX,
+      normY = manualTarget.clampedY,
+      velocityX = 0f,
+      velocityY = 0f,
+      tangentialAccelNormPerSecSq = 0f,
+      cornerPath = null,
+      timestampMs = nowMs,
+    )
+  }
+
+  /**
+   * Decouples hardware Camera2 3A (`CONTROL_AF_REGIONS` / `CONTROL_AE_REGIONS`) updates from
+   * 60/120 Hz UI reticle animation frames. Always fires immediately for manual tap-to-focus
+   * overrides and manual-to-smart transitions, while throttling continuous Smart AF updates
+   * by [minIntervalMs] and destination delta [minDeltaNorm].
+   */
+  fun shouldUpdateHardwareAfRegion(
+    lastAppliedTarget: CameraSmartFocusTarget?,
+    candidateTarget: CameraSmartFocusTarget?,
+    lastAppliedUptimeMs: Long,
+    nowUptimeMs: Long,
+    minIntervalMs: Long = STICKY_AF_HARDWARE_MIN_INTERVAL_MS,
+    minDeltaNorm: Float = STICKY_AF_HARDWARE_MIN_DELTA_NORM,
+  ): Boolean {
+    if (candidateTarget == null) return false
+    if (lastAppliedTarget == null) return true
+
+    // Manual tap-to-focus always updates immediately when newly triggered or moved
+    if (candidateTarget.isManualOverride) {
+      if (!lastAppliedTarget.isManualOverride) return true
+      if (candidateTarget.timestampMs != lastAppliedTarget.timestampMs) return true
+      val manualDelta = kotlin.math.hypot(
+        (candidateTarget.clampedX - lastAppliedTarget.clampedX).toDouble(),
+        (candidateTarget.clampedY - lastAppliedTarget.clampedY).toDouble(),
+      ).toFloat()
+      return manualDelta >= 0.005f
+    }
+
+    // Returning from manual override back to continuous Smart AF always updates immediately
+    if (lastAppliedTarget.isManualOverride) return true
+
+    // Continuous Smart AF: gate by time interval and destination movement
+    if ((nowUptimeMs - lastAppliedUptimeMs) < minIntervalMs) return false
+    val destDelta = kotlin.math.hypot(
+      (candidateTarget.clampedTargetX - lastAppliedTarget.clampedTargetX).toDouble(),
+      (candidateTarget.clampedTargetY - lastAppliedTarget.clampedTargetY).toDouble(),
+    ).toFloat()
+    return destDelta >= minDeltaNorm
+  }
+
+  /**
+   * Builds the metering target passed to [computeSensorMeteringRegion] for Camera2 hardware AF.
+   * For continuous Smart AF, sends the final destination (`clampedTargetX`, `clampedTargetY`)
+   * so the optical lens starts converging immediately instead of chasing intermediate glide frames.
+   */
+  fun buildHardwareAfMeteringTarget(target: CameraSmartFocusTarget): CameraSmartFocusTarget {
+    if (target.isManualOverride) return target
+    return target.copy(
+      normX = target.clampedTargetX,
+      normY = target.clampedTargetY,
+      boundingBox = target.targetBoundingBox ?: target.boundingBox,
+    )
+  }
+
+  /**
+   * Chooses the smoothest supported Camera2 `CONTROL_AF_MODE` for the current focus state.
+   * Prefers `CONTROL_AF_MODE_CONTINUOUS_VIDEO` during continuous Smart AF because Android HALs
+   * tune it for damped, cinema-like focus pulls without abrupt contrast-hunt stepping.
+   */
+  fun selectSmoothHardwareAfMode(
+    availableAfModes: IntArray,
+    captureMode: CameraCaptureMode,
+    isManualOverride: Boolean,
+  ): Int? {
+    if (isManualOverride && CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes) {
+      return CaptureRequest.CONTROL_AF_MODE_AUTO
+    }
+    return when {
+      CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in availableAfModes ->
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+      CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in availableAfModes ->
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+      CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes ->
+        CaptureRequest.CONTROL_AF_MODE_AUTO
+      else -> null
+    }
+  }
+
+  /**
+   * Selects a lightweight `YUV_420_888` resolution (near [maxEdgePx] with matching aspect ratio)
+   * for the background Camera2 `ImageReader` used by ML Kit Smart Autofocus and live color sampling.
+   */
+  fun selectOptimalAnalysisYuvSize(
+    supportedYuvSizes: List<Pair<Int, Int>>,
+    previewSize: Pair<Int, Int>,
+    maxEdgePx: Int = 360,
+  ): Pair<Int, Int>? {
+    val valid = supportedYuvSizes.filter { it.first >= 128 && it.second >= 128 }
+    if (valid.isEmpty()) return null
+    val targetRatio = previewSize.first.toFloat() / previewSize.second.coerceAtLeast(1).toFloat()
+    val withinCap = valid.filter { maxOf(it.first, it.second) <= maxEdgePx * 2 }
+    val pool = if (withinCap.isNotEmpty()) withinCap else valid
+    return pool.minByOrNull { (w, h) ->
+      val ratio = w.toFloat() / h.coerceAtLeast(1).toFloat()
+      val ratioPenalty = abs(ratio - targetRatio) * 6.0f
+      val edgePenalty = abs(maxOf(w, h) - maxEdgePx).toFloat() / maxEdgePx.toFloat()
+      ratioPenalty + edgePenalty
+    }
+  }
+
+  /**
+   * Converts a Camera2 `YUV_420_888` frame on a background thread into an upright, center-cropped,
+   * zoom-aligned RGB [Bitmap] matching the viewfinder orientation—eliminating main-thread
+   * `TextureView.getBitmap()` stalls during ML Kit Smart Autofocus and live color sampling.
+   */
+  fun yuv420ToAlignedPreviewBitmap(
+    yBytes: ByteArray,
+    uBytes: ByteArray,
+    vBytes: ByteArray,
+    width: Int,
+    height: Int,
+    yRowStride: Int,
+    uvRowStride: Int,
+    uvPixelStride: Int,
+    sensorOrientationDegrees: Int,
+    lensFacing: CameraLensFacing,
+    viewWidth: Int,
+    viewHeight: Int,
+    residualZoom: Float = 1.0f,
+    maxEdgePx: Int = 360,
+  ): Bitmap? {
+    if (width < 16 || height < 16 || yBytes.isEmpty() || uBytes.isEmpty() || vBytes.isEmpty()) return null
+    val normOrient = ((sensorOrientationDegrees % 360) + 360) % 360
+    val rotatedW = if (normOrient == 90 || normOrient == 270) height else width
+    val rotatedH = if (normOrient == 90 || normOrient == 270) width else height
+
+    val safeViewW = if (viewWidth > 16) viewWidth else rotatedW
+    val safeViewH = if (viewHeight > 16) viewHeight else rotatedH
+    val viewAspect = safeViewW.toFloat() / safeViewH.toFloat()
+    val rotAspect = rotatedW.toFloat() / rotatedH.toFloat()
+
+    // Compute normalized center-crop window in rotated sensor space
+    val cropNormW: Float
+    val cropNormH: Float
+    if (rotAspect > viewAspect) {
+      cropNormW = (viewAspect / rotAspect).coerceIn(0.1f, 1f)
+      cropNormH = 1f
+    } else {
+      cropNormW = 1f
+      cropNormH = (rotAspect / viewAspect).coerceIn(0.1f, 1f)
+    }
+
+    val clampedZoom = coerceZoom(residualZoom)
+    val effNormW = (cropNormW / clampedZoom).coerceIn(0.05f, 1f)
+    val effNormH = (cropNormH / clampedZoom).coerceIn(0.05f, 1f)
+    val leftNorm = (0.5f - effNormW * 0.5f).coerceIn(0f, 1f - effNormW)
+    val topNorm = (0.5f - effNormH * 0.5f).coerceIn(0f, 1f - effNormH)
+
+    val outScale = minOf(1f, maxEdgePx.toFloat() / maxOf(safeViewW, safeViewH).toFloat())
+    val outW = (safeViewW * outScale).roundToInt().coerceIn(64, maxEdgePx)
+    val outH = (safeViewH * outScale).roundToInt().coerceIn(64, maxEdgePx)
+
+    val pixels = IntArray(outW * outH)
+    val isFront = lensFacing == CameraLensFacing.FRONT
+
+    for (oy in 0 until outH) {
+      val vfY = topNorm + ((oy + 0.5f) / outH.toFloat()) * effNormH
+      val rowOffset = oy * outW
+      for (ox in 0 until outW) {
+        val rawVfX = leftNorm + ((ox + 0.5f) / outW.toFloat()) * effNormW
+        val vfX = if (isFront) 1f - rawVfX else rawVfX
+
+        // Map upright viewfinder normalized coordinates back to raw sensor (sx, sy)
+        val (snX, snY) = when (normOrient) {
+          90 -> Pair(vfY, 1f - vfX)
+          180 -> Pair(1f - vfX, 1f - vfY)
+          270 -> Pair(1f - vfY, vfX)
+          else -> Pair(vfX, vfY)
+        }
+        val sx = (snX * (width - 1)).roundToInt().coerceIn(0, width - 1)
+        val sy = (snY * (height - 1)).roundToInt().coerceIn(0, height - 1)
+
+        val yIdx = sy * yRowStride + sx
+        val uvIdx = (sy shr 1) * uvRowStride + (sx shr 1) * uvPixelStride
+        val yVal = if (yIdx in yBytes.indices) (yBytes[yIdx].toInt() and 0xFF) else 0
+        val uVal = if (uvIdx in uBytes.indices) (uBytes[uvIdx].toInt() and 0xFF) - 128 else 0
+        val vVal = if (uvIdx in vBytes.indices) (vBytes[uvIdx].toInt() and 0xFF) - 128 else 0
+
+        val r = (yVal + ((1436 * vVal) shr 10)).coerceIn(0, 255)
+        val g = (yVal - ((352 * uVal + 731 * vVal) shr 10)).coerceIn(0, 255)
+        val b = (yVal + ((1814 * uVal) shr 10)).coerceIn(0, 255)
+        pixels[rowOffset + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+      }
+    }
+
+    return Bitmap.createBitmap(pixels, outW, outH, Bitmap.Config.ARGB_8888)
   }
 }
 

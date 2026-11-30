@@ -2420,6 +2420,32 @@ private fun PlantEditorFullScreenView(
       subtext = "Select planting (theme) and harvest (accent) months",
       icon = previewPlant.iconVector(),
       onNavigateBack = onDismiss,
+      actions = {
+        IconButton(
+          onClick = {
+            onConfirm(
+              previewPlant.copy(
+                name = trimmedName,
+              ),
+            )
+          },
+          enabled = canConfirm,
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("confirm_custom_plant_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = if (isEditing) "Save" else "Add to Schedule",
+            tint = if (canConfirm) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
     )
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -2606,45 +2632,6 @@ private fun PlantEditorFullScreenView(
           .fillMaxWidth()
           .testTag("custom_plant_notes_input"),
       )
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 2.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        TextButton(
-          onClick = onDismiss,
-          shape = CircleShape,
-        ) {
-          Text("Cancel")
-        }
-
-        Button(
-          onClick = {
-            onConfirm(
-              previewPlant.copy(
-                name = trimmedName,
-              ),
-            )
-          },
-          enabled = canConfirm,
-          shape = CircleShape,
-          modifier = Modifier.testTag("confirm_custom_plant_button"),
-        ) {
-          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(if (isEditing) "Save" else "Add to Schedule")
-        }
-      }
     }
   }
 }

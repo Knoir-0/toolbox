@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -24,12 +25,14 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.ImageReader
 import android.media.MediaRecorder
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Range
@@ -167,6 +170,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -581,10 +587,28 @@ fun CameraScreen(
   var focusSampledColorHex by remember { mutableStateOf<String?>(null) }
   var smartFocusSampledColorHex by remember { mutableStateOf<String?>(null) }
   var focusTriggerCounter by remember { mutableIntStateOf(0) }
+  var smartFocusOneEuroState by remember { mutableStateOf<CameraAutofocusOneEuroState?>(null) }
   var inlineColorPickerHex by rememberSaveable { mutableStateOf<String?>(null) }
 
   val activeFocusTarget = remember(manualFocusTarget, smartAutoFocusTarget) {
     manualFocusTarget ?: smartAutoFocusTarget
+  }
+
+  fun applyFilteredSmartFocusDetection(resolvedTarget: CameraSmartFocusTarget): CameraSmartFocusTarget {
+    val nowMs = System.currentTimeMillis()
+    val (nextFilterState, filteredTarget) = CameraEngine.filterSmartAutofocusGoalWithOneEuro(
+      state = smartFocusOneEuroState,
+      rawTarget = resolvedTarget,
+      nowMs = nowMs,
+    )
+    smartFocusOneEuroState = nextFilterState
+    val merged = CameraEngine.mergeAsyncSmartFocusDetection(
+      liveCurrentTarget = smartAutoFocusTarget,
+      resolvedTarget = filteredTarget,
+      nowMs = nowMs,
+    ) ?: filteredTarget
+    smartAutoFocusTarget = merged
+    return merged
   }
 
   fun openColorInColorsTool(hex: String) {
@@ -599,10 +623,18 @@ fun CameraScreen(
   }
 
   // Manual tap-to-focus overrides smart ML Kit autofocus for 7 seconds (MANUAL_FOCUS_OVERRIDE_DURATION_MS)
-  // before automatically returning to smart object detection autofocus.
+  // before automatically gliding back to smart object detection autofocus.
   LaunchedEffect(focusTriggerCounter) {
     if (manualFocusTarget != null || focusPointNormalized != null) {
       delay(MANUAL_FOCUS_OVERRIDE_DURATION_MS)
+      val expiringManual = manualFocusTarget
+      if (expiringManual != null) {
+        smartAutoFocusTarget = CameraEngine.handoffManualToSmartFocus(
+          manualTarget = expiringManual,
+          smartTarget = smartAutoFocusTarget,
+        ) ?: smartAutoFocusTarget
+        smartFocusOneEuroState = null
+      }
       manualFocusTarget = null
       focusPointNormalized = null
     }
@@ -806,13 +838,23 @@ fun CameraScreen(
   var scannedCodeToInspect by remember { mutableStateOf<CameraScannedCode?>(null) }
   var directoryForGallery by remember { mutableStateOf<File?>(null) }
 
-  // Live autofocus hex color sampling and transformed analysis frame capture from the active TextureView preview stream.
-  // Keeps a lightweight raw preview bitmap cached and maps frames/coordinates through the TextureView
-  // center-crop, zoom, and front-mirror transform.
+  // Live autofocus hex color sampling and transformed analysis frame capture.
+  // Prefers the background Camera2 ImageReader (YUV_420_888) bitmap so the main UI/vsync thread
+  // never stalls on TextureView.getBitmap(), falling back to TextureView only when unavailable
+  // (e.g. during video recording or high-resolution QR scanning).
+  val latestBackgroundAnalysisBitmapRef = remember {
+    java.util.concurrent.atomic.AtomicReference<Bitmap?>(null)
+  }
   var latestRawPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
   var lastPreviewGrabUptimeMs by remember { mutableLongStateOf(0L) }
 
-  fun captureTransformedAnalysisBitmap(maxEdgePx: Int = 640): Bitmap? {
+  fun captureTransformedAnalysisBitmap(maxEdgePx: Int = 640, preferBackgroundStream: Boolean = false): Bitmap? {
+    if (preferBackgroundStream) {
+      val bgBmp = latestBackgroundAnalysisBitmapRef.get()
+      if (bgBmp != null && bgBmp.width > 32 && bgBmp.height > 32) {
+        return bgBmp
+      }
+    }
     return try {
       val tv = activeTextureView ?: return null
       if (!tv.isAvailable) return null
@@ -925,18 +967,37 @@ fun CameraScreen(
     if (captureMode != CameraCaptureMode.NOTE || isInspection) {
       return@LaunchedEffect
     }
+    var recentPeakSharpness = 0f
+    var consecutiveBlurSkips = 0
     while (isActive && captureMode == CameraCaptureMode.NOTE) {
-      val alignedFrame = captureTransformedAnalysisBitmap(maxEdgePx = 960)
+      val alignedFrame = captureTransformedAnalysisBitmap(maxEdgePx = 1280)
       if (alignedFrame != null && alignedFrame.width > 32 && alignedFrame.height > 32) {
-        val recognized = withContext(Dispatchers.Default) {
-          CameraEngine.recognizeTextFromBitmapWithMlKit(alignedFrame)
+        val sharpness = withContext(Dispatchers.Default) {
+          CameraEngine.estimateBitmapSharpness(alignedFrame)
         }
-        val stabilizedDoc = CameraEngine.selectStabilizedLiveOcrDocument(
-          previousDoc = liveOcrDetectedDocument,
-          candidateDoc = recognized,
-        )
-        if (stabilizedDoc != null) {
-          liveOcrDetectedDocument = stabilizedDoc
+        // Decay peak sharpness slightly each cycle so moving to a softer scene adapts smoothly
+        recentPeakSharpness = maxOf(sharpness, recentPeakSharpness * 0.92f)
+        val isLikelyMotionBlur = recentPeakSharpness >= 120f &&
+          sharpness < recentPeakSharpness * 0.35f &&
+          consecutiveBlurSkips < 2
+
+        if (isLikelyMotionBlur) {
+          consecutiveBlurSkips++
+        } else {
+          consecutiveBlurSkips = 0
+          val recognized = withContext(Dispatchers.Default) {
+            CameraEngine.recognizeTextFromBitmapWithMlKit(
+              bitmap = alignedFrame,
+              mode = OcrRecognitionMode.LIVE_FAST,
+            )
+          }
+          val stabilizedDoc = CameraEngine.selectStabilizedLiveOcrDocument(
+            previousDoc = liveOcrDetectedDocument,
+            candidateDoc = recognized,
+          )
+          if (stabilizedDoc != null) {
+            liveOcrDetectedDocument = stabilizedDoc
+          }
         }
       }
       delay(420L)
@@ -959,12 +1020,41 @@ fun CameraScreen(
       Toast.makeText(context, "Scanned document: review and tap Add Note", Toast.LENGTH_SHORT).show()
     }
 
-    // Also run on-device ML Kit OCR on the aligned high-res live hardware frame (if available) to refine the previewed document
-    val alignedHardwareBitmap = captureTransformedAnalysisBitmap(maxEdgePx = 1080)
-    if (alignedHardwareBitmap != null && alignedHardwareBitmap.width > 32 && alignedHardwareBitmap.height > 32) {
-      coroutineScope.launch {
+    // Grab a quick 3-frame high-res burst, select the sharpest frame, and run full adaptive
+    // multi-pass ML Kit OCR (deskew + sharpen + orientation recovery) to refine the previewed document.
+    coroutineScope.launch {
+      val burstFrames = mutableListOf<Bitmap>()
+      repeat(3) { idx ->
+        val frame = captureTransformedAnalysisBitmap(maxEdgePx = 1600)
+        if (frame != null && frame.width > 32 && frame.height > 32) {
+          burstFrames.add(frame)
+        }
+        if (idx < 2) {
+          delay(45L)
+        }
+      }
+      if (burstFrames.isEmpty()) return@launch
+
+      val bestFrame = withContext(Dispatchers.Default) {
+        var best = burstFrames.first()
+        var bestSharpness = CameraEngine.estimateBitmapSharpness(best)
+        for (i in 1 until burstFrames.size) {
+          val candidate = burstFrames[i]
+          val score = CameraEngine.estimateBitmapSharpness(candidate)
+          if (score > bestSharpness) {
+            bestSharpness = score
+            best = candidate
+          }
+        }
+        best
+      }
+
+      try {
         val mlKitDoc = withContext(Dispatchers.Default) {
-          CameraEngine.recognizeTextFromBitmapWithMlKit(alignedHardwareBitmap)
+          CameraEngine.recognizeTextFromBitmapWithMlKit(
+            bitmap = bestFrame,
+            mode = OcrRecognitionMode.ADAPTIVE_FULL,
+          )
         }
         val stabilized = CameraEngine.selectStabilizedLiveOcrDocument(
           previousDoc = liveOcrDetectedDocument,
@@ -976,6 +1066,12 @@ fun CameraScreen(
           // Only update in-place if the user hasn't already dismissed or saved the note
           if (currentDoc != null && currentDoc.savedNoteId == null) {
             latestScannedDocument = stabilized.copy(savedNoteId = null)
+          }
+        }
+      } finally {
+        for (frame in burstFrames) {
+          if (frame !== bestFrame && frame !== latestRawPreviewBitmap && !frame.isRecycled) {
+            frame.recycle()
           }
         }
       }
@@ -1027,12 +1123,39 @@ fun CameraScreen(
   }
 
   fun refreshLiveFocusColorSample(forceGrabBitmap: Boolean = false) {
+    val bgAlignedBmp = if (!forceGrabBitmap) latestBackgroundAnalysisBitmapRef.get() else null
+    if (bgAlignedBmp != null && bgAlignedBmp.width > 16 && bgAlignedBmp.height > 16) {
+      val manualPoint = focusPointNormalized
+      if (manualPoint != null) {
+        focusSampledColorHex = CameraEngine.sampleCenterRadiusColorHexFromBitmap(
+          bitmap = bgAlignedBmp,
+          normX = manualPoint.x,
+          normY = manualPoint.y,
+          radiusPx = 5,
+          filter = colorFilter,
+          exposureEv = exposureEv,
+        )
+      }
+      val smartTarget = smartAutoFocusTarget
+      if (smartTarget != null) {
+        smartFocusSampledColorHex = CameraEngine.sampleCenterRadiusColorHexFromBitmap(
+          bitmap = bgAlignedBmp,
+          normX = smartTarget.clampedX,
+          normY = smartTarget.clampedY,
+          radiusPx = 5,
+          filter = colorFilter,
+          exposureEv = exposureEv,
+        )
+      }
+      return
+    }
+
     val tv = activeTextureView
     val nowUptimeMs = android.os.SystemClock.uptimeMillis()
     var rawBmp = latestRawPreviewBitmap
     if (tv != null &&
       tv.isAvailable &&
-      (forceGrabBitmap || rawBmp == null || (nowUptimeMs - lastPreviewGrabUptimeMs) >= 48L)
+      (forceGrabBitmap || rawBmp == null || (nowUptimeMs - lastPreviewGrabUptimeMs) >= 80L)
     ) {
       val grabbed = try {
         val vw = tv.width
@@ -1073,11 +1196,10 @@ fun CameraScreen(
     }
   }
 
-  // Re-sample the live autofocus hex color immediately whenever the reticle coordinates or
-  // camera visual parameters (filter, exposure, zoom, lens, mirror) change.
+  // Re-sample the live autofocus hex color immediately whenever manual tap or camera visual
+  // parameters (filter, exposure, zoom, lens, mirror) change. Live smart-AF glide color updates
+  // are handled by the throttled ~12 Hz sampling loop below so vsync frames stay allocation-free.
   LaunchedEffect(
-    smartAutoFocusTarget?.clampedX,
-    smartAutoFocusTarget?.clampedY,
     focusPointNormalized,
     colorFilter,
     exposureEv,
@@ -1089,7 +1211,7 @@ fun CameraScreen(
     refreshLiveFocusColorSample(forceGrabBitmap = false)
   }
 
-  // Continuous live autofocus hex color sampling loop across all capture modes and during both
+  // Continuous live autofocus hex color sampling loop (~12 Hz) across all capture modes and during both
   // Smart Autofocus and 7-second Manual Tap-to-Focus overrides.
   LaunchedEffect(
     activeTextureView,
@@ -1128,7 +1250,10 @@ fun CameraScreen(
       return@LaunchedEffect
     }
     while (isActive && manualFocusTarget == null && captureMode != CameraCaptureMode.VISION) {
-      val alignedFrame = captureTransformedAnalysisBitmap(maxEdgePx = 480)
+      val alignedFrame = captureTransformedAnalysisBitmap(
+        maxEdgePx = 360,
+        preferBackgroundStream = true,
+      )
       if (alignedFrame != null && alignedFrame.width > 32 && alignedFrame.height > 32) {
         val detectedTarget = withContext(Dispatchers.Default) {
           CameraEngine.detectSmartFocusObjectWithMlKit(
@@ -1136,14 +1261,11 @@ fun CameraScreen(
             previousTarget = smartAutoFocusTarget,
             fallbackToSalientRegion = true,
             streamMode = true,
+            context = context,
           )
         }
         if (detectedTarget != null && manualFocusTarget == null) {
-          val mergedTarget = CameraEngine.mergeAsyncSmartFocusDetection(
-            liveCurrentTarget = smartAutoFocusTarget,
-            resolvedTarget = detectedTarget,
-          ) ?: detectedTarget
-          smartAutoFocusTarget = mergedTarget
+          val mergedTarget = applyFilteredSmartFocusDetection(detectedTarget)
           smartFocusSampledColorHex = CameraEngine.sampleCenterRadiusColorHexFromBitmap(
             bitmap = alignedFrame,
             normX = mergedTarget.clampedX,
@@ -1154,7 +1276,7 @@ fun CameraScreen(
           )
         }
       }
-      delay(280L)
+      delay(240L)
     }
   }
 
@@ -1167,45 +1289,47 @@ fun CameraScreen(
         previousTarget = smartAutoFocusTarget,
       )
       if (fromVision != null) {
-        smartAutoFocusTarget = CameraEngine.mergeAsyncSmartFocusDetection(
-          liveCurrentTarget = smartAutoFocusTarget,
-          resolvedTarget = fromVision,
-        ) ?: fromVision
+        applyFilteredSmartFocusDetection(fromVision)
         refreshLiveFocusColorSample(forceGrabBitmap = false)
       }
     }
   }
 
-  // Smooth velocity- and trajectory-aware autofocus glide between detection updates.
-  // Traces a small elliptical cornering arc at the start of movement before moving in a straight
-  // line toward the new target, with capped velocity gain and smooth deceleration at arrival.
-  LaunchedEffect(
-    smartAutoFocusTarget?.targetNormX,
-    smartAutoFocusTarget?.targetNormY,
-    manualFocusTarget,
-  ) {
+  // Vsync-paced (`withFrameNanos`) trajectory-aware autofocus glide at native 60/90/120 Hz.
+  // Stays alive across incoming ML Kit target updates (never cancelling mid-glide) and suspends
+  // with zero CPU via `snapshotFlow` when settled at the destination.
+  LaunchedEffect(isInspection, manualFocusTarget == null) {
     if (isInspection || manualFocusTarget != null) {
       return@LaunchedEffect
     }
-    var lastStepMs = System.currentTimeMillis()
     while (isActive && manualFocusTarget == null) {
-      val current = smartAutoFocusTarget ?: break
-      if (current.distanceToDesiredTarget <= 0.0012f && current.speedNormPerSec <= 0.004f) {
-        break
-      }
-      delay(16L)
-      val nowMs = System.currentTimeMillis()
-      val dtSec = ((nowMs - lastStepMs).coerceIn(16L, 120L)) / 1000f
-      lastStepMs = nowMs
-      val latest = smartAutoFocusTarget ?: break
-      if (manualFocusTarget == null) {
-        val stepped = CameraEngine.stepStickyAutofocusTrajectory(
-          currentTarget = latest,
-          dtSeconds = dtSec,
-          timestampMs = nowMs,
-        )
-        smartAutoFocusTarget = stepped
-        refreshLiveFocusColorSample(forceGrabBitmap = false)
+      // Wait until the smart autofocus target needs to move
+      snapshotFlow {
+        val t = smartAutoFocusTarget
+        t != null && (t.distanceToDesiredTarget > 0.0012f || t.speedNormPerSec > 0.004f)
+      }.first { it }
+
+      var lastFrameNanos = 0L
+      while (isActive && manualFocusTarget == null) {
+        val current = smartAutoFocusTarget ?: break
+        if (current.distanceToDesiredTarget <= 0.0012f && current.speedNormPerSec <= 0.004f) {
+          break
+        }
+        val frameNanos = withFrameNanos { it }
+        if (lastFrameNanos == 0L) {
+          lastFrameNanos = frameNanos
+          continue
+        }
+        val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(1f / 240f, 0.05f)
+        lastFrameNanos = frameNanos
+        val latest = smartAutoFocusTarget ?: break
+        if (manualFocusTarget == null) {
+          smartAutoFocusTarget = CameraEngine.stepStickyAutofocusTrajectory(
+            currentTarget = latest,
+            dtSeconds = dtSec,
+            timestampMs = System.currentTimeMillis(),
+          )
+        }
       }
     }
   }
@@ -1246,6 +1370,7 @@ fun CameraScreen(
             sourceDescription = "Live Camera Frame",
             previousResult = latestVisionResult,
             streamMode = true,
+            context = context,
           )
         }
         if (analyzed != null) {
@@ -1260,11 +1385,7 @@ fun CameraScreen(
               previousTarget = smartAutoFocusTarget,
             )
             if (visionFocus != null) {
-              val mergedFocus = CameraEngine.mergeAsyncSmartFocusDetection(
-                liveCurrentTarget = smartAutoFocusTarget,
-                resolvedTarget = visionFocus,
-              ) ?: visionFocus
-              smartAutoFocusTarget = mergedFocus
+              val mergedFocus = applyFilteredSmartFocusDetection(visionFocus)
               smartFocusSampledColorHex = CameraEngine.sampleCenterRadiusColorHexFromBitmap(
                 bitmap = alignedFrame,
                 normX = mergedFocus.clampedX,
@@ -1282,14 +1403,11 @@ fun CameraScreen(
               previousTarget = smartAutoFocusTarget,
               fallbackToSalientRegion = true,
               streamMode = true,
+              context = context,
             )
           }
           if (fallbackFocus != null && manualFocusTarget == null) {
-            val mergedFocus = CameraEngine.mergeAsyncSmartFocusDetection(
-              liveCurrentTarget = smartAutoFocusTarget,
-              resolvedTarget = fallbackFocus,
-            ) ?: fallbackFocus
-            smartAutoFocusTarget = mergedFocus
+            val mergedFocus = applyFilteredSmartFocusDetection(fallbackFocus)
             smartFocusSampledColorHex = CameraEngine.sampleCenterRadiusColorHexFromBitmap(
               bitmap = alignedFrame,
               normX = mergedFocus.clampedX,
@@ -1341,6 +1459,7 @@ fun CameraScreen(
             sourceDescription = "Live Camera Frame",
             previousResult = latestVisionResult,
             streamMode = false,
+            context = context,
           )
         }
         if (hwResult != null && hwResult.tags.isNotEmpty()) {
@@ -2089,7 +2208,7 @@ fun CameraScreen(
             onTextureViewReady = { tv -> activeTextureView = tv },
             onHardwareZoomChanged = { hwZoom -> activeHardwareZoom = hwZoom },
             onVideoControllerReady = { controller -> activeVideoController = controller },
-            onPreviewFrameUpdated = { refreshLiveFocusColorSample(forceGrabBitmap = false) },
+            latestAnalysisBitmapRef = latestBackgroundAnalysisBitmapRef,
             modifier = Modifier.fillMaxSize(),
           )
         }
@@ -2209,7 +2328,10 @@ fun CameraScreen(
         .zIndex(1f),
     ) {
       CameraFocusReticleOverlay(
-        smartAutoFocusTarget = smartAutoFocusTarget,
+        hasSmartAutoFocusTarget = smartAutoFocusTarget != null,
+        smartAutoFocusPointProvider = {
+          smartAutoFocusTarget?.let { Offset(it.clampedX, it.clampedY) }
+        },
         manualFocusTarget = manualFocusTarget,
         focusPointNormalized = focusPointNormalized,
         focusSampledColorHex = focusSampledColorHex,
@@ -3825,6 +3947,7 @@ private fun HardwareCamera2Preview(
   onHardwareZoomChanged: (Float) -> Unit = {},
   onVideoControllerReady: (CameraHardwareVideoController?) -> Unit = {},
   onPreviewFrameUpdated: (() -> Unit)? = null,
+  latestAnalysisBitmapRef: java.util.concurrent.atomic.AtomicReference<Bitmap?>? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -3833,6 +3956,8 @@ private fun HardwareCamera2Preview(
   val currentOnHardwareZoomChanged by rememberUpdatedState(onHardwareZoomChanged)
   val currentOnVideoControllerReady by rememberUpdatedState(onVideoControllerReady)
   val currentOnPreviewFrameUpdated by rememberUpdatedState(onPreviewFrameUpdated)
+  val currentZoomLevel by rememberUpdatedState(zoomLevel)
+  val currentLensFacing by rememberUpdatedState(lensFacing)
   var cameraDevice by remember { mutableStateOf<CameraDevice?>(null) }
   var captureSession by remember { mutableStateOf<CameraCaptureSession?>(null) }
   var previewBuilder by remember { mutableStateOf<CaptureRequest.Builder?>(null) }
@@ -3841,6 +3966,9 @@ private fun HardwareCamera2Preview(
   var activeSensorOrientation by remember { mutableIntStateOf(90) }
   var appliedHardwareZoom by remember { mutableFloatStateOf(1.0f) }
   var lastAppliedManualOverride by remember { mutableStateOf(false) }
+  var lastAppliedAfTarget by remember { mutableStateOf<CameraSmartFocusTarget?>(null) }
+  var lastAppliedAfUptimeMs by remember { mutableLongStateOf(0L) }
+  var lastAppliedControlSignature by remember { mutableStateOf<List<Any?>?>(null) }
   var surfaceReadyTrigger by remember { mutableIntStateOf(0) }
   var isLifecycleResumed by remember {
     mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -3909,11 +4037,25 @@ private fun HardwareCamera2Preview(
     applyCenterCropTransform(tv)
   }
 
-  // Update repeating request when zoom, exposure, flash, or smart/manual focus target changes
+  // Update repeating request when zoom, exposure, flash, capture mode, or throttled/manual focus target changes.
+  // Decouples hardware Camera2 3A updates from 60/120 Hz UI reticle animation frames so the HAL's AF/AE
+  // convergence loop is never thrashed mid-glide.
   LaunchedEffect(zoomLevel, exposureEv, flashMode, captureMode, focusTarget, captureSession, previewBuilder) {
     val session = captureSession ?: return@LaunchedEffect
     val builder = previewBuilder ?: return@LaunchedEffect
     val chars = activeCharacteristics
+    val controlSignature = listOf<Any?>(zoomLevel, exposureEv, flashMode, captureMode, session, builder)
+    val controlsChanged = controlSignature != lastAppliedControlSignature
+    val nowUptimeMs = android.os.SystemClock.uptimeMillis()
+    val afUpdateNeeded = CameraEngine.shouldUpdateHardwareAfRegion(
+      lastAppliedTarget = lastAppliedAfTarget,
+      candidateTarget = focusTarget,
+      lastAppliedUptimeMs = lastAppliedAfUptimeMs,
+      nowUptimeMs = nowUptimeMs,
+    )
+    if (!controlsChanged && !afUpdateNeeded) {
+      return@LaunchedEffect
+    }
     try {
       // Apply flash / torch mode
       when (flashMode) {
@@ -3994,10 +4136,13 @@ private fun HardwareCamera2Preview(
           } else {
             targetZoom
           }
+          // Send destination coordinates for continuous Smart AF so the optical lens begins pulling
+          // smoothly immediately instead of chasing intermediate glide frames.
+          val hardwareTarget = CameraEngine.buildHardwareAfMeteringTarget(focusTarget)
           val sensorRegion = CameraEngine.computeSensorMeteringRegion(
             sensorWidth = activeArray.width(),
             sensorHeight = activeArray.height(),
-            target = focusTarget,
+            target = hardwareTarget,
             sensorOrientationDegrees = activeSensorOrientation,
             lensFacing = lensFacing,
             mirrorFront = mirrorFront,
@@ -4022,20 +4167,13 @@ private fun HardwareCamera2Preview(
         }
 
         val isManual = focusTarget?.isManualOverride == true
-        val continuousMode = if (
-          captureMode == CameraCaptureMode.VIDEO &&
-          CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in availableAfModes
-        ) {
-          CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-        } else if (CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in availableAfModes) {
-          CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-        } else if (CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes) {
-          CaptureRequest.CONTROL_AF_MODE_AUTO
-        } else {
-          null
-        }
+        val smoothAfMode = CameraEngine.selectSmoothHardwareAfMode(
+          availableAfModes = availableAfModes,
+          captureMode = captureMode,
+          isManualOverride = isManual,
+        )
 
-        if (isManual && CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes) {
+        if (isManual && smoothAfMode == CaptureRequest.CONTROL_AF_MODE_AUTO) {
           builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
           builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
           session.capture(builder.build(), null, null)
@@ -4048,13 +4186,18 @@ private fun HardwareCamera2Preview(
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             lastAppliedManualOverride = false
           }
-          if (continuousMode != null) {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, continuousMode)
+          if (smoothAfMode != null) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, smoothAfMode)
           }
         }
       }
 
       session.setRepeatingRequest(builder.build(), null, null)
+      lastAppliedControlSignature = controlSignature
+      if (afUpdateNeeded && focusTarget != null) {
+        lastAppliedAfTarget = focusTarget
+        lastAppliedAfUptimeMs = nowUptimeMs
+      }
     } catch (_: Throwable) {
       // Ignore if camera session was closed
     }
@@ -4118,6 +4261,8 @@ private fun HardwareCamera2Preview(
     var openedDevice: CameraDevice? = null
     var openedSession: CameraCaptureSession? = null
     var previewSurface: Surface? = null
+    var activeAnalysisReader: ImageReader? = null
+    var activeAnalysisThread: HandlerThread? = null
     var activeMediaRecorder: MediaRecorder? = null
     var activeRecordingFile: File? = null
     var isRecorderStarted = false
@@ -4238,27 +4383,143 @@ private fun HardwareCamera2Preview(
 
               val surface = Surface(st)
               previewSurface = surface
+
+              // Lightweight background ImageReader (YUV_420_888) for ML Kit Smart AF and live color sampling
+              // so the main UI/vsync thread never stalls on TextureView.getBitmap().
+              var analysisThread: HandlerThread? = null
+              var analysisReader: ImageReader? = null
+              if (latestAnalysisBitmapRef != null) {
+                try {
+                  val yuvSizes = chars
+                    .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    ?.getOutputSizes(ImageFormat.YUV_420_888)
+                    ?.map { Pair(it.width, it.height) }
+                    .orEmpty()
+                  val chosenYuvSize = CameraEngine.selectOptimalAnalysisYuvSize(
+                    supportedYuvSizes = yuvSizes,
+                    previewSize = chosenSize,
+                    maxEdgePx = 360,
+                  )
+                  if (chosenYuvSize != null) {
+                    val thread = HandlerThread("CameraAnalysisThread").apply { start() }
+                    val handler = Handler(thread.looper)
+                    val reader = ImageReader.newInstance(
+                      chosenYuvSize.first,
+                      chosenYuvSize.second,
+                      ImageFormat.YUV_420_888,
+                      2,
+                    )
+                    var lastConvertUptimeMs = 0L
+                    var reusableY = ByteArray(0)
+                    var reusableU = ByteArray(0)
+                    var reusableV = ByteArray(0)
+                    reader.setOnImageAvailableListener(
+                      { imgReader ->
+                        val image = try {
+                          imgReader.acquireLatestImage()
+                        } catch (_: Throwable) {
+                          null
+                        } ?: return@setOnImageAvailableListener
+                        try {
+                          val nowMs = android.os.SystemClock.uptimeMillis()
+                          if (isDisposed || !isLifecycleResumed || (nowMs - lastConvertUptimeMs) < 90L) {
+                            return@setOnImageAvailableListener
+                          }
+                          lastConvertUptimeMs = nowMs
+                          val planes = image.planes
+                          if (planes.size >= 3) {
+                            val yBuf = planes[0].buffer
+                            val uBuf = planes[1].buffer
+                            val vBuf = planes[2].buffer
+                            val yLen = yBuf.remaining()
+                            val uLen = uBuf.remaining()
+                            val vLen = vBuf.remaining()
+                            if (reusableY.size < yLen) reusableY = ByteArray(yLen)
+                            if (reusableU.size < uLen) reusableU = ByteArray(uLen)
+                            if (reusableV.size < vLen) reusableV = ByteArray(vLen)
+                            yBuf.get(reusableY, 0, yLen)
+                            uBuf.get(reusableU, 0, uLen)
+                            vBuf.get(reusableV, 0, vLen)
+                            val residualZoom = (
+                              CameraEngine.coerceZoom(currentZoomLevel) /
+                                appliedHardwareZoom.coerceAtLeast(1f)
+                              ).coerceAtLeast(1f)
+                            val alignedBmp = CameraEngine.yuv420ToAlignedPreviewBitmap(
+                              yBytes = reusableY,
+                              uBytes = reusableU,
+                              vBytes = reusableV,
+                              width = image.width,
+                              height = image.height,
+                              yRowStride = planes[0].rowStride,
+                              uvRowStride = planes[1].rowStride,
+                              uvPixelStride = planes[1].pixelStride,
+                              sensorOrientationDegrees = sensorOrientation,
+                              lensFacing = currentLensFacing,
+                              viewWidth = tv.width,
+                              viewHeight = tv.height,
+                              residualZoom = residualZoom,
+                              maxEdgePx = 360,
+                            )
+                            if (alignedBmp != null) {
+                              latestAnalysisBitmapRef.set(alignedBmp)
+                            }
+                          }
+                        } catch (_: Throwable) {
+                          // Ignore transient frame conversion errors
+                        } finally {
+                          try {
+                            image.close()
+                          } catch (_: Throwable) {}
+                        }
+                      },
+                      handler,
+                    )
+                    analysisThread = thread
+                    analysisReader = reader
+                    activeAnalysisReader = reader
+                    activeAnalysisThread = thread
+                  }
+                } catch (_: Throwable) {
+                  try {
+                    analysisReader?.close()
+                  } catch (_: Throwable) {}
+                  try {
+                    analysisThread?.quitSafely()
+                  } catch (_: Throwable) {}
+                  analysisReader = null
+                  analysisThread = null
+                }
+              }
+
+              val availableAfModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+              val initialSmoothAfMode = CameraEngine.selectSmoothHardwareAfMode(
+                availableAfModes = availableAfModes,
+                captureMode = captureMode,
+                isManualOverride = false,
+              ) ?: CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+
               val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
               builder.addTarget(surface)
-              builder.set(
-                CaptureRequest.CONTROL_AF_MODE,
-                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-              )
+              analysisReader?.surface?.let { builder.addTarget(it) }
+              builder.set(CaptureRequest.CONTROL_AF_MODE, initialSmoothAfMode)
               previewBuilder = builder
 
               @Suppress("DEPRECATION")
-              fun createStandardSession() {
+              fun createStandardSession(includeAnalysisSurface: Boolean = true) {
                 try {
+                  val targetSurfaces = buildList {
+                    add(surface)
+                    if (includeAnalysisSurface) {
+                      analysisReader?.surface?.let { add(it) }
+                    }
+                  }
                   val previewReqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                    addTarget(surface)
-                    set(
-                      CaptureRequest.CONTROL_AF_MODE,
-                      CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-                    )
+                    targetSurfaces.forEach { addTarget(it) }
+                    set(CaptureRequest.CONTROL_AF_MODE, initialSmoothAfMode)
                   }
                   previewBuilder = previewReqBuilder
                   device.createCaptureSession(
-                    listOf(surface),
+                    targetSurfaces,
                     object : CameraCaptureSession.StateCallback() {
                       override fun onConfigured(session: CameraCaptureSession) {
                         if (isDisposed || !isLifecycleResumed) {
@@ -4274,11 +4535,21 @@ private fun HardwareCamera2Preview(
                         } catch (_: Throwable) {}
                       }
 
-                      override fun onConfigureFailed(session: CameraCaptureSession) {}
+                      override fun onConfigureFailed(session: CameraCaptureSession) {
+                        if (includeAnalysisSurface && analysisReader != null && !isDisposed && isLifecycleResumed) {
+                          latestAnalysisBitmapRef?.set(null)
+                          createStandardSession(includeAnalysisSurface = false)
+                        }
+                      }
                     },
                     mainHandler,
                   )
-                } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                  if (includeAnalysisSurface && analysisReader != null && !isDisposed && isLifecycleResumed) {
+                    latestAnalysisBitmapRef?.set(null)
+                    createStandardSession(includeAnalysisSurface = false)
+                  }
+                }
               }
 
               val videoController = object : CameraHardwareVideoController {
@@ -4348,6 +4619,7 @@ private fun HardwareCamera2Preview(
                         CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
                       )
                     }
+                    latestAnalysisBitmapRef?.set(null)
 
                     try {
                       openedSession?.close()
@@ -4412,12 +4684,23 @@ private fun HardwareCamera2Preview(
 
               if (requestedPhysicalCameraId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 try {
-                  val outputConfig = OutputConfiguration(surface).apply {
-                    setPhysicalCameraId(requestedPhysicalCameraId)
+                  val outputConfigs = buildList {
+                    add(
+                      OutputConfiguration(surface).apply {
+                        setPhysicalCameraId(requestedPhysicalCameraId)
+                      }
+                    )
+                    analysisReader?.surface?.let { analysisSurface ->
+                      add(
+                        OutputConfiguration(analysisSurface).apply {
+                          setPhysicalCameraId(requestedPhysicalCameraId)
+                        }
+                      )
+                    }
                   }
                   val sessionConfig = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
-                    listOf(outputConfig),
+                    outputConfigs,
                     ContextCompat.getMainExecutor(context),
                     object : CameraCaptureSession.StateCallback() {
                       override fun onConfigured(session: CameraCaptureSession) {
@@ -4511,10 +4794,20 @@ private fun HardwareCamera2Preview(
       try {
         previewSurface?.release()
       } catch (_: Throwable) {}
+      try {
+        activeAnalysisReader?.close()
+      } catch (_: Throwable) {}
+      try {
+        activeAnalysisThread?.quitSafely()
+      } catch (_: Throwable) {}
+      latestAnalysisBitmapRef?.set(null)
       captureSession = null
       cameraDevice = null
       previewBuilder = null
       appliedHardwareZoom = 1.0f
+      lastAppliedAfTarget = null
+      lastAppliedAfUptimeMs = 0L
+      lastAppliedControlSignature = null
       currentOnHardwareZoomChanged(1.0f)
     }
   }
@@ -6380,7 +6673,8 @@ private fun executeScannedCodePrimaryAction(
  */
 @Composable
 private fun CameraFocusReticleOverlay(
-  smartAutoFocusTarget: CameraSmartFocusTarget?,
+  hasSmartAutoFocusTarget: Boolean,
+  smartAutoFocusPointProvider: () -> Offset?,
   manualFocusTarget: CameraSmartFocusTarget?,
   focusPointNormalized: Offset?,
   focusSampledColorHex: String?,
@@ -6392,24 +6686,22 @@ private fun CameraFocusReticleOverlay(
 ) {
   val density = LocalDensity.current
   val isManualFocus = focusPointNormalized != null
-  val activeFocusPoint = focusPointNormalized
-    ?: if (manualFocusTarget == null && smartAutoFocusTarget != null) {
-      Offset(smartAutoFocusTarget.clampedX, smartAutoFocusTarget.clampedY)
-    } else {
-      null
-    }
+  val hasActiveIndicator = isManualFocus || (manualFocusTarget == null && hasSmartAutoFocusTarget)
 
-  if (activeFocusPoint != null) {
+  if (hasActiveIndicator) {
     val indicatorTag = if (isManualFocus) "camera_focus_indicator" else "camera_smart_af_indicator"
     val focusRingColor = MaterialTheme.colorScheme.tertiary
     val sampledHex = if (isManualFocus) focusSampledColorHex else smartFocusSampledColorHex
-    val activeHex = sampledHex ?: CameraEngine.sampleSyntheticFocusColorHex(
-      normX = activeFocusPoint.x,
-      normY = activeFocusPoint.y,
-      lensFacing = lensFacing,
-      filter = colorFilter,
-      exposureEv = exposureEv,
-    )
+    val activeHex = sampledHex ?: run {
+      val fallbackPoint = focusPointNormalized ?: Offset(0.5f, 0.5f)
+      CameraEngine.sampleSyntheticFocusColorHex(
+        normX = fallbackPoint.x,
+        normY = fallbackPoint.y,
+        lensFacing = lensFacing,
+        filter = colorFilter,
+        exposureEv = exposureEv,
+      )
+    }
     val swatchColor = remember(activeHex) {
       val rgb = ColorMath.parseHex(activeHex)
       if (rgb != null) {
@@ -6419,6 +6711,13 @@ private fun CameraFocusReticleOverlay(
       }
     }
     var measuredPillWidthPx by remember { mutableIntStateOf(0) }
+    val radiusPx = with(density) { 32.dp.toPx() }
+    val gapPx = with(density) { 6.dp.toPx() }
+    val edgeMarginPx = with(density) { 8.dp.toPx() }
+    val fallbackPillWidthPx = with(density) { 86.dp.toPx() }
+    val pillBottomGuardPx = with(density) { 36.dp.toPx() }
+    val strokeWidthPx = with(density) { 2.dp.toPx() }
+    val centerDotRadiusPx = with(density) { 4.dp.toPx() }
 
     BoxWithConstraints(
       modifier = Modifier
@@ -6427,32 +6726,22 @@ private fun CameraFocusReticleOverlay(
     ) {
       val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
       val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-      val cx = boxW * activeFocusPoint.x
-      val cy = boxH * activeFocusPoint.y
-      val radiusPx = with(density) { 32.dp.toPx() }
-      val gapPx = with(density) { 6.dp.toPx() }
-      val edgeMarginPx = with(density) { 8.dp.toPx() }
-      val fallbackPillWidthPx = with(density) { 86.dp.toPx() }
-      val effectivePillW = if (measuredPillWidthPx > 0) measuredPillWidthPx.toFloat() else fallbackPillWidthPx
-      val pillLeftPx = (cx - effectivePillW / 2f).coerceIn(
-        edgeMarginPx,
-        (boxW - effectivePillW - edgeMarginPx).coerceAtLeast(edgeMarginPx),
-      )
-      val pillTopPx = (cy + radiusPx + gapPx).coerceIn(
-        edgeMarginPx,
-        (boxH - with(density) { 36.dp.toPx() }).coerceAtLeast(edgeMarginPx),
-      )
 
+      // Read gliding reticle coordinates strictly inside the draw/layout lambdas below so
+      // 60/90/120 Hz vsync updates skip recomposition of the overlay tree.
       Canvas(modifier = Modifier.fillMaxSize()) {
+        val point = focusPointNormalized ?: smartAutoFocusPointProvider() ?: return@Canvas
+        val cx = boxW * point.x
+        val cy = boxH * point.y
         drawCircle(
           color = focusRingColor,
           radius = radiusPx,
           center = Offset(cx, cy),
-          style = Stroke(width = 2.dp.toPx()),
+          style = Stroke(width = strokeWidthPx),
         )
         drawCircle(
           color = swatchColor,
-          radius = 4.dp.toPx(),
+          radius = centerDotRadiusPx,
           center = Offset(cx, cy),
         )
       }
@@ -6466,6 +6755,18 @@ private fun CameraFocusReticleOverlay(
         modifier = Modifier
           .onSizeChanged { measuredPillWidthPx = it.width }
           .offset {
+            val point = focusPointNormalized ?: smartAutoFocusPointProvider() ?: Offset(0.5f, 0.5f)
+            val cx = boxW * point.x
+            val cy = boxH * point.y
+            val effectivePillW = if (measuredPillWidthPx > 0) measuredPillWidthPx.toFloat() else fallbackPillWidthPx
+            val pillLeftPx = (cx - effectivePillW / 2f).coerceIn(
+              edgeMarginPx,
+              (boxW - effectivePillW - edgeMarginPx).coerceAtLeast(edgeMarginPx),
+            )
+            val pillTopPx = (cy + radiusPx + gapPx).coerceIn(
+              edgeMarginPx,
+              (boxH - pillBottomGuardPx).coerceAtLeast(edgeMarginPx),
+            )
             IntOffset(
               x = pillLeftPx.roundToInt(),
               y = pillTopPx.roundToInt(),

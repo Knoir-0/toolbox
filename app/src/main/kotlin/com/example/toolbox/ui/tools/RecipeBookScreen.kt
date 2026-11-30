@@ -2961,7 +2961,45 @@ private fun RecipeEditorFullScreenView(
             title = if (isEditing) "Edit Recipe" else "Add Recipe",
             subtext = "Customize ingredients, steps, and cook times",
             icon = if (isEditing) Icons.Default.Edit else Icons.Default.Add,
-            onNavigateBack = onDismiss
+            onNavigateBack = onDismiss,
+            actions = {
+                IconButton(
+                    onClick = {
+                        val result = RecipeItem(
+                            id = initialRecipe?.id ?: "custom_recipe_${java.util.UUID.randomUUID()}",
+                            name = nameField.text.trim(),
+                            subtitle = subtitle.trim().ifEmpty { "Homemade Recipe" },
+                            category = category,
+                            prepTimeMinutes = prepVal,
+                            cookTimeMinutes = cookVal,
+                            servings = servingsVal,
+                            difficulty = difficulty,
+                            ingredients = parsedIngredients,
+                            instructions = parsedInstructions,
+                            tags = templateRecipe?.tags ?: setOf("Custom"),
+                            notes = notesText.trim(),
+                            isFavorite = initialRecipe?.isFavorite ?: true,
+                            isCustom = initialRecipe?.isCustom ?: true
+                        )
+                        onConfirm(result)
+                    },
+                    enabled = isValid,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("save_custom_recipe_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = if (isEditing) "Save Changes" else "Add Recipe",
+                        tint = if (isValid) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -3156,64 +3194,6 @@ private fun RecipeEditorFullScreenView(
                     .fillMaxWidth()
                     .testTag("custom_recipe_notes_input")
             )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = onDismiss,
-                    shape = CircleShape
-                ) {
-                    Text("Cancel")
-                }
-
-                Button(
-                    onClick = {
-                        val result = RecipeItem(
-                            id = initialRecipe?.id ?: "custom_recipe_${java.util.UUID.randomUUID()}",
-                            name = nameField.text.trim(),
-                            subtitle = subtitle.trim().ifEmpty { "Homemade Recipe" },
-                            category = category,
-                            prepTimeMinutes = prepVal,
-                            cookTimeMinutes = cookVal,
-                            servings = servingsVal,
-                            difficulty = difficulty,
-                            ingredients = parsedIngredients,
-                            instructions = parsedInstructions,
-                            tags = templateRecipe?.tags ?: setOf("Custom"),
-                            notes = notesText.trim(),
-                            isFavorite = initialRecipe?.isFavorite ?: true,
-                            isCustom = initialRecipe?.isCustom ?: true
-                        )
-                        onConfirm(result)
-                    },
-                    enabled = isValid,
-                    shape = CircleShape,
-                    modifier = Modifier.testTag("save_custom_recipe_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isEditing) "Save Changes" else "Add Recipe",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
         }
     }
 }

@@ -263,6 +263,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    CameraEngine.initializeVisionContext(applicationContext)
     syncPinnedHomeScreenShortcuts(this)
     MusicPlayerEngine.ensureSystemMediaMonitoring(this)
     MusicPlayerEngine.syncExternalSystemMediaSessions(this)

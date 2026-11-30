@@ -14,9 +14,6 @@ import android.provider.DocumentsContract
 import androidx.compose.ui.graphics.Color
 import com.example.toolbox.ui.main.NavigationPreferencesBridge
 import com.example.toolbox.ui.main.ThemeMode
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.label.ImageLabeling
-import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -3808,6 +3805,7 @@ object GalleryEngine {
       baseDetectorMinConfidence = effectiveThreshold,
       maxLabels = maxLabels,
       sourceDescription = "Gallery Image",
+      streamMode = false,
     )
     if (visionResult != null && visionResult.tags.isNotEmpty()) {
       return visionResult.tags
@@ -3991,9 +3989,27 @@ object GalleryEngine {
 
     ensureActive()
 
-    // 4. Run ML Kit Text Recognition v2 (OCR) if bitmap is available
+    // 4. Run adaptive multi-pass ML Kit Text Recognition v2 (OCR) at up to 1920px so small,
+    // blurry, tilted, or rotated text retains crisp detail (reusing the 1024px bitmap when the
+    // image was not downscaled).
     val mlKitOcrDoc = if (bitmap != null && bitmap.width > 16 && bitmap.height > 16) {
-      CameraEngine.recognizeTextFromBitmapWithMlKit(bitmap)
+      val mayBeDownscaled = maxOf(bitmap.width, bitmap.height) >= 1020
+      val hiResOcrBitmap = if (mayBeDownscaled) {
+        decodeOrientedBitmapFromFile(file, maxDimensionPx = 1920)
+      } else {
+        null
+      }
+      val ocrTarget = hiResOcrBitmap ?: bitmap
+      try {
+        CameraEngine.recognizeTextFromBitmapWithMlKit(
+          bitmap = ocrTarget,
+          mode = OcrRecognitionMode.ADAPTIVE_FULL,
+        )
+      } finally {
+        if (hiResOcrBitmap != null && hiResOcrBitmap !== bitmap) {
+          hiResOcrBitmap.recycle()
+        }
+      }
     } else {
       null
     }
@@ -4012,7 +4028,7 @@ object GalleryEngine {
 
     ensureActive()
 
-    // 5. Run ML Kit Object Detection + Image Labeling for specific object tags & real bounding boxes
+    // 5. Run MediaPipe EfficientDet-Lite2 + EfficientNet-Lite2 (single-image mode) for specific object tags & real bounding boxes
     val mlKitVisionResult = if (bitmap != null && bitmap.width > 16 && bitmap.height > 16) {
       CameraEngine.recognizeVisionTagsFromBitmapWithMlKit(
         bitmap = bitmap,
@@ -4020,6 +4036,7 @@ object GalleryEngine {
         baseDetectorMinConfidence = DEFAULT_ML_KIT_LABEL_CONFIDENCE_THRESHOLD,
         maxLabels = 5,
         sourceDescription = file.name,
+        streamMode = false,
       )
     } else {
       null

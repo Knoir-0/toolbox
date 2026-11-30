@@ -1605,6 +1605,53 @@ private fun WirelessAdbSetupFullScreenView(
       subtext = "Built-in SPAKE2 pairing • uid=2000",
       icon = Icons.Default.AdminPanelSettings,
       onNavigateBack = onDismiss,
+      actions = {
+        if (connectionState == AdbConnectionState.CONNECTED) {
+          IconButton(
+            onClick = {
+              onDisconnect()
+              onDismiss()
+            },
+            modifier = Modifier.size(36.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.LinkOff,
+              contentDescription = "Disconnect",
+              tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+        IconButton(
+          onClick = {
+            if (isPairingMode) {
+              onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode) { paired ->
+                if (paired) {
+                  pairingCodeField = TextFieldValue("")
+                  isPairingMode = false
+                }
+              }
+            } else {
+              onConnect(parsedHost, parsedConnectPort ?: DEFAULT_TERMINAL_ADB_PORT)
+            }
+          },
+          enabled = canSubmit,
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("action_confirm_adb_dialog"),
+        ) {
+          Icon(
+            imageVector = if (isPairingMode) Icons.Default.Key else Icons.Default.Check,
+            contentDescription = if (isPairingMode) "Pair Device" else "Connect Shell",
+            tint = if (canSubmit) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
     )
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -1893,71 +1940,6 @@ private fun WirelessAdbSetupFullScreenView(
             .fillMaxWidth()
             .testTag("adb_pairing_code_input"),
         )
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 2.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          if (connectionState == AdbConnectionState.CONNECTED) {
-            TextButton(
-              onClick = {
-                onDisconnect()
-                onDismiss()
-              },
-              shape = CircleShape,
-            ) {
-              Text("Disconnect", color = MaterialTheme.colorScheme.error)
-            }
-          }
-        }
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          TextButton(
-            onClick = onDismiss,
-            shape = CircleShape,
-          ) {
-            Text("Close")
-          }
-          Button(
-            onClick = {
-              if (isPairingMode) {
-                onPair(parsedHost, parsedPairPort ?: DEFAULT_TERMINAL_PAIR_PORT, parsedPairingCode) { paired ->
-                  if (paired) {
-                    pairingCodeField = TextFieldValue("")
-                    isPairingMode = false
-                  }
-                }
-              } else {
-                onConnect(parsedHost, parsedConnectPort ?: DEFAULT_TERMINAL_ADB_PORT)
-              }
-            },
-            enabled = canSubmit,
-            shape = CircleShape,
-            modifier = Modifier.testTag("action_confirm_adb_dialog"),
-          ) {
-            Icon(
-              imageVector = if (isPairingMode) Icons.Default.Key else Icons.Default.Check,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(if (isPairingMode) "Pair Device" else "Connect Shell")
-          }
-        }
       }
     }
   }

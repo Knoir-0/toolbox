@@ -5731,6 +5731,33 @@ private fun ManageLabelsFullScreenView(
       icon = Icons.Default.NewLabel,
       onNavigateBack = onDismiss,
       additionalBackButtonTestTag = "manage_labels_cancel_button",
+      actions = {
+        val canDone = trimmed.isEmpty() || canAdd
+        IconButton(
+          onClick = {
+            if (canAdd) {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              onAddLabel(trimmed)
+            }
+            onDismiss()
+          },
+          enabled = canDone,
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("manage_labels_done_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = if (canAdd) "Add & Done" else "Done",
+            tint = if (canDone) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
     )
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -6011,49 +6038,6 @@ private fun ManageLabelsFullScreenView(
               }
             }
           }
-        }
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 2.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        TextButton(
-          onClick = onDismiss,
-          shape = CircleShape,
-        ) {
-          Text("Cancel")
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Button(
-          onClick = {
-            if (canAdd) {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              onAddLabel(trimmed)
-            }
-            onDismiss()
-          },
-          enabled = trimmed.isEmpty() || canAdd,
-          shape = CircleShape,
-          modifier = Modifier.testTag("manage_labels_done_button"),
-        ) {
-          Icon(
-            imageVector = if (canAdd) Icons.Default.Add else Icons.Default.Check,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(if (canAdd) "Add & Done" else "Done")
         }
       }
     }

@@ -4527,6 +4527,26 @@ internal fun MoveDestinationFullScreenView(
       subtext = currentDir.absolutePath,
       icon = Icons.AutoMirrored.Filled.DriveFileMove,
       onNavigateBack = onDismiss,
+      actions = {
+        IconButton(
+          onClick = { onConfirmMove(currentDir) },
+          enabled = canMoveHere,
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("confirm_move_here_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = "Move here",
+            tint = if (canMoveHere) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
       searchState = ToolboxTopBarSearchState(
         isActive = isSearchActive,
         query = searchQuery,
@@ -4683,40 +4703,6 @@ internal fun MoveDestinationFullScreenView(
               )
             }
           }
-        }
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 3.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        TextButton(
-          onClick = onDismiss,
-          shape = CircleShape,
-        ) {
-          Text("Cancel")
-        }
-
-        Button(
-          onClick = { onConfirmMove(currentDir) },
-          enabled = canMoveHere,
-          shape = CircleShape,
-          modifier = Modifier.testTag("confirm_move_here_button"),
-        ) {
-          Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Move here")
         }
       }
     }
@@ -5013,6 +4999,10 @@ internal fun TextEditorFullScreenView(
     )
   }
 
+  val lines = textContent.lines().size
+  val chars = textContent.length
+  val canSave = !isTruncatedPreview && hasChanges && !isSaving
+
   Column(
     modifier = modifier
       .fillMaxSize()
@@ -5022,13 +5012,45 @@ internal fun TextEditorFullScreenView(
   ) {
     ToolboxTopBar(
       title = file.name,
-      subtext = "$formatBadge • $sizeFormatted • $statusText",
+      subtext = "$formatBadge • $sizeFormatted • $lines lines • $chars chars • $statusText",
       subtextColor = if (hasChanges) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
       icon = if (FileManagerEngine.isCodeFile(file)) Icons.Default.Code else Icons.Default.Description,
       onNavigateBack = { requestClose() },
       additionalBackButtonTestTag = "text_editor_close_button",
       titleTestTag = "text_editor_modal_title",
       subtextTestTag = "text_editor_modal_subtitle",
+      actions = {
+        IconButton(
+          onClick = {
+            if (isTruncatedPreview || FileManagerEngine.isTextFileTruncated(file)) return@IconButton
+            isSaving = true
+            if (FileManagerEngine.writeTextContent(file, textContent)) {
+              originalContent = textContent
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              onSaved()
+              Toast.makeText(context, "Saved ${file.name}", Toast.LENGTH_SHORT).show()
+            } else {
+              Toast.makeText(context, "Error saving file", Toast.LENGTH_SHORT).show()
+            }
+            isSaving = false
+          },
+          enabled = canSave,
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("text_editor_save_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Save,
+            contentDescription = "Save",
+            tint = if (canSave) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
     )
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -5076,74 +5098,6 @@ internal fun TextEditorFullScreenView(
       ),
       placeholder = { Text("Enter text here...") },
     )
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 3.dp,
-      modifier = Modifier
-        .fillMaxWidth()
-        .testTag("text_editor_action_bar"),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        val lines = textContent.lines().size
-        val chars = textContent.length
-        Text(
-          text = "$lines lines • $chars characters",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier
-            .weight(1f)
-            .padding(end = 8.dp)
-            .testTag("text_editor_stats"),
-        )
-
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          TextButton(
-            onClick = { requestClose() },
-            shape = CircleShape,
-            modifier = Modifier.testTag("text_editor_cancel_button"),
-          ) {
-            Text("Cancel")
-          }
-
-          Button(
-            onClick = {
-              if (isTruncatedPreview || FileManagerEngine.isTextFileTruncated(file)) return@Button
-              isSaving = true
-              if (FileManagerEngine.writeTextContent(file, textContent)) {
-                originalContent = textContent
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onSaved()
-                Toast.makeText(context, "Saved ${file.name}", Toast.LENGTH_SHORT).show()
-              } else {
-                Toast.makeText(context, "Error saving file", Toast.LENGTH_SHORT).show()
-              }
-              isSaving = false
-            },
-            enabled = !isTruncatedPreview && hasChanges && !isSaving,
-            shape = CircleShape,
-            modifier = Modifier.testTag("text_editor_save_button"),
-          ) {
-            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Save")
-          }
-        }
-      }
-    }
   }
 }
 

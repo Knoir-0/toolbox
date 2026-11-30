@@ -3518,17 +3518,52 @@ internal fun CreateZipArchiveFullScreenView(
       .imePadding()
       .testTag("create_zip_dialog"),
   ) {
+    val canCreateArchive = selectedFiles.isNotEmpty() && sanitizedStem.isNotEmpty() && isPasswordConfigValid
     ToolboxTopBar(
       title = "Create Archive",
       subtext = buildString {
-        append("${selectedFiles.size} ${if (selectedFiles.size == 1) "item" else "items"} selected")
+        append("${outputDir.name.ifEmpty { outputDir.absolutePath }}/${outputFile.name}")
+        append(" • ${selectedFiles.size} ${if (selectedFiles.size == 1) "item" else "items"}")
         if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) {
-          append(" • ${encryptionMethod.shortLabel} encrypted")
+          append(" • ${encryptionMethod.shortLabel}")
         }
       },
       icon = if (encryptWithPassword) Icons.Default.Lock else Icons.Default.FolderZip,
       onNavigateBack = onDismiss,
       backContentDescription = "Close create archive",
+      actions = {
+        IconButton(
+          onClick = {
+            onCreateArchive(
+              selectedFiles,
+              outputFile,
+              selectedFormat,
+              compressionLevel,
+              if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) passwordInput else null,
+              if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) encryptionMethod else ArchiveEncryptionMethod.NONE,
+            )
+          },
+          enabled = canCreateArchive,
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("confirm_create_zip_button"),
+        ) {
+          Icon(
+            imageVector = if (encryptWithPassword) Icons.Default.Lock else Icons.Default.Check,
+            contentDescription = if (encryptWithPassword) {
+              "Encrypt & Zip (${selectedFiles.size})"
+            } else {
+              "Zip (${selectedFiles.size})"
+            },
+            tint = if (canCreateArchive) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
     )
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -3917,82 +3952,6 @@ internal fun CreateZipArchiveFullScreenView(
                 )
               }
             }
-          }
-        }
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 2.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Icon(
-            imageVector = Icons.Default.Folder,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(14.dp),
-          )
-          Text(
-            text = "${outputDir.name.ifEmpty { outputDir.absolutePath }}/${outputFile.name}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          TextButton(
-            onClick = onDismiss,
-            shape = CircleShape,
-          ) {
-            Text("Cancel")
-          }
-          Button(
-            onClick = {
-              onCreateArchive(
-                selectedFiles,
-                outputFile,
-                selectedFormat,
-                compressionLevel,
-                if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) passwordInput else null,
-                if (encryptWithPassword && selectedFormat.supportsPasswordEncryption) encryptionMethod else ArchiveEncryptionMethod.NONE,
-              )
-            },
-            enabled = selectedFiles.isNotEmpty() && sanitizedStem.isNotEmpty() && isPasswordConfigValid,
-            shape = CircleShape,
-            modifier = Modifier.testTag("confirm_create_zip_button"),
-          ) {
-            Icon(
-              imageVector = if (encryptWithPassword) Icons.Default.Lock else Icons.Default.FolderZip,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              if (encryptWithPassword) {
-                "Encrypt & Zip (${selectedFiles.size})"
-              } else {
-                "Zip (${selectedFiles.size})"
-              }
-            )
           }
         }
       }
@@ -5113,7 +5072,17 @@ private fun ArchiveTextPreviewFullScreenView(
   ) {
     ToolboxTopBar(
       title = entry.name,
-      subtext = "${entry.archivePath} • ${FileManagerEngine.formatFileSize(entry.sizeBytes)}",
+      subtext = buildString {
+        append("$lineCount ${if (lineCount == 1) "line" else "lines"}")
+        append(" • ")
+        append("$charCount ${if (charCount == 1) "char" else "chars"}")
+        if (searchQuery.trim().isNotEmpty()) {
+          append(" • ")
+          append("$matchCount ${if (matchCount == 1) "match" else "matches"}")
+        }
+        append(" • ")
+        append(FileManagerEngine.formatFileSize(entry.sizeBytes))
+      },
       icon = Icons.Default.Description,
       onNavigateBack = onDismiss,
       backContentDescription = "Close text preview",
@@ -5204,53 +5173,6 @@ private fun ArchiveTextPreviewFullScreenView(
             ),
             color = MaterialTheme.colorScheme.onSurface,
           )
-        }
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 2.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = buildString {
-              append("$lineCount ${if (lineCount == 1) "line" else "lines"}")
-              append(" • ")
-              append("$charCount ${if (charCount == 1) "char" else "chars"}")
-              if (searchQuery.trim().isNotEmpty()) {
-                append(" • ")
-                append("$matchCount ${if (matchCount == 1) "match" else "matches"}")
-              }
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Button(
-          onClick = onExtract,
-          shape = CircleShape,
-        ) {
-          Icon(
-            imageVector = Icons.Default.Unarchive,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Extract")
         }
       }
     }
@@ -5451,57 +5373,6 @@ private fun ArchiveImagePreviewFullScreenView(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
           )
-        }
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 2.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = if (bitmap != null) {
-              "${bitmap.width} × ${bitmap.height} px"
-            } else {
-              entry.extension.uppercase(Locale.getDefault()).ifEmpty { "Image" }
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = "${entry.archivePath} • ${FileManagerEngine.formatFileSize(entry.sizeBytes)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Button(
-          onClick = onExtract,
-          shape = CircleShape,
-        ) {
-          Icon(
-            imageVector = Icons.Default.Unarchive,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Extract")
         }
       }
     }

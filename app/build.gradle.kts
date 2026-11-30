@@ -26,6 +26,11 @@ android {
       isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
+    create("fastDebug") {
+      initWith(getByName("debug"))
+      isMinifyEnabled = false
+      matchingFallbacks += listOf("debug")
+    }
     release {
       isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -40,6 +45,10 @@ android {
     aidl = false
     buildConfig = false
     shaders = false
+  }
+
+  androidResources {
+    noCompress += "tflite"
   }
 
   packaging {
@@ -176,9 +185,11 @@ dependencies {
   implementation(files(stripUnusedMaterialIcons.flatMap { it.outputJar }))
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
+  "fastDebugImplementation"(libs.androidx.compose.ui.tooling)
   // Instrumented tests
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
+  "fastDebugImplementation"(libs.androidx.compose.ui.test.manifest)
 
   // Local tests: jUnit, coroutines, Android runner
   testImplementation(libs.junit)
@@ -203,10 +214,8 @@ dependencies {
 
   // Google ML Kit Text Recognition v2 (On-device OCR for Document / Note Scanner & Gallery Search)
   implementation(libs.mlkit.text.recognition)
-  // Google ML Kit Image Labeling (On-device automatic image tagging for Gallery)
-  implementation(libs.mlkit.image.labeling)
-  // Google ML Kit Object Detection & Tracking (On-device localized object bounding boxes)
-  implementation(libs.mlkit.objectDetection)
+  // MediaPipe Tasks Vision (On-device EfficientDet-Lite2 Object Detection & EfficientNet-Lite2 Image Classification)
+  implementation(libs.mediapipe.tasks.vision)
 }
 
 abstract class SyncRootApkTask : DefaultTask() {
@@ -237,9 +246,9 @@ tasks.matching { it.name == "assembleDebug" || it.name == "packageDebug" }.confi
 
 tasks.register<Exec>("runDebug") {
   group = "application"
-  description = "Builds, delta-installs, and launches the debug APK on the connected emulator or device."
-  dependsOn("assembleDebug")
-  val apkFile = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
+  description = "Builds (unminified), delta-installs, and launches the debug APK on the connected emulator or device."
+  dependsOn("assembleFastDebug")
+  val apkFile = layout.buildDirectory.file("outputs/apk/fastDebug/app-fastDebug.apk")
   inputs.file(apkFile)
   commandLine("android", "run", "--apks=${apkFile.get().asFile.absolutePath}")
 }

@@ -16,8 +16,7 @@ ffmpegKit16kb = "6.1.1"
 whisperAndroid = "1.0.0"
 zxing = "3.5.3"
 mlkitTextRecognition = "16.0.1"
-mlkitImageLabeling = "17.0.9"
-mlkitObjectDetection = "17.0.2"
+mediapipeTasksVision = "1.2.3"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
@@ -47,8 +46,7 @@ ffmpeg-kit-android = { module = "com.moizhassan.ffmpeg:ffmpeg-kit-16kb", version
 whisper-android = { module = "dev.ffmpegkit-maintained:whisper-android", version.ref = "whisperAndroid" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 mlkit-text-recognition = { module = "com.google.mlkit:text-recognition", version.ref = "mlkitTextRecognition" }
-mlkit-image-labeling = { module = "com.google.mlkit:image-labeling", version.ref = "mlkitImageLabeling" }
-mlkit-objectDetection = { module = "com.google.mlkit:object-detection", version.ref = "mlkitObjectDetection" }
+mediapipe-tasks-vision = { module = "com.google.mediapipe:tasks-vision", version.ref = "mediapipeTasksVision" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }

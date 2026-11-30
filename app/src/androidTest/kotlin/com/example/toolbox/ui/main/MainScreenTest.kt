@@ -1819,26 +1819,24 @@ class MainScreenTest {
 
       val modalNode = composeTestRule.onNodeWithTag("text_editor_modal")
       val inputNode = composeTestRule.onNodeWithTag("text_editor_input")
-      val actionBarNode = composeTestRule.onNodeWithTag("text_editor_action_bar")
       val saveButtonNode = composeTestRule.onNodeWithTag("text_editor_save_button")
 
       composeTestRule.onNodeWithTag("files_screen").assertDoesNotExist()
       modalNode.assertIsDisplayed()
       composeTestRule.onNodeWithTag("text_editor_modal_title").assertTextEquals("short.txt")
       inputNode.assertIsDisplayed()
-      actionBarNode.assertIsDisplayed()
       saveButtonNode.assertIsDisplayed()
       saveButtonNode.assertIsNotEnabled()
 
-      // Verify full-screen bounds and Save button inside bottom action bar below text editor input
+      // Verify full-screen bounds and Save button inside top toolbar above text editor input
       val shortModalBounds = modalNode.fetchSemanticsNode().boundsInRoot
       val inputBoundsShort = inputNode.fetchSemanticsNode().boundsInRoot
       val saveBoundsShort = saveButtonNode.fetchSemanticsNode().boundsInRoot
       assertEquals(filesScreenBounds.width, shortModalBounds.width, 2f)
       assertEquals(filesScreenBounds.height, shortModalBounds.height, 2f)
-      assertTrue(saveBoundsShort.top >= inputBoundsShort.bottom)
+      assertTrue(saveBoundsShort.bottom <= inputBoundsShort.top)
 
-      // Edit text and save via the bottom Save button
+      // Edit text and save via the top toolbar Save button
       inputNode.performTextReplacement("Updated short line")
       composeTestRule.waitForIdle()
       saveButtonNode.assertIsEnabled()
@@ -1853,7 +1851,7 @@ class MainScreenTest {
       modalNode.assertDoesNotExist()
       composeTestRule.onNodeWithTag("files_screen").assertIsDisplayed()
 
-      // 3. Tap medium text file (6 lines) -> opens full-screen editor and closes via Cancel
+      // 3. Tap medium text file (6 lines) -> opens full-screen editor and closes via Back/Close
       composeTestRule.onNodeWithTag("file_item_medium.md").performClick()
       composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("text_editor_modal").assertIsDisplayed()
@@ -1862,7 +1860,7 @@ class MainScreenTest {
       assertEquals(filesScreenBounds.width, mediumModalBounds.width, 2f)
       assertEquals(filesScreenBounds.height, mediumModalBounds.height, 2f)
 
-      composeTestRule.onNodeWithTag("text_editor_cancel_button").performClick()
+      composeTestRule.onNodeWithTag("text_editor_close_button").performClick()
       composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("text_editor_modal").assertDoesNotExist()
       composeTestRule.onNodeWithTag("files_screen").assertIsDisplayed()

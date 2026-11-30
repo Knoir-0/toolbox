@@ -634,6 +634,18 @@ class CameraEngineTest {
     assertEquals("Dog", CameraEngine.normalizeAndFilterMlKitLabel("Canidae"))
     assertEquals("Laptop", CameraEngine.normalizeAndFilterMlKitLabel("Netbook"))
     assertEquals("Smartphone", CameraEngine.normalizeAndFilterMlKitLabel("Mobile phone"))
+    assertEquals("Tabby", CameraEngine.normalizeAndFilterMlKitLabel("tabby, tabby cat"))
+    assertEquals("Coffee mug", CameraEngine.normalizeAndFilterMlKitLabel("coffee_mug"))
+
+    // Verify MediaPipe EfficientDet-Lite2 & EfficientNet-Lite2 score calibration and asset paths
+    assertEquals("models/efficientdet_lite2.tflite", CameraEngine.MEDIAPIPE_OBJECT_DETECTOR_ASSET_PATH)
+    assertEquals("models/efficientnet_lite2.tflite", CameraEngine.MEDIAPIPE_IMAGE_CLASSIFIER_ASSET_PATH)
+    assertEquals(0f, CameraEngine.calibrateMediaPipeDetectionScore(0.25f), 0.0001f)
+    assertTrue(CameraEngine.calibrateMediaPipeDetectionScore(0.46f) >= MIN_VISION_CONFIDENCE_THRESHOLD)
+    assertTrue(CameraEngine.calibrateMediaPipeDetectionScore(0.85f) <= 0.99f)
+    assertEquals(0f, CameraEngine.calibrateMediaPipeClassificationScore(0.15f), 0.0001f)
+    assertTrue(CameraEngine.calibrateMediaPipeClassificationScore(0.37f) >= MIN_VISION_CONFIDENCE_THRESHOLD)
+    assertTrue(CameraEngine.calibrateMediaPipeClassificationScore(0.85f) <= 0.99f)
 
     // Verify generic parent hypernyms ("Food", "Electronics") are suppressed when specific child labels exist
     val hypernymFiltered = CameraEngine.suppressGenericHypernymVisionTags(
@@ -2040,5 +2052,282 @@ class CameraEngineTest {
     val buf = java.nio.ByteBuffer.wrap(bytes, matrixOffset, 36)
     val readMatrix = IntArray(9) { buf.int }
     assertEquals(m270.toList(), readMatrix.toList())
+  }
+
+  @Test
+  fun smoothAutofocus_oneEuroFilter_hardwareThrottling_handoff_andYuvSelection() {
+    // 1. One-Euro filter damps small stationary jitter while resetting cleanly on subject switch
+    val base = CameraSmartFocusTarget(
+      normX = 0.50f,
+      normY = 0.50f,
+      targetNormX = 0.50f,
+      targetNormY = 0.50f,
+      trackingId = 10,
+      timestampMs = 1000L,
+    )
+    val (s1, f1) = CameraEngine.filterSmartAutofocusGoalWithOneEuro(null, base, nowMs = 1000L)
+    assertEquals(0.50f, f1.clampedTargetX, 1e-4f)
+
+    val jittered = base.copy(targetNormX = 0.53f, targetNormY = 0.48f, timestampMs = 1240L)
+    val (s2, f2) = CameraEngine.filterSmartAutofocusGoalWithOneEuro(s1, jittered, nowMs = 1240L)
+    // Filtered goal moves less than the raw 0.03f jitter step
+    assertTrue("One-Euro should damp small jitter (${f2.clampedTargetX})", f2.clampedTargetX in 0.502f..0.528f)
+    assertTrue("One-Euro should damp small Y jitter (${f2.clampedTargetY})", f2.clampedTargetY in 0.482f..0.498f)
+
+    // Tracking ID switch resets the filter immediately to the new subject's goal
+    val switched = base.copy(targetNormX = 0.78f, targetNormY = 0.66f, trackingId = 99, timestampMs = 1480L)
+    val (_, fSwitched) = CameraEngine.filterSmartAutofocusGoalWithOneEuro(s2, switched, nowMs = 1480L)
+    assertEquals(0.78f, fSwitched.clampedTargetX, 1e-4f)
+    assertEquals(0.66f, fSwitched.clampedTargetY, 1e-4f)
+
+    // 2. Manual -> Smart AF handoff seeds starting position from manual tap without losing smart destination
+    val manual = CameraEngine.createManualFocusTarget(0.22f, 0.30f, timestampMs = 2000L)
+    val smart = CameraSmartFocusTarget(
+      normX = 0.70f,
+      normY = 0.74f,
+      targetNormX = 0.72f,
+      targetNormY = 0.76f,
+      velocityX = 0.15f,
+      velocityY = 0.10f,
+      timestampMs = 2000L,
+    )
+    val handedOff = CameraEngine.handoffManualToSmartFocus(manual, smart, nowMs = 9000L)
+    assertNotNull(handedOff)
+    assertEquals(0.22f, handedOff!!.clampedX, 1e-4f)
+    assertEquals(0.30f, handedOff.clampedY, 1e-4f)
+    assertEquals(0.72f, handedOff.clampedTargetX, 1e-4f)
+    assertEquals(0.76f, handedOff.clampedTargetY, 1e-4f)
+    assertEquals(0f, handedOff.speedNormPerSec, 1e-4f)
+
+    // 3. Hardware Camera2 3A throttling suppresses 60/120 Hz mid-glide frames & sends destination
+    val glideFrame1 = smart.copy(normX = 0.40f, normY = 0.40f, targetNormX = 0.72f, targetNormY = 0.76f)
+    val glideFrame2 = smart.copy(normX = 0.41f, normY = 0.41f, targetNormX = 0.72f, targetNormY = 0.76f)
+    assertTrue(CameraEngine.shouldUpdateHardwareAfRegion(null, glideFrame1, 0L, 1000L))
+    assertFalse(
+      "Mid-glide frames with same destination must not thrash Camera2 repeating requests",
+      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, glideFrame2, 1000L, 1016L),
+    )
+    val shiftedDest = glideFrame2.copy(targetNormX = 0.80f, targetNormY = 0.80f)
+    assertFalse(
+      "Destination shift within minIntervalMs is throttled",
+      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, shiftedDest, 1000L, 1100L),
+    )
+    assertTrue(
+      "Destination shift past minIntervalMs and minDeltaNorm triggers hardware AF update",
+      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, shiftedDest, 1000L, 1260L),
+    )
+    assertTrue(
+      "Manual tap-to-focus always updates hardware AF immediately",
+      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, manual, 1000L, 1010L),
+    )
+    assertTrue(
+      "Returning from manual override to Smart AF updates hardware AF immediately",
+      CameraEngine.shouldUpdateHardwareAfRegion(manual, glideFrame1, 1010L, 1020L),
+    )
+
+    val hwTarget = CameraEngine.buildHardwareAfMeteringTarget(glideFrame1)
+    assertEquals(0.72f, hwTarget.clampedX, 1e-4f)
+    assertEquals(0.76f, hwTarget.clampedY, 1e-4f)
+
+    // 4. Smooth hardware AF mode prefers CONTINUOUS_VIDEO for continuous Smart AF, AUTO for manual
+    val modes = intArrayOf(
+      android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_AUTO,
+      android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+      android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+    )
+    assertEquals(
+      android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+      CameraEngine.selectSmoothHardwareAfMode(modes, CameraCaptureMode.PHOTO, isManualOverride = false),
+    )
+    assertEquals(
+      android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_AUTO,
+      CameraEngine.selectSmoothHardwareAfMode(modes, CameraCaptureMode.PHOTO, isManualOverride = true),
+    )
+
+    // 5. Background ImageReader YUV size selector picks lightweight ~360px aspect-matched stream
+    val yuvSizes = listOf(Pair(1920, 1080), Pair(1280, 960), Pair(640, 480), Pair(320, 240), Pair(176, 144))
+    val chosenYuv = CameraEngine.selectOptimalAnalysisYuvSize(yuvSizes, Pair(1440, 1080), maxEdgePx = 360)
+    assertEquals(Pair(320, 240), chosenYuv)
+  }
+
+  @Test
+  fun adaptiveOcrHelpers_scoringSkewSharpnessAndEnhancement_behaveAccurately() {
+    // 1. OCR quality scoring ranks crisp text > blurry partial > symbol noise > blank
+    val blankScore = CameraEngine.scoreOcrCandidate("   ", 0, 0.9f)
+    val noiseScore = CameraEngine.scoreOcrCandidate("| / ~ ; ;; !", 5, 0.4f)
+    val partialScore = CameraEngine.scoreOcrCandidate("Rec pt 12", 3, 0.55f)
+    val crispScore = CameraEngine.scoreOcrCandidate("Receipt Total $12.50 Paid", 4, 0.94f)
+    assertEquals(0f, blankScore, 1e-4f)
+    assertTrue("Partial text ($partialScore) should beat symbol noise ($noiseScore)", partialScore > noiseScore)
+    assertTrue("Crisp text ($crispScore) should beat blurry partial ($partialScore)", crispScore > partialScore)
+
+    // 2. Dominant line skew angle ignores near-horizontal lines and computes median tilt
+    assertEquals(null, CameraEngine.computeDominantLineSkewDegrees(listOf(-2.0f, 0.5f, 3.1f, -4.0f)))
+    assertEquals(null, CameraEngine.computeDominantLineSkewDegrees(listOf(89f, -90f, Float.NaN)))
+    val skew = CameraEngine.computeDominantLineSkewDegrees(listOf(14.0f, 18.0f, 22.0f, 1.0f))
+    assertNotNull(skew)
+    assertEquals(18.0f, skew!!, 0.01f)
+
+    // 3. Sharpness estimator distinguishes sharp edges from blurred/flat images
+    val w = 32
+    val h = 32
+    val flatPixels = IntArray(w * h) { 0xFF808080.toInt() }
+    val sharpPixels = IntArray(w * h) { idx ->
+      val x = idx % w
+      val y = idx / w
+      if ((x / 4 + y / 4) % 2 == 0) 0xFFFFFFFF.toInt() else 0xFF101010.toInt()
+    }
+    // Simple 3x3 box-blurred version of sharpPixels
+    val blurredPixels = IntArray(w * h) { idx ->
+      val x = idx % w
+      val y = idx / w
+      var sum = 0
+      var cnt = 0
+      for (dy in -2..2) {
+        for (dx in -2..2) {
+          val nx = (x + dx).coerceIn(0, w - 1)
+          val ny = (y + dy).coerceIn(0, h - 1)
+          sum += sharpPixels[ny * w + nx] and 0xFF
+          cnt++
+        }
+      }
+      val v = sum / cnt
+      (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+    }
+    val flatSharpness = CameraEngine.estimateImageSharpnessFromPixels(flatPixels, w, h)
+    val blurSharpness = CameraEngine.estimateImageSharpnessFromPixels(blurredPixels, w, h)
+    val crispSharpness = CameraEngine.estimateImageSharpnessFromPixels(sharpPixels, w, h)
+    assertEquals(0f, flatSharpness, 1e-3f)
+    assertTrue("Crisp ($crispSharpness) must exceed blurred ($blurSharpness)", crispSharpness > blurSharpness * 2f)
+
+    // 4. enhancePixelsForOcr expands low-contrast range and sharpens edges
+    val lowContrast = IntArray(w * h) { idx ->
+      val x = idx % w
+      val v = if (x < w / 2) 110 else 145
+      (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+    }
+    val enhanced = CameraEngine.enhancePixelsForOcr(lowContrast, w, h, sharpenStrength = 1.35f)
+    val minOut = enhanced.minOf { it and 0xFF }
+    val maxOut = enhanced.maxOf { it and 0xFF }
+    assertTrue("Enhanced low-contrast pixels should span wide dynamic range ($minOut..$maxOut)", maxOut - minOut >= 200)
+  }
+
+  @Test
+  fun adaptiveMultiPassOcr_handlesFastPathDeskewBlurCardinalAndDiagonalRecovery() = kotlinx.coroutines.test.runTest {
+    fun makeCandidate(
+      text: String,
+      conf: Float? = 0.90f,
+      skew: Float? = null,
+    ): CameraEngine.OcrPassCandidate {
+      val doc = CameraEngine.analyzeScannedDocumentText(rawText = text, scannedAtMs = 1000L)
+      return CameraEngine.OcrPassCandidate(
+        document = doc,
+        avgConfidence = conf,
+        medianLineAngleDeg = skew,
+        score = CameraEngine.scoreOcrCandidate(doc.rawText, doc.wordCount, conf),
+      )
+    }
+
+    // 1. Crisp, straight, high-confidence Pass 1 exits immediately (no extra passes)
+    var extraCalls = 0
+    val fastResult = CameraEngine.runAdaptiveOcrPasses(
+      mode = OcrRecognitionMode.ADAPTIVE_FULL,
+      estimatedSharpness = 350f,
+      runBasePass = { makeCandidate("Meeting Agenda Monday Morning Notes", conf = 0.95f, skew = null) },
+      runCardinalPass = { extraCalls++; null },
+      runDeskewPass = { _, _ -> extraCalls++; null },
+      runEnhancedPass = { extraCalls++; null },
+    )
+    assertNotNull(fastResult)
+    assertEquals(0, extraCalls)
+
+    // 2. Tilted Pass 1 triggers auto-deskew at -skewDeg and selects the cleaner deskewed read
+    val deskewAnglesCalled = mutableListOf<Pair<Float, Boolean>>()
+    val deskewResult = CameraEngine.runAdaptiveOcrPasses(
+      mode = OcrRecognitionMode.ADAPTIVE_FULL,
+      estimatedSharpness = 260f,
+      runBasePass = { makeCandidate("Tlt d txt", conf = 0.62f, skew = 19.5f) },
+      runCardinalPass = { null },
+      runDeskewPass = { deg, enh ->
+        deskewAnglesCalled.add(deg to enh)
+        if (!enh && kotlin.math.abs(deg + 19.5f) < 0.1f) {
+          makeCandidate("Tilted document text recovered cleanly", conf = 0.93f, skew = null)
+        } else {
+          null
+        }
+      },
+      runEnhancedPass = { null },
+    )
+    assertNotNull(deskewResult)
+    assertTrue(deskewAnglesCalled.any { kotlin.math.abs(it.first + 19.5f) < 0.1f && !it.second })
+    assertEquals("Tilted document text recovered cleanly", deskewResult!!.document.rawText)
+
+    // 3. Blurry / low-confidence Pass 1 triggers contrast+sharpen enhancement pass
+    var enhancedCalled = false
+    val blurResult = CameraEngine.runAdaptiveOcrPasses(
+      mode = OcrRecognitionMode.ADAPTIVE_FULL,
+      estimatedSharpness = 35f,
+      runBasePass = { makeCandidate("Blry", conf = 0.45f, skew = null) },
+      runCardinalPass = { null },
+      runDeskewPass = { _, _ -> null },
+      runEnhancedPass = {
+        enhancedCalled = true
+        makeCandidate("Blurry receipt total $42.80 thank you", conf = 0.89f, skew = null)
+      },
+    )
+    assertTrue(enhancedCalled)
+    assertEquals("Blurry receipt total $42.80 thank you", blurResult!!.document.rawText)
+
+    // 4. Sideways (90° rotated) image recovers via cardinal pass and stops early once strong
+    val cardinalDeltasTried = mutableListOf<Int>()
+    val rotatedResult = CameraEngine.runAdaptiveOcrPasses(
+      mode = OcrRecognitionMode.ADAPTIVE_FULL,
+      estimatedSharpness = 220f,
+      runBasePass = { null },
+      runCardinalPass = { delta ->
+        cardinalDeltasTried.add(delta)
+        if (delta == 90) {
+          makeCandidate("Invoice #8841 Subtotal $120.00 Paid", conf = 0.92f, skew = null)
+        } else {
+          null
+        }
+      },
+      runDeskewPass = { _, _ -> null },
+      runEnhancedPass = { null },
+    )
+    assertEquals(listOf(90), cardinalDeltasTried)
+    assertEquals("Invoice #8841 Subtotal $120.00 Paid", rotatedResult!!.document.rawText)
+
+    // 5. Heavily tilted text missed at all cardinal angles recovers via diagonal ±25° probes
+    val probedAngles = mutableListOf<Float>()
+    val diagonalResult = CameraEngine.runAdaptiveOcrPasses(
+      mode = OcrRecognitionMode.ADAPTIVE_FULL,
+      estimatedSharpness = 180f,
+      runBasePass = { null },
+      runCardinalPass = { null },
+      runDeskewPass = { deg, enh ->
+        if (enh) probedAngles.add(deg)
+        if (enh && kotlin.math.abs(deg - 25f) < 0.1f) {
+          makeCandidate("CAUTION WET FLOOR SIGN", conf = 0.88f, skew = null)
+        } else {
+          null
+        }
+      },
+      runEnhancedPass = { null },
+    )
+    assertTrue(probedAngles.contains(-25f) && probedAngles.contains(25f))
+    assertEquals("CAUTION WET FLOOR SIGN", diagonalResult!!.document.rawText)
+
+    // 6. LIVE_FAST skips expensive cardinal & diagonal sweeps
+    var liveCardinalCalls = 0
+    CameraEngine.runAdaptiveOcrPasses(
+      mode = OcrRecognitionMode.LIVE_FAST,
+      estimatedSharpness = 180f,
+      runBasePass = { null },
+      runCardinalPass = { liveCardinalCalls++; null },
+      runDeskewPass = { _, _ -> liveCardinalCalls++; null },
+      runEnhancedPass = { null },
+    )
+    assertEquals(0, liveCardinalCalls)
   }
 }

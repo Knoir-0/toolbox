@@ -576,9 +576,7 @@ object FileConverterEngine {
     ConvertibleFormat.XML,
   )
 
-  const val WHISPER_BUNDLED_MODEL_ASSET_PATH = "whisper/ggml-tiny-q5_1.bin"
-  private var cachedWhisperModel: WhisperModel? = null
-  private val whisperModelLock = Any()
+  const val WHISPER_BUNDLED_MODEL_ASSET_PATH = "whisper/ggml-small-q5_1.bin"
   private val whisperInferenceMutex = Mutex()
 
   /**
@@ -1866,9 +1864,17 @@ object FileConverterEngine {
     val documents = if (ocrRunner != null) {
       ocrRunner(sourceFile, sourceFormat)
     } else {
-      val bitmap = BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return false
+      // Apply EXIF orientation and cap at 2048px max edge so rotated phone photos aren't
+      // fed sideways to ML Kit and high-res text stays sharp without OOM risk.
+      val bitmap = GalleryEngine.decodeOrientedBitmapFromFile(
+        file = sourceFile,
+        maxDimensionPx = 2048,
+      ) ?: BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return false
       try {
-        val recognized = CameraEngine.recognizeTextFromBitmapWithMlKit(bitmap = bitmap)
+        val recognized = CameraEngine.recognizeTextFromBitmapWithMlKit(
+          bitmap = bitmap,
+          mode = OcrRecognitionMode.ADAPTIVE_FULL,
+        )
         listOf(
           recognized ?: CameraEngine.analyzeScannedDocumentText(
             rawText = "",
@@ -3085,23 +3091,12 @@ object FileConverterEngine {
     return outputFile.exists() && outputFile.length() > 0L
   }
 
-  private suspend fun getOrLoadWhisperModel(context: Context): WhisperModel? {
-    synchronized(whisperModelLock) {
-      val existing = cachedWhisperModel
-      if (existing != null && existing.isValid) {
-        return existing
-      }
-    }
-    val loaded = try {
+  private suspend fun loadWhisperModel(context: Context): WhisperModel? {
+    return try {
       Whisper.loadModelFromAsset(context.applicationContext, WHISPER_BUNDLED_MODEL_ASSET_PATH)
     } catch (_: Throwable) {
       null
-    } ?: return null
-
-    synchronized(whisperModelLock) {
-      cachedWhisperModel = loaded
     }
-    return loaded
   }
 
   /**
@@ -3273,7 +3268,7 @@ object FileConverterEngine {
 
   /**
    * Runs on-device Whisper speech recognition on a PCM `.wav` file using the bundled
-   * `ggml-tiny-q5_1.bin` quantized model.
+   * `ggml-small-q5_1.bin` quantized model, releasing native model memory once transcription finishes.
    */
   suspend fun transcribeWavWithWhisper(
     context: Context,
@@ -3282,7 +3277,6 @@ object FileConverterEngine {
     threadsOverride: Int? = null,
   ): SpeechTranscriptDocument? {
     if (!wavFile.exists() || wavFile.length() <= 44L) return null
-    val model = getOrLoadWhisperModel(context) ?: return null
     var normalizedTempWav: File? = null
     return try {
       val wavInfo = RandomAccessFile(wavFile, "r").use { parseWavFileInfo(it) }
@@ -3315,11 +3309,20 @@ object FileConverterEngine {
         threads = cpuCores,
       )
       val result = whisperInferenceMutex.withLock {
-        Whisper.transcribe(
-          model = model,
-          audioPath = effectiveWavFile.absolutePath,
-          config = config,
-        )
+        val model = loadWhisperModel(context) ?: return null
+        try {
+          Whisper.transcribe(
+            model = model,
+            audioPath = effectiveWavFile.absolutePath,
+            config = config,
+          )
+        } finally {
+          try {
+            Whisper.releaseModel(model)
+          } catch (_: Throwable) {
+            // Ignore native cleanup errors
+          }
+        }
       }
       val segments = result.segments.mapNotNull { seg ->
         val cleaned = seg.text.trim()

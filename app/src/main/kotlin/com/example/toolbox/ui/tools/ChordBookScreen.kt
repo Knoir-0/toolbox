@@ -4572,6 +4572,21 @@ private fun VoicingInspectorFullScreenView(
       subtext = "${voicing.quality.fullName} • Shape ${voicing.compactNotation}",
       icon = Icons.Default.MusicNote,
       onNavigateBack = onDismiss,
+      actions = {
+        IconButton(
+          onClick = onPinVoicing,
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("inspector_pin_voicing_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.BookmarkAdd,
+            contentDescription = "Pin shape to songbook",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      },
     )
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -4700,38 +4715,6 @@ private fun VoicingInspectorFullScreenView(
               }
             }
           }
-        }
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 2.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        TextButton(
-          onClick = onDismiss,
-          shape = CircleShape,
-        ) {
-          Text("Close")
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Button(
-          onClick = onPinVoicing,
-          shape = CircleShape,
-          modifier = Modifier.testTag("inspector_pin_voicing_button"),
-        ) {
-          Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Pin Shape to Songbook")
         }
       }
     }

@@ -4704,6 +4704,21 @@ private fun PreferredMusicAppPickerFullScreenView(
           }
         },
         additionalBackButtonTestTag = if (isCustomPickerMode) "music_custom_picker_back_button" else null,
+        actions = {
+          IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+              .size(36.dp)
+              .testTag("music_app_picker_done_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Check,
+              contentDescription = "Done",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        },
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -4994,32 +5009,6 @@ private fun PreferredMusicAppPickerFullScreenView(
                 )
               }
             }
-          }
-        }
-      }
-
-      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-      Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-          horizontalArrangement = Arrangement.End,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Button(
-            onClick = onDismiss,
-            shape = CircleShape,
-            modifier = Modifier.testTag("music_app_picker_done_button"),
-          ) {
-            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Done")
           }
         }
       }
@@ -10277,7 +10266,7 @@ private fun ExpandedPlayerSyncedLyricsCard(
                 textAlign = TextAlign.Center,
               )
               Text(
-                text = "Runs completely offline on device",
+                text = "Runs completely offline on device • This may take a while",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.7f),
                 textAlign = TextAlign.Center,
@@ -10429,7 +10418,7 @@ private fun ExpandedPlayerSyncedLyricsCard(
               )
               if (canGenerateLyrics) {
                 Text(
-                  text = "No .lrc or .srt file found • Runs offline with Whisper",
+                  text = "No .lrc or .srt file found • Runs offline with Whisper (may take a while)",
                   style = MaterialTheme.typography.bodySmall,
                   color = Color.White.copy(alpha = 0.7f),
                   textAlign = TextAlign.Center,

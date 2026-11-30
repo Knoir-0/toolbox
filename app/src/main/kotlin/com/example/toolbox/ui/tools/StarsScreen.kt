@@ -3218,6 +3218,7 @@ private fun BirthProfileEditFullScreenView(
   onConfirm: (BirthProfile) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val haptics = LocalHapticFeedback.current
   val focusRequester = remember { FocusRequester() }
   val nowCalendar = remember { Calendar.getInstance() }
   var nameField by remember {
@@ -3333,6 +3334,27 @@ private fun BirthProfileEditFullScreenView(
               modifier = Modifier.size(20.dp),
             )
           }
+        }
+        IconButton(
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onConfirm(previewProfile)
+          },
+          enabled = canSave,
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("birth_profile_save_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = "Save chart",
+            tint = if (canSave) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
+          )
         }
       },
     )
@@ -3504,38 +3526,6 @@ private fun BirthProfileEditFullScreenView(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
           )
-        }
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 2.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        TextButton(
-          onClick = onDismiss,
-          shape = CircleShape,
-        ) {
-          Text("Cancel")
-        }
-
-        Button(
-          onClick = { onConfirm(previewProfile) },
-          enabled = canSave,
-          shape = CircleShape,
-        ) {
-          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Save Chart")
         }
       }
     }
