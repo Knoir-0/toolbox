@@ -23,6 +23,7 @@ import com.example.toolbox.ui.main.AppPermission
 import com.example.toolbox.ui.main.NavigationPreferencesBridge
 import com.example.toolbox.ui.main.Tool
 import com.example.toolbox.ui.main.createStandaloneToolIntent
+import com.example.toolbox.ui.main.createTodoQuickActionIntent
 import com.example.toolbox.ui.main.createToolShortcutBitmap
 import com.example.toolbox.ui.main.resolveShortcutBackgroundColor
 import com.example.toolbox.ui.main.resolveShortcutForegroundColor
@@ -38,10 +39,14 @@ object TodoNotificationHelper {
   const val CHANNEL_NAME = "Scheduled To-Do Notes"
   const val TODO_NOTIFICATION_SHORTCUT_ID = "shortcut_notification_todo_list"
   const val ACTION_TODO_SCHEDULE_ALARM = "com.example.toolbox.ACTION_TODO_SCHEDULE_ALARM"
+  const val ACTION_TODO_NOTIFICATION_COMPLETE = "com.example.toolbox.ACTION_TODO_NOTIFICATION_COMPLETE"
   const val EXTRA_TASK_ID = "extra_todo_task_id"
   const val EXTRA_TASK_TITLE = "extra_todo_task_title"
   const val EXTRA_TASK_CONTENT = "extra_todo_task_content"
   const val EXTRA_SCHEDULED_AT = "extra_todo_scheduled_at"
+  const val EXTRA_NOTIFICATION_ID = "extra_todo_notification_id"
+  const val ACTION_LABEL_MARK_COMPLETED = "Mark completed"
+  const val ACTION_LABEL_RESCHEDULE = "Reschedule"
   const val MAX_SCHEDULED_TASK_ALARMS = 100
 
   private val scheduledAlarmTaskIds: MutableSet<String> =
@@ -81,7 +86,8 @@ object TodoNotificationHelper {
   }
 
   /**
-   * Displays a high-priority heads-up notification with the note's title and contents.
+   * Displays a high-priority heads-up notification with the note's title, contents,
+   * and quick "Mark completed" and "Reschedule" action shortcuts.
    */
   fun showTaskNotification(
     context: Context,
@@ -97,6 +103,51 @@ object TodoNotificationHelper {
       title = task.title,
       content = contentBody,
       summaryText = scheduleSummary,
+      taskId = task.id,
+    )
+  }
+
+  fun createMarkCompletedBroadcastIntent(
+    context: Context,
+    taskId: String,
+    notificationId: Int = taskId.hashCode(),
+  ): Intent {
+    return Intent(context, TodoAlarmReceiver::class.java).apply {
+      action = ACTION_TODO_NOTIFICATION_COMPLETE
+      putExtra(EXTRA_TASK_ID, taskId)
+      putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+    }
+  }
+
+  fun createRescheduleActivityIntent(
+    context: Context,
+    taskId: String,
+    notificationId: Int = taskId.hashCode(),
+  ): Intent {
+    return createTodoQuickActionIntent(
+      context = context,
+      openSchedule = true,
+      rescheduleTaskId = taskId,
+      dismissNotificationId = notificationId,
+    )
+  }
+
+  fun handleCompleteFromNotification(
+    context: Context?,
+    repository: TodoListRepository? = context?.let { SharedPreferencesTodoListRepository(it) },
+    taskId: String?,
+    notificationId: Int = taskId?.hashCode() ?: 0,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): TodoHistorySnapshot? {
+    if (context != null) {
+      runCatching { NotificationManagerCompat.from(context).cancel(notificationId) }
+    }
+    val cleanTaskId = taskId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return TodoListWidgets.completeTaskFromWidget(
+      context = context,
+      taskId = cleanTaskId,
+      repository = repository,
+      nowMillis = nowMillis,
     )
   }
 
@@ -106,6 +157,7 @@ object TodoNotificationHelper {
     title: String,
     content: String,
     summaryText: String? = null,
+    taskId: String? = null,
   ) {
     ensureNotificationChannel(context)
     if (!hasNotificationPermission(context)) return
@@ -152,6 +204,46 @@ object TodoNotificationHelper {
 
     if (!summaryText.isNullOrBlank()) {
       builder.setSubText(summaryText)
+    }
+
+    if (!taskId.isNullOrBlank()) {
+      val completeIntent = createMarkCompletedBroadcastIntent(
+        context = context,
+        taskId = taskId,
+        notificationId = notificationId,
+      )
+      val completePendingIntent = PendingIntent.getBroadcast(
+        context,
+        (notificationId * 31) xor 1,
+        completeIntent,
+        pendingIntentFlags,
+      )
+      builder.addAction(
+        NotificationCompat.Action.Builder(
+          R.drawable.ic_todo_widget_circle_checked,
+          ACTION_LABEL_MARK_COMPLETED,
+          completePendingIntent,
+        ).build()
+      )
+
+      val rescheduleIntent = createRescheduleActivityIntent(
+        context = context,
+        taskId = taskId,
+        notificationId = notificationId,
+      )
+      val reschedulePendingIntent = PendingIntent.getActivity(
+        context,
+        (notificationId * 31) xor 2,
+        rescheduleIntent,
+        pendingIntentFlags,
+      )
+      builder.addAction(
+        NotificationCompat.Action.Builder(
+          R.drawable.ic_todo_widget_schedule,
+          ACTION_LABEL_RESCHEDULE,
+          reschedulePendingIntent,
+        ).build()
+      )
     }
 
     if (todoIconBitmap != null) {
@@ -334,6 +426,21 @@ class TodoAlarmReceiver : BroadcastReceiver() {
           Tool.TODO_LIST,
         )
       }
+      return
+    }
+
+    if (action == TodoNotificationHelper.ACTION_TODO_NOTIFICATION_COMPLETE) {
+      val taskId = intent.getStringExtra(TodoNotificationHelper.EXTRA_TASK_ID)
+      val notificationId = intent.getIntExtra(
+        TodoNotificationHelper.EXTRA_NOTIFICATION_ID,
+        taskId?.hashCode() ?: 0,
+      )
+      TodoNotificationHelper.handleCompleteFromNotification(
+        context = context,
+        repository = repo,
+        taskId = taskId,
+        notificationId = notificationId,
+      )
       return
     }
 

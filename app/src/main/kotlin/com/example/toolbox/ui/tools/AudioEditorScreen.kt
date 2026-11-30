@@ -189,15 +189,13 @@ fun AudioEditorScreen(
   var sourceFileName by remember(initialFile, initialFileName) {
     mutableStateOf(initialFile?.name ?: initialFileName)
   }
-  val cacheImportDirPath = remember(context) {
-    File(context.cacheDir, "converter_imports").absolutePath
-  }
-  val audioDirectory = remember(initialDirectory, sourceFile, initialFile, isInspectionMode) {
+  val audioDirectory = remember(context, initialDirectory, sourceFile, initialFile, isInspectionMode) {
     sourceFile?.parentFile?.takeIf { dir ->
-      dir.absolutePath != cacheImportDirPath && ((dir.exists() && dir.canWrite()) || isInspectionMode)
+      !isConverterTempCacheDirectory(context.cacheDir, dir) &&
+        ((dir.exists() && dir.canWrite()) || isInspectionMode)
     }
-      ?: initialDirectory
-      ?: initialFile?.parentFile
+      ?: initialDirectory?.takeIf { dir -> !isConverterTempCacheDirectory(context.cacheDir, dir) }
+      ?: initialFile?.parentFile?.takeIf { dir -> !isConverterTempCacheDirectory(context.cacheDir, dir) }
       ?: if (isInspectionMode) {
         File("/storage/emulated/0/Audio")
       } else {

@@ -83,6 +83,7 @@ enum class FileViewMode {
 const val MIN_FILES_GRID_COLUMNS = 2
 const val MAX_FILES_GRID_COLUMNS = 6
 const val DEFAULT_FILES_GRID_COLUMNS = 2
+const val FILES_GRID_HIDE_INFO_MIN_COLUMNS = 4
 
 /**
  * Represents a storage volume or device (Root / Internal Storage, SD Card, USB OTG, etc.).
@@ -1688,6 +1689,10 @@ object FileManagerEngine {
 
   fun coerceGridColumnsPerRow(columns: Int): Int {
     return columns.coerceIn(MIN_FILES_GRID_COLUMNS, MAX_FILES_GRID_COLUMNS)
+  }
+
+  fun shouldShowGridItemInfo(columns: Int): Boolean {
+    return coerceGridColumnsPerRow(columns) < FILES_GRID_HIDE_INFO_MIN_COLUMNS
   }
 
   fun getGridColumnsPerRow(context: android.content.Context? = null): Int {

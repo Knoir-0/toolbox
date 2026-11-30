@@ -60,8 +60,6 @@ import org.json.JSONObject
 const val FILE_CONVERTER_PREFS_NAME = "file_converter_preferences"
 const val PREF_KEY_CONVERTER_OUTPUT_DIR = "converter_output_directory"
 const val PREF_KEY_CONVERTER_USE_SAME_FOLDER = "converter_use_same_folder"
-const val DEFAULT_CONVERTED_FOLDER_NAME = "Converted"
-const val DEFAULT_CONVERTED_FOLDER_DISPLAY = "/Converted"
 
 /**
  * High-level media/file family used to group convertible formats in the UI.
@@ -1031,19 +1029,6 @@ object FileConverterEngine {
       extension = targetFormat.extension,
       sourceFile = sourceFile,
     )
-  }
-
-  /**
-   * Returns the default `/Converted` directory on the user's primary storage volume.
-   */
-  fun getDefaultConvertedDirectory(context: Context): File {
-    val root = FileManagerEngine.getUserRootDirectory()
-    val primaryDir = File(root, DEFAULT_CONVERTED_FOLDER_NAME)
-    if (primaryDir.exists() || primaryDir.mkdirs() || root.canWrite()) {
-      return primaryDir
-    }
-    val fallback = context.getExternalFilesDir(null) ?: context.filesDir
-    return File(fallback, DEFAULT_CONVERTED_FOLDER_NAME).apply { mkdirs() }
   }
 
   /**

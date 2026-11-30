@@ -823,14 +823,12 @@ fun VideoEditorScreen(
 
   // Export Settings Dialog
   if (showExportDialog && currentMetadata != null) {
-    val cacheImportDirPath = remember(context) {
-      File(context.cacheDir, "converter_imports").absolutePath
-    }
-    val resolvedOutputDir = remember(currentMetadata.file, initialDirectory, isInspectionMode) {
+    val resolvedOutputDir = remember(context, currentMetadata.file, initialDirectory, isInspectionMode) {
       currentMetadata.file.parentFile?.takeIf { dir ->
-        dir.absolutePath != cacheImportDirPath && ((dir.exists() && dir.canWrite()) || isInspectionMode)
+        !isConverterTempCacheDirectory(context.cacheDir, dir) &&
+          ((dir.exists() && dir.canWrite()) || isInspectionMode)
       }
-        ?: initialDirectory
+        ?: initialDirectory?.takeIf { dir -> !isConverterTempCacheDirectory(context.cacheDir, dir) }
         ?: VideoEditorEngine.getDefaultExportDirectory(context)
     }
     ExportVideoDialog(

@@ -2,6 +2,7 @@ package com.example.toolbox.ui.tools
 
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
+import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -109,7 +110,17 @@ import androidx.core.content.FileProvider
 import com.example.toolbox.ui.theme.ToolboxTheme
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class PendingConverterSaveRequest(
+  val sourceFile: File,
+  val sourceFormat: ConvertibleFormat?,
+  val targetFormat: ConvertibleFormat,
+  val desiredStem: String,
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -178,18 +189,55 @@ fun FileConverterScreen(
     if (src != null && dst != null) FileConverterEngine.getRoute(src, dst) else null
   }
 
-  val fallbackConvertedDir = remember(context, isInspection, initialDirectory) {
-    initialDirectory ?: if (isInspection) {
-      File("/storage/emulated/0/Converted")
-    } else {
-      FileConverterEngine.getDefaultConvertedDirectory(context)
-    }
-  }
-
   // Conversion execution state
   var isConverting by remember { mutableStateOf(false) }
   var lastResult by remember { mutableStateOf<ConversionResult?>(null) }
   val recentConversions = remember { mutableStateListOf<ConvertedFileHistoryItem>() }
+  var pendingSaveRequest by remember { mutableStateOf<PendingConverterSaveRequest?>(null) }
+
+  // System SAF save-as picker used when no writable folder is available
+  val saveDocumentLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartActivityForResult()
+  ) { activityResult ->
+    val request = pendingSaveRequest
+    pendingSaveRequest = null
+    if (activityResult.resultCode == Activity.RESULT_OK) {
+      val destinationUri = activityResult.data?.data
+      if (destinationUri != null && request != null) {
+        isConverting = true
+        lastResult = null
+        coroutineScope.launch {
+          val result = convertFileToDocumentUri(
+            context = context,
+            sourceFile = request.sourceFile,
+            sourceFormat = request.sourceFormat,
+            targetFormat = request.targetFormat,
+            defaultStem = request.desiredStem,
+            destinationUri = destinationUri,
+          )
+          isConverting = false
+          lastResult = result
+          val outFile = result.outputFile
+          if (result.success && outFile != null && outFile.exists()) {
+            recentConversions.add(
+              0,
+              ConvertedFileHistoryItem(
+                sourceName = request.sourceFile.name,
+                outputFile = outFile,
+                sourceFormat = result.sourceFormat,
+                targetFormat = result.targetFormat,
+                backendUsed = result.backendUsed,
+                usedFallback = result.usedFallback,
+                sizeBytes = outFile.length(),
+                durationMs = result.durationMs,
+                timestampMs = System.currentTimeMillis(),
+              )
+            )
+          }
+        }
+      }
+    }
+  }
 
   // System SAF document picker
   val documentPickerLauncher = rememberLauncherForActivityResult(
@@ -497,19 +545,25 @@ fun FileConverterScreen(
           item {
             val dstFormat = selectedTargetFormat
             val stem = FileConverterEngine.extractFileStem(currentFile.name)
-            val cacheImportDirPath = remember(context) {
-              File(context.cacheDir, "converter_imports").absolutePath
-            }
-            val targetDir = currentFile.parentFile?.takeIf { dir ->
-              dir.absolutePath != cacheImportDirPath && (dir.exists() && dir.canWrite() || isInspection)
-            } ?: fallbackConvertedDir
-            val previewOutputName = if (dstFormat != null) {
-              FileConverterEngine.resolveOutputFile(
-                outputDir = targetDir,
-                desiredStem = stem,
-                targetFormat = dstFormat,
+            val targetDir = remember(context, currentFile, initialDirectory, isInspection) {
+              resolveAvailableOutputDirectory(
+                cacheDir = context.cacheDir,
                 sourceFile = currentFile,
-              ).name
+                initialDirectory = initialDirectory,
+                isInspection = isInspection,
+              )
+            }
+            val previewOutputName = if (dstFormat != null) {
+              if (targetDir != null) {
+                FileConverterEngine.resolveOutputFile(
+                  outputDir = targetDir,
+                  desiredStem = stem,
+                  targetFormat = dstFormat,
+                  sourceFile = currentFile,
+                ).name
+              } else {
+                "$stem.${dstFormat.extension}"
+              }
             } else {
               currentFile.name
             }
@@ -546,8 +600,13 @@ fun FileConverterScreen(
                     }
                   }
                 }
+                val saveLocationSummary = if (targetDir != null) {
+                  "Saves as $previewOutputName in ${targetDir.name.ifEmpty { "/" }}"
+                } else {
+                  "Saves as $previewOutputName • Choose location on save"
+                }
                 Text(
-                  text = "Saves as $previewOutputName in ${targetDir.name.ifEmpty { "/" }} • $engineSummary",
+                  text = "$saveLocationSummary • $engineSummary",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                   maxLines = 1,
@@ -588,37 +647,57 @@ fun FileConverterScreen(
               Button(
                 onClick = {
                   val targetFmt = selectedTargetFormat ?: return@Button
-                  isConverting = true
-                  lastResult = null
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-
-                  coroutineScope.launch {
-                    val result = FileConverterEngine.convertFile(
-                      context = context,
-                      sourceFile = currentFile,
-                      targetFormat = targetFmt,
-                      outputDir = targetDir,
-                      desiredStem = stem,
-                      sourceFormatOverride = sourceFormat,
-                    )
-                    isConverting = false
-                    lastResult = result
-                    val outFile = result.outputFile
-                    if (result.success && outFile != null && outFile.exists()) {
-                      recentConversions.add(
-                        0,
-                        ConvertedFileHistoryItem(
-                          sourceName = currentFile.name,
-                          outputFile = outFile,
-                          sourceFormat = result.sourceFormat,
-                          targetFormat = result.targetFormat,
-                          backendUsed = result.backendUsed,
-                          usedFallback = result.usedFallback,
-                          sizeBytes = outFile.length(),
-                          durationMs = result.durationMs,
-                          timestampMs = System.currentTimeMillis(),
-                        )
+                  val outputDir = targetDir
+                  if (outputDir != null) {
+                    isConverting = true
+                    lastResult = null
+                    coroutineScope.launch {
+                      val result = FileConverterEngine.convertFile(
+                        context = context,
+                        sourceFile = currentFile,
+                        targetFormat = targetFmt,
+                        outputDir = outputDir,
+                        desiredStem = stem,
+                        sourceFormatOverride = sourceFormat,
                       )
+                      isConverting = false
+                      lastResult = result
+                      val outFile = result.outputFile
+                      if (result.success && outFile != null && outFile.exists()) {
+                        recentConversions.add(
+                          0,
+                          ConvertedFileHistoryItem(
+                            sourceName = currentFile.name,
+                            outputFile = outFile,
+                            sourceFormat = result.sourceFormat,
+                            targetFormat = result.targetFormat,
+                            backendUsed = result.backendUsed,
+                            usedFallback = result.usedFallback,
+                            sizeBytes = outFile.length(),
+                            durationMs = result.durationMs,
+                            timestampMs = System.currentTimeMillis(),
+                          )
+                        )
+                      }
+                    }
+                  } else {
+                    pendingSaveRequest = PendingConverterSaveRequest(
+                      sourceFile = currentFile,
+                      sourceFormat = sourceFormat,
+                      targetFormat = targetFmt,
+                      desiredStem = stem,
+                    )
+                    val createIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                      addCategory(Intent.CATEGORY_OPENABLE)
+                      type = targetFmt.mimeType
+                      putExtra(Intent.EXTRA_TITLE, "$stem.${targetFmt.extension}")
+                    }
+                    try {
+                      saveDocumentLauncher.launch(createIntent)
+                    } catch (_: Throwable) {
+                      pendingSaveRequest = null
+                      Toast.makeText(context, "Could not open save picker", Toast.LENGTH_SHORT).show()
                     }
                   }
                 },
@@ -702,8 +781,13 @@ fun FileConverterScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                           )
+                          val displayedPath = if (isConverterTempCacheDirectory(context.cacheDir, out.parentFile)) {
+                            "Saved to chosen location"
+                          } else {
+                            out.absolutePath
+                          }
                           Text(
-                            text = out.absolutePath,
+                            text = displayedPath,
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
@@ -1424,6 +1508,136 @@ internal fun copyUriToTempSourceFile(
     createdDstFile?.delete()
     createdImportDir?.delete()
     null
+  }
+}
+
+internal fun isConverterTempCacheDirectory(cacheDir: File, dir: File?): Boolean {
+  if (dir == null) return false
+  val candidatePath = dir.absoluteFile.normalize().path
+  val tempFolderNames = listOf("converter_imports", "converter_exports", "converter_staging")
+  return tempFolderNames.any { folderName ->
+    val rootPath = File(cacheDir, folderName).absoluteFile.normalize().path
+    candidatePath == rootPath || candidatePath.startsWith(rootPath + File.separator)
+  }
+}
+
+internal fun resolveAvailableOutputDirectory(
+  cacheDir: File,
+  sourceFile: File?,
+  initialDirectory: File?,
+  isInspection: Boolean = false,
+): File? {
+  fun File?.usableUserDirectory(): File? {
+    val dir = this ?: return null
+    if (isConverterTempCacheDirectory(cacheDir, dir)) return null
+    return dir.takeIf { (it.exists() && it.isDirectory && it.canWrite()) || isInspection }
+  }
+  return sourceFile?.parentFile.usableUserDirectory()
+    ?: initialDirectory.usableUserDirectory()
+}
+
+private suspend fun convertFileToDocumentUri(
+  context: Context,
+  sourceFile: File,
+  sourceFormat: ConvertibleFormat?,
+  targetFormat: ConvertibleFormat,
+  defaultStem: String,
+  destinationUri: Uri,
+): ConversionResult = withContext(Dispatchers.IO) {
+  val contentResolver = context.contentResolver
+  var chosenDisplayName: String? = null
+  try {
+    contentResolver.query(destinationUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+      if (cursor.moveToFirst()) {
+        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0) chosenDisplayName = cursor.getString(idx)
+      }
+    }
+  } catch (_: Throwable) {}
+
+  val fallbackFileName = "$defaultStem.${targetFormat.extension}"
+  val sanitizedFileName = (chosenDisplayName ?: fallbackFileName)
+    .substringAfterLast('/')
+    .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+    .ifBlank { fallbackFileName }
+  val chosenStem = FileConverterEngine.extractFileStem(sanitizedFileName).ifBlank { defaultStem }
+
+  val stagingDir = File(context.cacheDir, "converter_staging/${System.nanoTime()}").apply { mkdirs() }
+  val stagedResult = try {
+    FileConverterEngine.convertFile(
+      context = context,
+      sourceFile = sourceFile,
+      targetFormat = targetFormat,
+      outputDir = stagingDir,
+      desiredStem = chosenStem,
+      sourceFormatOverride = sourceFormat,
+    )
+  } catch (e: CancellationException) {
+    stagingDir.deleteRecursively()
+    try {
+      DocumentsContract.deleteDocument(contentResolver, destinationUri)
+    } catch (_: Throwable) {}
+    throw e
+  }
+
+  val stagedOut = stagedResult.outputFile
+  if (!stagedResult.success || stagedOut == null || !stagedOut.exists()) {
+    stagingDir.deleteRecursively()
+    try {
+      DocumentsContract.deleteDocument(contentResolver, destinationUri)
+    } catch (_: Throwable) {}
+    return@withContext stagedResult
+  }
+
+  val copiedToUri = try {
+    val outStream = contentResolver.openOutputStream(destinationUri, "wt")
+      ?: contentResolver.openOutputStream(destinationUri)
+    if (outStream != null) {
+      outStream.use { output ->
+        stagedOut.inputStream().use { input ->
+          input.copyTo(output)
+        }
+      }
+      true
+    } else {
+      false
+    }
+  } catch (_: Throwable) {
+    false
+  }
+
+  if (!copiedToUri) {
+    stagingDir.deleteRecursively()
+    try {
+      DocumentsContract.deleteDocument(contentResolver, destinationUri)
+    } catch (_: Throwable) {}
+    return@withContext stagedResult.copy(
+      success = false,
+      outputFile = null,
+      message = "Could not write converted file to the selected location.",
+    )
+  }
+
+  val resolvedRealFile = resolveRealFileFromUri(context, destinationUri)
+  if (resolvedRealFile != null && resolvedRealFile.exists() && resolvedRealFile.length() > 0L) {
+    stagingDir.deleteRecursively()
+    return@withContext stagedResult.copy(outputFile = resolvedRealFile)
+  }
+
+  val exportBucket = File(context.cacheDir, "converter_exports/${System.nanoTime()}").apply { mkdirs() }
+  val finalName = if (sanitizedFileName.contains('.')) {
+    sanitizedFileName
+  } else {
+    "$sanitizedFileName.${targetFormat.extension}"
+  }
+  val exportedCacheCopy = File(exportBucket, finalName)
+  return@withContext try {
+    stagedOut.copyTo(exportedCacheCopy, overwrite = true)
+    stagingDir.deleteRecursively()
+    stagedResult.copy(outputFile = exportedCacheCopy)
+  } catch (_: Throwable) {
+    stagingDir.deleteRecursively()
+    stagedResult
   }
 }
 

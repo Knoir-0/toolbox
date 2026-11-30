@@ -372,9 +372,21 @@ internal fun GamepadControlContent(
         .padding(horizontal = 16.dp, vertical = 12.dp)
         .testTag("bt_gamepad_view"),
     ) {
-      val isLandscape = maxWidth > maxHeight * 1.2f
+      val isLandscape = maxWidth > maxHeight
 
       if (isLandscape) {
+        val availableControlsHeight = (maxHeight - 52.dp).coerceAtLeast(96.dp)
+        val landscapePadSize = minOf(
+          144.dp,
+          availableControlsHeight,
+          (maxWidth - 108.dp) * 0.26f,
+        ).coerceAtLeast(96.dp)
+        val landscapeStickSize = minOf(
+          136.dp,
+          availableControlsHeight * 0.94f,
+          (maxWidth - 108.dp) * 0.24f,
+        ).coerceAtLeast(88.dp)
+
         Column(
           modifier = Modifier.fillMaxSize(),
           verticalArrangement = Arrangement.SpaceBetween,
@@ -450,13 +462,13 @@ internal fun GamepadControlContent(
           ) {
             GamepadDPad(
               actions = actions,
-              size = 144.dp,
+              size = landscapePadSize,
             )
             GamepadJoystick(
               label = "L",
               contentDescription = "Left joystick",
               onMove = actions::setLeftJoystick,
-              size = 136.dp,
+              size = landscapeStickSize,
               modifier = Modifier
                 .align(Alignment.Bottom)
                 .testTag("bt_gamepad_left_joystick"),
@@ -466,18 +478,30 @@ internal fun GamepadControlContent(
               label = "R",
               contentDescription = "Right joystick",
               onMove = actions::setRightJoystick,
-              size = 136.dp,
+              size = landscapeStickSize,
               modifier = Modifier
                 .align(Alignment.Bottom)
                 .testTag("bt_gamepad_right_joystick"),
             )
             GamepadFaceButtons(
               actions = actions,
-              size = 144.dp,
+              size = landscapePadSize,
             )
           }
         }
       } else {
+        val availablePortraitHeight = (maxHeight - 112.dp).coerceAtLeast(200.dp)
+        val portraitPadSize = minOf(
+          156.dp,
+          (maxWidth - 16.dp) / 2f,
+          availablePortraitHeight * 0.51f,
+        ).coerceAtLeast(104.dp)
+        val portraitStickSize = minOf(
+          148.dp,
+          (maxWidth - 16.dp) / 2f,
+          availablePortraitHeight * 0.48f,
+        ).coerceAtLeast(96.dp)
+
         Column(
           modifier = Modifier.fillMaxSize(),
           verticalArrangement = Arrangement.SpaceBetween,
@@ -558,11 +582,11 @@ internal fun GamepadControlContent(
           ) {
             GamepadDPad(
               actions = actions,
-              size = 156.dp,
+              size = portraitPadSize,
             )
             GamepadFaceButtons(
               actions = actions,
-              size = 156.dp,
+              size = portraitPadSize,
             )
           }
 
@@ -578,14 +602,14 @@ internal fun GamepadControlContent(
               label = "L",
               contentDescription = "Left joystick",
               onMove = actions::setLeftJoystick,
-              size = 148.dp,
+              size = portraitStickSize,
               modifier = Modifier.testTag("bt_gamepad_left_joystick"),
             )
             GamepadJoystick(
               label = "R",
               contentDescription = "Right joystick",
               onMove = actions::setRightJoystick,
-              size = 148.dp,
+              size = portraitStickSize,
               modifier = Modifier.testTag("bt_gamepad_right_joystick"),
             )
           }
@@ -1251,7 +1275,7 @@ private fun GamepadFaceButtons(
   size: Dp,
   modifier: Modifier = Modifier,
 ) {
-  val buttonSize = 50.dp
+  val buttonSize = (size * 0.35f).coerceIn(34.dp, 50.dp)
   Box(
     modifier = modifier
       .size(size)

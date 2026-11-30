@@ -1517,6 +1517,7 @@ fun FilesScreen(
             FileViewMode.GRID -> {
               val coercedColumns = FileManagerEngine.coerceGridColumnsPerRow(gridColumnsPerRow)
               val isCompactGrid = coercedColumns >= 5
+              val showFileInfo = FileManagerEngine.shouldShowGridItemInfo(coercedColumns)
               LazyVerticalGrid(
                 columns = GridCells.Fixed(coercedColumns),
                 modifier = Modifier
@@ -1555,6 +1556,7 @@ fun FilesScreen(
                     FileGridItem(
                       item = item,
                       isCompact = isCompactGrid,
+                      showFileInfo = showFileInfo,
                       isSelectionMode = isSelectionMode,
                       isSelected = item.path in selectedPaths,
                       onToggleSelect = {
@@ -3123,6 +3125,7 @@ private fun FileListItem(
 private fun FileGridItem(
   item: FileItem,
   isCompact: Boolean = false,
+  showFileInfo: Boolean = !isCompact,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onToggleSelect: () -> Unit = {},
@@ -3217,7 +3220,7 @@ private fun FileGridItem(
           overflow = TextOverflow.Ellipsis,
         )
 
-        if (!isCompact) {
+        if (showFileInfo) {
           Text(
             text = if (item.isDirectory) {
               "${item.childCount ?: 0} items • ${FileManagerEngine.formatFileSize(item.sizeBytes)}"

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
@@ -1545,18 +1546,37 @@ object TodoListEngine {
 
   data class PendingQuickActionRequest(
     val openSchedule: Boolean,
+    val rescheduleTaskId: String? = null,
     val requestId: Long = System.nanoTime(),
   )
 
   var pendingQuickActionRequest by mutableStateOf<PendingQuickActionRequest?>(null)
     private set
 
+  var externalMutationVersion by mutableIntStateOf(0)
+    private set
+
+  /**
+   * Notifies any active [TodoListScreen] that tasks or completion history were updated externally
+   * (such as via a notification action or home-screen widget).
+   */
+  fun notifyExternalRepositoryChanged() {
+    externalMutationVersion += 1
+  }
+
   /**
    * Requests that [TodoListScreen] immediately focus the "Add a task..." input
-   * ([openSchedule] = `false`) or open the schedule view ([openSchedule] = `true`).
+   * ([openSchedule] = `false`) or open the schedule view ([openSchedule] = `true`),
+   * optionally pre-selecting [rescheduleTaskId] for rescheduling.
    */
-  fun requestQuickAction(openSchedule: Boolean) {
-    pendingQuickActionRequest = PendingQuickActionRequest(openSchedule = openSchedule)
+  fun requestQuickAction(
+    openSchedule: Boolean,
+    rescheduleTaskId: String? = null,
+  ) {
+    pendingQuickActionRequest = PendingQuickActionRequest(
+      openSchedule = openSchedule || !rescheduleTaskId.isNullOrBlank(),
+      rescheduleTaskId = rescheduleTaskId?.trim()?.takeIf { it.isNotEmpty() },
+    )
   }
 
   /**

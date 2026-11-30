@@ -1979,6 +1979,15 @@ class MainScreenTest {
     )
 
     composeTestRule.runOnUiThread {
+      selectedToolState.value = Tool.BLUETOOTH_GAMEPAD
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(
+      android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+      composeTestRule.activity.requestedOrientation,
+    )
+
+    composeTestRule.runOnUiThread {
       selectedToolState.value = Tool.FILES
     }
     composeTestRule.waitForIdle()
@@ -1986,5 +1995,57 @@ class MainScreenTest {
       android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
       composeTestRule.activity.requestedOrientation,
     )
+  }
+
+  @Test
+  fun filesTool_gridView_hidesFileInfoAtFourOrMoreItemsPerRow() {
+    val tempDir = java.io.File(composeTestRule.activity.cacheDir, "grid_info_test_${System.currentTimeMillis()}").apply {
+      mkdirs()
+    }
+    try {
+      val subFolder = java.io.File(tempDir, "MyFolder").apply { mkdirs() }
+      java.io.File(subFolder, "inside.txt").writeText("hello")
+      val sampleFile = java.io.File(tempDir, "report.txt").apply {
+        writeBytes(ByteArray(2048))
+      }
+      val folderItem = com.example.toolbox.ui.tools.FileManagerEngine.toFileItem(subFolder)
+      val expectedFolderInfo = "${folderItem.childCount ?: 0} items • ${com.example.toolbox.ui.tools.FileManagerEngine.formatFileSize(folderItem.sizeBytes)}"
+      val expectedFileInfo = com.example.toolbox.ui.tools.FileManagerEngine.formatFileSize(sampleFile.length())
+
+      setTestContent {
+        com.example.toolbox.ui.tools.FilesScreen(initialDirectory = tempDir)
+      }
+      composeTestRule.waitForIdle()
+
+      // Switch from List -> 2 items per row: folder name & file info are displayed
+      composeTestRule.onNodeWithTag("action_toggle_view_mode").performClick()
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("files_columns_per_row_count", useUnmergedTree = true).assertTextEquals("2")
+      composeTestRule.onNodeWithTag("file_grid_item_MyFolder").assertIsDisplayed()
+      composeTestRule.onNodeWithText("MyFolder", useUnmergedTree = true).assertIsDisplayed()
+      composeTestRule.onNodeWithText(expectedFolderInfo, useUnmergedTree = true).assertIsDisplayed()
+      composeTestRule.onNodeWithText(expectedFileInfo, useUnmergedTree = true).assertIsDisplayed()
+
+      // Cycle to 3 items per row: file info is still displayed
+      composeTestRule.onNodeWithTag("action_toggle_view_mode").performClick()
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("files_columns_per_row_count", useUnmergedTree = true).assertTextEquals("3")
+      composeTestRule.onNodeWithText("MyFolder", useUnmergedTree = true).assertIsDisplayed()
+      composeTestRule.onNodeWithText(expectedFolderInfo, useUnmergedTree = true).assertIsDisplayed()
+      composeTestRule.onNodeWithText(expectedFileInfo, useUnmergedTree = true).assertIsDisplayed()
+
+      // Cycle to 4, 5, and 6 items per row: file info is hidden and only folder/file names remain
+      for (expectedCols in listOf("4", "5", "6")) {
+        composeTestRule.onNodeWithTag("action_toggle_view_mode").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("files_columns_per_row_count", useUnmergedTree = true).assertTextEquals(expectedCols)
+        composeTestRule.onNodeWithText("MyFolder", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("report.txt", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText(expectedFolderInfo, useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText(expectedFileInfo, useUnmergedTree = true).assertDoesNotExist()
+      }
+    } finally {
+      tempDir.deleteRecursively()
+    }
   }
 }

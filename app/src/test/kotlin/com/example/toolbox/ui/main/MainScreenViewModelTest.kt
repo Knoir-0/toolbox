@@ -446,11 +446,10 @@ class MainScreenViewModelTest {
       Tool.ELEMENTS,
       Tool.CALENDAR,
       Tool.SEARCH,
+      Tool.BLUETOOTH_GAMEPAD,
       Tool.TERMINAL,
     )
-    val expectedLandscapeTools = setOf(
-      Tool.BLUETOOTH_GAMEPAD,
-    )
+    val expectedLandscapeTools = emptySet<Tool>()
     val expectedPortraitTools = setOf(
       Tool.CALCULATOR,
       Tool.TODO_LIST,

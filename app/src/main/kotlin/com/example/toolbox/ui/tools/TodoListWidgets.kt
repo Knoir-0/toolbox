@@ -590,6 +590,7 @@ object TodoListWidgets {
       updateAllWidgets(context)
       CalendarWidgets.updateAllWidgets(context)
     }
+    TodoListEngine.notifyExternalRepositoryChanged()
 
     return nextSnapshot
   }
@@ -636,6 +637,7 @@ object TodoListWidgets {
       updateAllWidgets(context)
       CalendarWidgets.updateAllWidgets(context)
     }
+    TodoListEngine.notifyExternalRepositoryChanged()
 
     return restored
   }
@@ -682,6 +684,7 @@ object TodoListWidgets {
       updateAllWidgets(context)
       CalendarWidgets.updateAllWidgets(context)
     }
+    TodoListEngine.notifyExternalRepositoryChanged()
 
     return restored
   }

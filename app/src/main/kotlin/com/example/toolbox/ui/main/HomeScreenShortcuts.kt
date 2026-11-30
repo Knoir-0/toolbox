@@ -44,6 +44,8 @@ const val NOTES_FILTER_MODE_ALL = "all"
 const val NOTES_FILTER_MODE_PINNED = "pinned"
 const val NOTES_FILTER_MODE_LABEL = "label"
 const val EXTRA_TODO_QUICK_ACTION_MODE = "extra_todo_quick_action_mode"
+const val EXTRA_TODO_RESCHEDULE_TASK_ID = "extra_todo_reschedule_task_id"
+const val EXTRA_TODO_DISMISS_NOTIFICATION_ID = "extra_todo_dismiss_notification_id"
 const val TODO_QUICK_ACTION_ADD_TASK = "add_task"
 const val TODO_QUICK_ACTION_SCHEDULE = "schedule"
 const val EXTRA_AUDIO_RECORDER_QUICK_ACTION = "extra_audio_recorder_quick_action"
@@ -565,16 +567,47 @@ fun parseTodoQuickActionMode(intent: Intent?): String? {
 }
 
 /**
+ * Parses an optional task ID to open directly in the To-Do reschedule panel from an incoming [Intent].
+ */
+fun parseTodoRescheduleTaskId(intent: Intent?): String? {
+  val raw = intent?.getStringExtra(EXTRA_TODO_RESCHEDULE_TASK_ID)
+    ?: intent?.data?.getQueryParameter("todo_reschedule_task_id")
+    ?: return null
+  return raw.trim().takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Parses an optional To-Do status-bar notification ID to dismiss when handling an incoming [Intent].
+ */
+fun parseTodoDismissNotificationId(intent: Intent?): Int? {
+  if (intent == null || !intent.hasExtra(EXTRA_TODO_DISMISS_NOTIFICATION_ID)) return null
+  return intent.getIntExtra(EXTRA_TODO_DISMISS_NOTIFICATION_ID, 0)
+}
+
+/**
  * Creates an [Intent] that launches [Tool.TODO_LIST] with either the "Add a task..." input focused
- * ([openSchedule] = `false`) or the schedule view opened ([openSchedule] = `true`).
+ * ([openSchedule] = `false`) or the schedule view opened ([openSchedule] = `true`), optionally
+ * targeting a specific [rescheduleTaskId] for rescheduling.
  */
 fun createTodoQuickActionIntent(
   context: Context,
   openSchedule: Boolean,
+  rescheduleTaskId: String? = null,
+  dismissNotificationId: Int? = null,
 ): Intent {
-  val mode = if (openSchedule) TODO_QUICK_ACTION_SCHEDULE else TODO_QUICK_ACTION_ADD_TASK
+  val mode = if (openSchedule || !rescheduleTaskId.isNullOrBlank()) {
+    TODO_QUICK_ACTION_SCHEDULE
+  } else {
+    TODO_QUICK_ACTION_ADD_TASK
+  }
   return createStandaloneToolIntent(context, Tool.TODO_LIST).apply {
     putExtra(EXTRA_TODO_QUICK_ACTION_MODE, mode)
+    if (!rescheduleTaskId.isNullOrBlank()) {
+      putExtra(EXTRA_TODO_RESCHEDULE_TASK_ID, rescheduleTaskId)
+    }
+    if (dismissNotificationId != null) {
+      putExtra(EXTRA_TODO_DISMISS_NOTIFICATION_ID, dismissNotificationId)
+    }
   }
 }
 

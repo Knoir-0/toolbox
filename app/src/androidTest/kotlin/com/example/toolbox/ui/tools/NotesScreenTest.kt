@@ -1569,4 +1569,79 @@ class NotesScreenTest {
       2f,
     )
   }
+
+  @Test
+  fun todoListScreen_customRecurrence_opensModalSharingCustomRecurrenceContent() {
+    val todoRepo = InMemoryTodoListRepository()
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        TodoListScreen(repository = todoRepo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("todo_input_title").performTextInput("Water ferns")
+    composeTestRule.onNodeWithTag("todo_schedule_button").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("todo_recurrence_custom").performClick()
+    composeTestRule.waitForIdle()
+
+    // Modal AlertDialog is displayed (not the full-screen view with back button)
+    composeTestRule.onNodeWithTag("custom_recurrence_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("custom_recurrence_back_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("custom_recurrence_cancel_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("custom_recurrence_preview_label").assertIsDisplayed()
+
+    // Shared CustomRecurrenceContent controls are present and interactive
+    composeTestRule.onNodeWithTag("todo_custom_recurrence_interval_input").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("custom_recurrence_unit_selector").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("custom_recurrence_ends_never").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("todo_custom_recurrence_confirm").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("custom_recurrence_dialog").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("todo_schedule_dialog").assertIsDisplayed()
+  }
+
+  @Test
+  fun todoListScreen_dueNotificationBanner_supportsMarkCompletedAndRescheduleShortcuts() {
+    val dueMillis = System.currentTimeMillis() - 5_000L
+    val taskA = TodoItem(
+      id = "due-task-a",
+      title = "Check soldering iron tip",
+      scheduledAtMillis = dueMillis,
+    )
+    val taskB = TodoItem(
+      id = "due-task-b",
+      title = "Order flux pen",
+      scheduledAtMillis = dueMillis,
+    )
+    val todoRepo = InMemoryTodoListRepository(initialTasks = listOf(taskA, taskB))
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        TodoListScreen(repository = todoRepo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Banner appears with both Mark completed and Reschedule shortcuts
+    composeTestRule.onNodeWithTag("todo_due_notification_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_due_notification_complete").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_due_notification_reschedule").assertIsDisplayed()
+
+    // Tap Mark completed on the first due notification -> completes task
+    composeTestRule.onNodeWithTag("todo_due_notification_complete").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(1, todoRepo.loadTasks().size)
+
+    // Tap Reschedule on the remaining due notification -> opens ScheduleTaskPanel for that task
+    composeTestRule.onNodeWithTag("todo_due_notification_reschedule").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("todo_due_notification_banner").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("todo_schedule_dialog").assertIsDisplayed()
+  }
 }

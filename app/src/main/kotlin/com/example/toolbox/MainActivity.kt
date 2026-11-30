@@ -42,7 +42,10 @@ import com.example.toolbox.ui.main.EXTRA_NOTES_OPEN_NOTE_ID
 import com.example.toolbox.ui.main.EXTRA_NOTES_QUICK_CAPTURE_MODE
 import com.example.toolbox.ui.main.EXTRA_PLANT_SCHEDULE_MONTH
 import com.example.toolbox.ui.main.EXTRA_PLANT_SCHEDULE_OPEN_SEARCH
+import androidx.core.app.NotificationManagerCompat
+import com.example.toolbox.ui.main.EXTRA_TODO_DISMISS_NOTIFICATION_ID
 import com.example.toolbox.ui.main.EXTRA_TODO_QUICK_ACTION_MODE
+import com.example.toolbox.ui.main.EXTRA_TODO_RESCHEDULE_TASK_ID
 import com.example.toolbox.ui.main.MainScreen
 import com.example.toolbox.ui.main.NOTES_FILTER_MODE_ALL
 import com.example.toolbox.ui.main.NOTES_FILTER_MODE_LABEL
@@ -74,7 +77,9 @@ import com.example.toolbox.ui.main.parsePlantScheduleMonth
 import com.example.toolbox.ui.main.parsePlantScheduleOpenSearch
 import com.example.toolbox.ui.main.parseScreenRecorderQuickAction
 import com.example.toolbox.ui.main.parseStandaloneTool
+import com.example.toolbox.ui.main.parseTodoDismissNotificationId
 import com.example.toolbox.ui.main.parseTodoQuickActionMode
+import com.example.toolbox.ui.main.parseTodoRescheduleTaskId
 import com.example.toolbox.ui.main.rememberNavigationPreferencesRepository
 import com.example.toolbox.ui.main.resolveIncomingIntentFile
 import com.example.toolbox.ui.main.syncPinnedHomeScreenShortcuts
@@ -174,9 +179,14 @@ class MainActivity : ComponentActivity() {
         openNoteId = openNoteId,
       )
     }
-    if (todoQuickActionMode != null) {
+    parseTodoDismissNotificationId(intent)?.let { notifId ->
+      runCatching { NotificationManagerCompat.from(this).cancel(notifId) }
+    }
+    val todoRescheduleTaskId = parseTodoRescheduleTaskId(intent)
+    if (todoQuickActionMode != null || todoRescheduleTaskId != null) {
       TodoListEngine.requestQuickAction(
-        openSchedule = todoQuickActionMode == TODO_QUICK_ACTION_SCHEDULE,
+        openSchedule = todoQuickActionMode == TODO_QUICK_ACTION_SCHEDULE || todoRescheduleTaskId != null,
+        rescheduleTaskId = todoRescheduleTaskId,
       )
     }
     if (audioRecorderQuickAction != null) {
@@ -248,6 +258,7 @@ class MainActivity : ComponentActivity() {
     val expandMusicPlayer = parseExpandMusicPlayer(intent)
     val notesQuickCaptureMode = parseNotesQuickCaptureMode(intent)
     val todoQuickActionMode = parseTodoQuickActionMode(intent)
+    val todoRescheduleTaskId = parseTodoRescheduleTaskId(intent)
     val audioRecorderQuickAction = parseAudioRecorderQuickAction(intent)
     val screenRecorderQuickAction = parseScreenRecorderQuickAction(intent)
     val plantScheduleMonth = parsePlantScheduleMonth(intent)
@@ -277,7 +288,7 @@ class MainActivity : ComponentActivity() {
       parsedFolder != null -> parsedTool ?: Tool.FILES
       expandMusicPlayer -> parsedTool ?: Tool.MUSIC
       notesQuickCaptureMode != null || hasNotesNavigationExtras -> parsedTool ?: Tool.NOTES
-      todoQuickActionMode != null -> parsedTool ?: Tool.TODO_LIST
+      todoQuickActionMode != null || todoRescheduleTaskId != null -> parsedTool ?: Tool.TODO_LIST
       audioRecorderQuickAction != null -> parsedTool ?: Tool.AUDIO_RECORDER
       screenRecorderQuickAction != null -> parsedTool ?: Tool.SCREEN_RECORDER
       plantScheduleMonth != null || plantScheduleOpenSearch -> parsedTool ?: Tool.PLANT_SCHEDULE
@@ -394,6 +405,7 @@ class MainActivity : ComponentActivity() {
     val expandMusicPlayer = parseExpandMusicPlayer(intent)
     val notesQuickCaptureMode = parseNotesQuickCaptureMode(intent)
     val todoQuickActionMode = parseTodoQuickActionMode(intent)
+    val todoRescheduleTaskId = parseTodoRescheduleTaskId(intent)
     val audioRecorderQuickAction = parseAudioRecorderQuickAction(intent)
     val screenRecorderQuickAction = parseScreenRecorderQuickAction(intent)
     val plantScheduleMonth = parsePlantScheduleMonth(intent)
@@ -423,7 +435,7 @@ class MainActivity : ComponentActivity() {
       parsedFolder != null -> parsedTool ?: Tool.FILES
       expandMusicPlayer -> parsedTool ?: Tool.MUSIC
       notesQuickCaptureMode != null || hasNotesNavigationExtras -> parsedTool ?: Tool.NOTES
-      todoQuickActionMode != null -> parsedTool ?: Tool.TODO_LIST
+      todoQuickActionMode != null || todoRescheduleTaskId != null -> parsedTool ?: Tool.TODO_LIST
       audioRecorderQuickAction != null -> parsedTool ?: Tool.AUDIO_RECORDER
       screenRecorderQuickAction != null -> parsedTool ?: Tool.SCREEN_RECORDER
       plantScheduleMonth != null || plantScheduleOpenSearch -> parsedTool ?: Tool.PLANT_SCHEDULE
@@ -490,6 +502,12 @@ class MainActivity : ComponentActivity() {
             }
             if (todoQuickActionMode != null) {
               putExtra(EXTRA_TODO_QUICK_ACTION_MODE, todoQuickActionMode)
+            }
+            if (todoRescheduleTaskId != null) {
+              putExtra(EXTRA_TODO_RESCHEDULE_TASK_ID, todoRescheduleTaskId)
+            }
+            parseTodoDismissNotificationId(intent)?.let { notifId ->
+              putExtra(EXTRA_TODO_DISMISS_NOTIFICATION_ID, notifId)
             }
             if (audioRecorderQuickAction != null) {
               putExtra(EXTRA_AUDIO_RECORDER_QUICK_ACTION, audioRecorderQuickAction)
@@ -559,7 +577,7 @@ class MainActivity : ComponentActivity() {
     } else if (notesQuickCaptureMode != null || hasNotesNavigationExtras) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.NOTES
-    } else if (todoQuickActionMode != null) {
+    } else if (todoQuickActionMode != null || todoRescheduleTaskId != null) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.TODO_LIST
     } else if (audioRecorderQuickAction != null) {

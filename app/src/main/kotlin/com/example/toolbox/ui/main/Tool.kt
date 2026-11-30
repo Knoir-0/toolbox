@@ -265,7 +265,7 @@ enum class Tool(
     title = "Gamepad",
     icon = Icons.Default.SportsEsports,
     category = ToolCategory.DEVICES,
-    screenOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+    screenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
   ),
   OBD2_SCANNER(
     title = "OBD2",

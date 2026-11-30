@@ -788,4 +788,66 @@ class FileConverterEngineTest {
     assertTrue("Expected CancellationException to be rethrown", caughtCancel)
     assertFalse("Cancelling primary conversion must NOT trigger FFmpeg fallback", ffmpegInvoked)
   }
+
+  @Test
+  fun outputDirectoryResolution_rejectsTempCacheBuckets_andReturnsNullWhenNoFolderAvailable() {
+    val fakeCacheDir = File(tempDir, "app_cache").apply { mkdirs() }
+    val importRoot = File(fakeCacheDir, "converter_imports").apply { mkdirs() }
+    val importBucket = File(importRoot, "abc123_999999").apply { mkdirs() }
+    val exportBucket = File(fakeCacheDir, "converter_exports/555555").apply { mkdirs() }
+    val stagingBucket = File(fakeCacheDir, "converter_staging/777777").apply { mkdirs() }
+    val nonConverterTestDir = File(fakeCacheDir, "files_menu_test_123").apply { mkdirs() }
+    val userFolder = File(tempDir, "Documents").apply { mkdirs() }
+
+    assertTrue(isConverterTempCacheDirectory(fakeCacheDir, importRoot))
+    assertTrue(isConverterTempCacheDirectory(fakeCacheDir, importBucket))
+    assertTrue(isConverterTempCacheDirectory(fakeCacheDir, exportBucket))
+    assertTrue(isConverterTempCacheDirectory(fakeCacheDir, stagingBucket))
+    assertFalse(isConverterTempCacheDirectory(fakeCacheDir, nonConverterTestDir))
+    assertFalse(isConverterTempCacheDirectory(fakeCacheDir, userFolder))
+    assertFalse(isConverterTempCacheDirectory(fakeCacheDir, null))
+
+    // Temp-imported file without an initialDirectory has no writable user folder -> null (prompts user)
+    val importedFile = File(importBucket, "cloud_doc.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+    assertNull(
+      resolveAvailableOutputDirectory(
+        cacheDir = fakeCacheDir,
+        sourceFile = importedFile,
+        initialDirectory = null,
+      )
+    )
+
+    // Even if initialDirectory was derived from importedFile.parentFile (e.g. via share intent), still null
+    assertNull(
+      resolveAvailableOutputDirectory(
+        cacheDir = fakeCacheDir,
+        sourceFile = importedFile,
+        initialDirectory = importBucket,
+      )
+    )
+
+    // Temp-imported file when converter was opened from a real folder falls back to initialDirectory
+    assertEquals(
+      userFolder,
+      resolveAvailableOutputDirectory(
+        cacheDir = fakeCacheDir,
+        sourceFile = importedFile,
+        initialDirectory = userFolder,
+      )
+    )
+
+    // Local file in a writable user folder resolves directly to its parent folder
+    val localFile = File(userFolder, "photo.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+    assertEquals(
+      userFolder,
+      resolveAvailableOutputDirectory(
+        cacheDir = fakeCacheDir,
+        sourceFile = localFile,
+        initialDirectory = null,
+      )
+    )
+
+    // Verify no "Converted" directory is created anywhere under tempDir
+    assertFalse(File(tempDir, "Converted").exists())
+  }
 }

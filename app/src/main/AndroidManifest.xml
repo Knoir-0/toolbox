@@ -765,6 +765,7 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.example.toolbox.ACTION_TODO_SCHEDULE_ALARM" />
+                <action android:name="com.example.toolbox.ACTION_TODO_NOTIFICATION_COMPLETE" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
@@ -1107,7 +1108,6 @@
                 <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_REFRESH" />
                 <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_PREV_TUNING" />
                 <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_NEXT_TUNING" />
-                <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_TOGGLE_FAVORITE" />
                 <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_PLAY_STRING" />
                 <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_TOGGLE_MIC" />
                 <action android:name="com.example.toolbox.tuner.ACTION_WIDGET_STOP_MIC" />

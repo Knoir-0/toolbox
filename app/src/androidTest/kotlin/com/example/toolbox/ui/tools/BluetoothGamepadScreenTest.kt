@@ -294,4 +294,30 @@ class BluetoothGamepadScreenTest {
     assertTrue(leftJoystickBounds.bottom > dpadBounds.bottom)
     assertTrue(rightJoystickBounds.bottom > abxyBounds.bottom)
   }
+
+  @Test
+  fun gamepadControl_portraitLayout_placesJoysticksInBottomRowBelowDpadAndFaceButtons() {
+    composeTestRule.setContent {
+      ToolboxTheme {
+        Surface {
+          Box(modifier = Modifier.size(width = 400.dp, height = 800.dp)) {
+            GamepadControlContent(
+              deviceName = "Living Room TV",
+              actions = NoOpGamepadActions,
+              onDisconnect = {},
+              showToolbar = false,
+            )
+          }
+        }
+      }
+    }
+
+    val dpadBounds = composeTestRule.onNodeWithTag("bt_gamepad_dpad").fetchSemanticsNode().boundsInRoot
+    val abxyBounds = composeTestRule.onNodeWithTag("bt_gamepad_abxy").fetchSemanticsNode().boundsInRoot
+    val leftJoystickBounds = composeTestRule.onNodeWithTag("bt_gamepad_left_joystick").fetchSemanticsNode().boundsInRoot
+    val rightJoystickBounds = composeTestRule.onNodeWithTag("bt_gamepad_right_joystick").fetchSemanticsNode().boundsInRoot
+
+    assertTrue(leftJoystickBounds.top >= dpadBounds.bottom)
+    assertTrue(rightJoystickBounds.top >= abxyBounds.bottom)
+  }
 }

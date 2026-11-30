@@ -7,6 +7,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -431,30 +432,54 @@ fun TodoListScreen(
   val subtaskHeightsPx = remember { mutableStateMapOf<String, Float>() }
   var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
+  fun reloadFromExternalMutation() {
+    val latestTasks = repo.loadTasks()
+    val todayKey = getTodayDateKey()
+    val latestCompletedToday = repo.getCompletedTodayCount(todayKey)
+    val latestCompletedTasks = repo.loadCompletedTasks(todayKey)
+    if (latestTasks != tasks ||
+      latestCompletedToday != completedTodayCount ||
+      latestCompletedTasks != completedTasks
+    ) {
+      tasks = latestTasks
+      completedTodayCount = latestCompletedToday
+      completedTasks = latestCompletedTasks
+      val activeScheduledIds = latestTasks.filter { it.isScheduled }.map { it.id }.toSet()
+      duePopupTasks = duePopupTasks.filter { it.id in activeScheduledIds }
+      undoStack = TodoListWidgets.loadUndoStack(context)
+      redoStack = TodoListWidgets.loadRedoStack(context)
+    }
+  }
+
   // Check midnight reset periodically / on resume
   val lifecycleOwner = LocalLifecycleOwner.current
   androidx.compose.runtime.DisposableEffect(lifecycleOwner, repo) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
-        val latestTasks = repo.loadTasks()
-        val latestCompletedToday = repo.getCompletedTodayCount(getTodayDateKey())
-        val latestCompletedTasks = repo.loadCompletedTasks(getTodayDateKey())
-        if (latestTasks != tasks ||
-          latestCompletedToday != completedTodayCount ||
-          latestCompletedTasks != completedTasks
-        ) {
-          tasks = latestTasks
-          completedTodayCount = latestCompletedToday
-          completedTasks = latestCompletedTasks
-          undoStack = TodoListWidgets.loadUndoStack(context)
-          redoStack = TodoListWidgets.loadRedoStack(context)
-        }
+        reloadFromExternalMutation()
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
     }
+  }
+
+  LaunchedEffect(TodoListEngine.externalMutationVersion) {
+    if (TodoListEngine.externalMutationVersion > 0) {
+      reloadFromExternalMutation()
+    }
+  }
+
+  fun openScheduleForTask(task: TodoItem) {
+    fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
+    scheduleStartMillis = task.scheduledAtMillis
+    scheduleRecurrenceRule = task.recurrenceRule
+    selectedSchedulePreset = task.recurrenceRule?.takeIf { !it.isCustomConfigured }
+      ?: TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr")
+    schedulingTaskId = task.id
+    isSchedulingBulk = false
+    showSchedulePanel = true
   }
 
   LaunchedEffect(Unit) {
@@ -472,11 +497,27 @@ fun TodoListScreen(
     if (!isTodoFolderGranted) return@LaunchedEffect
     val pending = TodoListEngine.consumePendingQuickActionRequest()
     if (pending != null || initialFocusAddTask || initialOpenSchedule) {
+      val rescheduleTaskId = pending?.rescheduleTaskId
       val openSchedule = pending?.openSchedule ?: initialOpenSchedule
       val focusAddTask = if (pending != null) !pending.openSchedule else initialFocusAddTask
       selectedTaskIds = emptySet()
       inlineEditingTaskId = null
-      if (openSchedule) {
+      if (!rescheduleTaskId.isNullOrBlank()) {
+        val latestTasks = repo.loadTasks()
+        if (latestTasks != tasks) {
+          tasks = latestTasks
+        }
+        val targetTask = tasks.firstOrNull { it.id == rescheduleTaskId }
+        duePopupTasks = duePopupTasks.filter { it.id != rescheduleTaskId }
+        selectedTab = TodoFilterTab.SCHEDULED
+        if (targetTask != null) {
+          openScheduleForTask(targetTask)
+        } else {
+          schedulingTaskId = null
+          isSchedulingBulk = false
+          showSchedulePanel = true
+        }
+      } else if (openSchedule) {
         selectedTab = TodoFilterTab.SCHEDULED
         schedulingTaskId = null
         isSchedulingBulk = false
@@ -674,17 +715,6 @@ fun TodoListScreen(
     } else {
       selectedTaskIds + taskId
     }
-  }
-
-  fun openScheduleForTask(task: TodoItem) {
-    fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
-    scheduleStartMillis = task.scheduledAtMillis
-    scheduleRecurrenceRule = task.recurrenceRule
-    selectedSchedulePreset = task.recurrenceRule?.takeIf { !it.isCustomConfigured }
-      ?: TodoRecurrenceRule(interval = 1, unit = TodoRecurrenceUnit.HOUR, presetLabel = "1 hr")
-    schedulingTaskId = task.id
-    isSchedulingBulk = false
-    showSchedulePanel = true
   }
 
   fun addTask() {
@@ -1773,8 +1803,14 @@ fun TodoListScreen(
           if (topDue != null) {
             DueNotificationPopupCard(
               task = topDue,
+              onMarkCompleted = {
+                duePopupTasks = duePopupTasks.filter { it.id != topDue.id }
+                TodoNotificationHelper.cancelTaskAlarm(context, topDue.id)
+                completeTask(topDue)
+              },
               onReschedule = {
                 duePopupTasks = duePopupTasks.filter { it.id != topDue.id }
+                runCatching { NotificationManagerCompat.from(context).cancel(topDue.id.hashCode()) }
                 openScheduleForTask(topDue)
               },
               onDismiss = {
@@ -4868,11 +4904,12 @@ private fun SavedTasksSheet(
 
 /**
  * In-app notification card that pops up when a scheduled note's date/time is reached,
- * displaying the note title and contents alongside quick Reschedule and Dismiss actions.
+ * displaying the note title and contents alongside quick Mark completed, Reschedule, and Dismiss actions.
  */
 @Composable
 private fun DueNotificationPopupCard(
   task: TodoItem,
+  onMarkCompleted: () -> Unit,
   onReschedule: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -4952,12 +4989,31 @@ private fun DueNotificationPopupCard(
 
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         TextButton(
+          onClick = onMarkCompleted,
+          shape = CircleShape,
+          modifier = Modifier.testTag("todo_due_notification_complete"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.TaskAlt,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "Mark completed",
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
+
+        TextButton(
           onClick = onReschedule,
-          shape = RoundedCornerShape(12.dp),
+          shape = CircleShape,
           modifier = Modifier.testTag("todo_due_notification_reschedule"),
         ) {
           Icon(
@@ -5508,9 +5564,10 @@ private fun ScheduleTaskPanel(
     val initialCustomRule = remember(recurrenceRule, anchorDay) {
       recurrenceRule?.toCustomRecurrenceRule(anchorDay) ?: CustomRecurrenceRule.defaultForDay(anchorDay)
     }
-    CustomRecurrenceDialog(
+    CustomRecurrenceModalDialog(
       initialRule = initialCustomRule,
       anchorDay = anchorDay,
+      taskTitle = taskTitle,
       allowSubDailyUnits = true,
       confirmButtonTestTag = "todo_custom_recurrence_confirm",
       intervalInputTestTag = "todo_custom_recurrence_interval_input",

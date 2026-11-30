@@ -59,7 +59,6 @@ class GuitarTunerWidgetTest {
     assertFalse(state.isListening)
     assertFalse(state.isSignalActive)
     assertFalse(state.isInTune)
-    assertEquals("TAP MIC", state.statusBadgeText)
     assertEquals("Tap string or mic", state.compactSubtitleText)
     assertEquals(0, state.selectedStringIndex)
     assertEquals("E", state.activeString.noteName)
@@ -117,13 +116,10 @@ class GuitarTunerWidgetTest {
   }
 
   @Test
-  fun toggleFavoriteAndStringSelection_updatesWidgetState() {
+  fun stringSelectionAndMicToggle_updatesWidgetState() {
     GuitarTunerWidgets.saveSelectedPreset(context = null, preset = GuitarTuningPreset.OPEN_G)
     assertFalse(GuitarTunerWidgets.resolveWidgetState(context = null).isFavorite)
-
-    val nowFav = GuitarTunerWidgets.toggleFavoriteFromWidget(context = null)
-    assertTrue(nowFav)
-    assertTrue(GuitarTunerWidgets.resolveWidgetState(context = null).isFavorite)
+    assertEquals(56f, GuitarTunerWidgets.HERO_MIC_BUTTON_SIZE_DP, 0.001f)
 
     val spec = GuitarTunerWidgets.selectAndPlayStringFromWidget(
       context = null,
@@ -146,7 +142,6 @@ class GuitarTunerWidgetTest {
     assertTrue(listeningState.isListening)
     assertFalse(listeningState.isSignalActive)
     assertFalse(listeningState.isInTune)
-    assertEquals("LISTENING", listeningState.statusBadgeText)
     assertEquals("Listening for strings…", listeningState.compactSubtitleText)
 
     // 2. Flat reading on 5th string (A2 = 110 Hz, -11 cents)
@@ -160,7 +155,7 @@ class GuitarTunerWidgetTest {
     val flatState = GuitarTunerWidgets.resolveWidgetState(context = null)
     assertTrue(flatState.isSignalActive)
     assertFalse(flatState.isInTune)
-    assertEquals("FLAT (♭)", flatState.statusBadgeText)
+    assertEquals(-11.2f, flatState.centsOffset, 0.01f)
     assertEquals("5th A · -11 ¢", flatState.compactSubtitleText)
 
     // 3. Sharp reading on 5th string (+18 cents)
@@ -173,7 +168,7 @@ class GuitarTunerWidgetTest {
     )
     val sharpState = GuitarTunerWidgets.resolveWidgetState(context = null)
     assertFalse(sharpState.isInTune)
-    assertEquals("SHARP (♯)", sharpState.statusBadgeText)
+    assertEquals(18.4f, sharpState.centsOffset, 0.01f)
     assertEquals("5th A · +18 ¢", sharpState.compactSubtitleText)
 
     // 4. In Tune within ±GUITAR_TUNER_IN_TUNE_CENTS (±3.0 cents)
@@ -186,15 +181,13 @@ class GuitarTunerWidgetTest {
     )
     val inTuneState = GuitarTunerWidgets.resolveWidgetState(context = null)
     assertTrue(inTuneState.isInTune)
-    assertEquals("IN TUNE", inTuneState.statusBadgeText)
     assertEquals("5th A · IN TUNE", inTuneState.compactSubtitleText)
 
-    // 5. Stop listening returns cleanly to idle TAP MIC
+    // 5. Stop listening returns cleanly to idle state
     GuitarTunerWidgets.stopListeningSession(context = null)
     val stoppedState = GuitarTunerWidgets.resolveWidgetState(context = null)
     assertFalse(stoppedState.isListening)
     assertFalse(stoppedState.isSignalActive)
-    assertEquals("TAP MIC", stoppedState.statusBadgeText)
   }
 
   @Test

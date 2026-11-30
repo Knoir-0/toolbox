@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -85,6 +87,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import com.example.toolbox.ui.theme.FilledIconButton
 import com.example.toolbox.ui.theme.FilledTonalButton
 import com.example.toolbox.ui.theme.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -94,6 +97,7 @@ import com.example.toolbox.ui.theme.currentHexagonIconButtons
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import com.example.toolbox.ui.theme.OutlinedButton
@@ -113,6 +117,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -456,19 +461,9 @@ fun RecipeBookScreen(
         RecipeDetailFullScreenView(
             modifier = modifier,
             recipe = currentSavedVersion,
-            isSavedInBook = isSaved && currentSavedVersion.isFavorite,
             onDismiss = { inspectingRecipe = null },
-            onToggleSaved = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                toggleRecipeFavoriteInBook(currentSavedVersion)
-                inspectingRecipe = if (currentSavedVersion.isFavorite && isSaved) {
-                    currentSavedVersion.copy(isFavorite = false)
-                } else {
-                    currentSavedVersion.copy(isFavorite = true)
-                }
-            },
             onToggleFavorite = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 toggleRecipeFavoriteInBook(currentSavedVersion)
                 inspectingRecipe = if (currentSavedVersion.isFavorite && isSaved) {
                     currentSavedVersion.copy(isFavorite = false)
@@ -2357,9 +2352,7 @@ private fun RecipeMetricPill(
 @Composable
 private fun RecipeDetailFullScreenView(
     recipe: RecipeItem,
-    isSavedInBook: Boolean,
     onDismiss: () -> Unit,
-    onToggleSaved: () -> Unit,
     onToggleFavorite: () -> Unit,
     onEditRecipe: () -> Unit,
     modifier: Modifier = Modifier
@@ -2412,7 +2405,9 @@ private fun RecipeDetailFullScreenView(
                 }
                 IconButton(
                     onClick = onEditRecipe,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("detail_edit_recipe_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Edit,
@@ -2501,19 +2496,63 @@ private fun RecipeDetailFullScreenView(
             }
 
             // Interactive Servings Scaler
+            val decrementServings = {
+                if (activeServings > 1) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    activeServings -= 1
+                }
+            }
+            val incrementServings = {
+                if (activeServings < 50) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    activeServings += 1
+                }
+            }
+            val currentOnDecrement by rememberUpdatedState(decrementServings)
+            val currentOnIncrement by rememberUpdatedState(incrementServings)
+            val decrementInteractionSource = remember { MutableInteractionSource() }
+            val incrementInteractionSource = remember { MutableInteractionSource() }
+            val isDecrementPressed by decrementInteractionSource.collectIsPressedAsState()
+            val isIncrementPressed by incrementInteractionSource.collectIsPressedAsState()
+
+            LaunchedEffect(isDecrementPressed) {
+                if (isDecrementPressed) {
+                    delay(400L)
+                    while (true) {
+                        currentOnDecrement()
+                        delay(80L)
+                    }
+                }
+            }
+
+            LaunchedEffect(isIncrementPressed) {
+                if (isIncrementPressed) {
+                    delay(400L)
+                    while (true) {
+                        currentOnIncrement()
+                        delay(80L)
+                    }
+                }
+            }
+
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
                         Text(
                             text = "Servings Scaler",
                             style = MaterialTheme.typography.labelMedium,
@@ -2533,54 +2572,56 @@ private fun RecipeDetailFullScreenView(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        IconButton(
-                            onClick = {
-                                if (activeServings > 1) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activeServings -= 1
-                                }
-                            },
+                        FilledIconButton(
+                            onClick = decrementServings,
                             enabled = activeServings > 1,
+                            interactionSource = decrementInteractionSource,
                             modifier = Modifier
                                 .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                .testTag("servings_decrease_button")
+                                .testTag("servings_decrease_button"),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Remove,
                                 contentDescription = "Decrease Servings",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
 
-                        Text(
-                            text = "$activeServings",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.testTag("active_servings_text")
-                        )
+                        Box(
+                            modifier = Modifier.widthIn(min = 36.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "$activeServings",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.testTag("active_servings_text")
+                            )
+                        }
 
-                        IconButton(
-                            onClick = {
-                                if (activeServings < 50) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activeServings += 1
-                                }
-                            },
+                        FilledIconButton(
+                            onClick = incrementServings,
+                            enabled = activeServings < 50,
+                            interactionSource = incrementInteractionSource,
                             modifier = Modifier
                                 .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                .testTag("servings_increase_button")
+                                .testTag("servings_increase_button"),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = "Increase Servings",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -2785,52 +2826,6 @@ private fun RecipeDetailFullScreenView(
                             )
                         }
                     }
-                }
-            }
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onEditRecipe,
-                    shape = CircleShape,
-                    modifier = Modifier.testTag("detail_edit_recipe_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Edit")
-                }
-
-                Button(
-                    onClick = onToggleSaved,
-                    shape = CircleShape,
-                    modifier = Modifier.testTag("detail_toggle_saved_button")
-                ) {
-                    Icon(
-                        imageVector = if (isSavedInBook) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isSavedInBook) "Saved in Recipes" else "Add to Recipes",
-                        fontWeight = FontWeight.Bold
-                    )
                 }
             }
         }

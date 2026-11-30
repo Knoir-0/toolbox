@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +29,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -45,6 +51,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +78,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -999,113 +1007,74 @@ object CustomRecurrenceEngine {
 }
 
 /**
- * Google Calendar-inspired "Custom recurrence" full-screen modal shared by both the **Calendar** and **To Do** tools.
- *
- * Features:
- * - Fixed `68.dp` top bar with plain `36.dp` `ArrowBack` button, `"Custom recurrence"` title, and `"Done"` button.
- * - **Repeats every**: numeric interval input (`1..999`) + singular/plural unit dropdown (`day`/`week`/`month`/`year`, plus `minute`/`hour` in To Do).
- * - **Repeats on** (when `week` is selected): 7 circular `S M T W T F S` weekday toggle badges.
- * - **Monthly mode** (when `month` is selected): same day-of-month vs. Nth/last weekday-of-month selector.
- * - **Ends**: radio group supporting **Never**, **On `<Date>`** (defaulting to +1 month with `DatePickerDialog`), and **After `<N>` occurrence(s)**.
+ * Shared state holder for the Custom Recurrence controls used by both the full-screen
+ * [CustomRecurrenceDialog] (Calendar) and the modal [CustomRecurrenceModalDialog] (To Do).
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun CustomRecurrenceDialog(
-  initialRule: CustomRecurrenceRule,
-  anchorDay: CalendarDay,
-  allowSubDailyUnits: Boolean = false,
-  confirmButtonTestTag: String = "custom_recurrence_done_button",
-  intervalInputTestTag: String = "custom_recurrence_interval_input",
-  onDismiss: () -> Unit,
-  onConfirm: (CustomRecurrenceRule) -> Unit,
+@Stable
+class CustomRecurrenceEditorState(
+  val initialRule: CustomRecurrenceRule,
+  val anchorDay: CalendarDay,
+  val availableUnits: List<CustomRecurrenceFrequency>,
+  initialIntervalStr: String,
+  initialFrequency: CustomRecurrenceFrequency,
+  initialDaysOfWeek: Set<Int>,
+  initialMonthlyMode: CustomRecurrenceMonthlyMode,
+  val defaultOrdinal: Int,
+  val isLastInMonth: Boolean,
+  val resolvedMonthlyDayOfWeek: Int,
+  initialMonthlyOrdinal: Int,
+  initialEndMode: RecurrenceEndMode,
+  defaultEndDay: CalendarDay,
+  initialOccurrencesStr: String,
+  val intervalFocusRequester: FocusRequester,
+  val occurrencesFocusRequester: FocusRequester,
 ) {
-  val haptic = LocalHapticFeedback.current
-  val focusManager = LocalFocusManager.current
-
-  val availableUnits = remember(allowSubDailyUnits) {
-    if (allowSubDailyUnits) {
-      CustomRecurrenceFrequency.TODO_UNITS
-    } else {
-      CustomRecurrenceFrequency.CALENDAR_UNITS
-    }
-  }
-
-  val initialIntervalStr = remember(initialRule) { initialRule.safeInterval.toString() }
-  var intervalField by remember(initialRule) {
-    mutableStateOf(
-      TextFieldValue(
-        text = initialIntervalStr,
-        selection = TextRange(initialIntervalStr.length),
-      )
+  var intervalField by mutableStateOf(
+    TextFieldValue(
+      text = initialIntervalStr,
+      selection = TextRange(0, initialIntervalStr.length),
     )
-  }
-  var isIntervalFocused by remember { mutableStateOf(false) }
+  )
+  var isIntervalFocused by mutableStateOf(false)
 
-  var selectedFrequency by remember(initialRule, availableUnits) {
-    mutableStateOf(
-      if (initialRule.frequency in availableUnits) {
-        initialRule.frequency
-      } else {
-        CustomRecurrenceFrequency.WEEK
-      }
+  var selectedFrequency by mutableStateOf(initialFrequency)
+  var showUnitDropdown by mutableStateOf(false)
+
+  var selectedDaysOfWeek by mutableStateOf(initialDaysOfWeek)
+
+  var selectedMonthlyMode by mutableStateOf(initialMonthlyMode)
+  var selectedMonthlyOrdinal by mutableStateOf(initialMonthlyOrdinal)
+  var showMonthlyDropdown by mutableStateOf(false)
+
+  var selectedEndMode by mutableStateOf(initialEndMode)
+  var endDay by mutableStateOf(defaultEndDay)
+  var showEndDatePicker by mutableStateOf(false)
+
+  var occurrencesField by mutableStateOf(
+    TextFieldValue(
+      text = initialOccurrencesStr,
+      selection = TextRange(0, initialOccurrencesStr.length),
     )
-  }
-  var showUnitDropdown by remember { mutableStateOf(false) }
+  )
+  var isOccurrencesFocused by mutableStateOf(false)
 
-  var selectedDaysOfWeek by remember(initialRule, anchorDay) {
-    mutableStateOf(
-      initialRule.normalizedDaysOfWeek.toSet().ifEmpty { setOf(anchorDay.dayOfWeek) }
-    )
-  }
+  val parsedInterval: Int?
+    get() = intervalField.text.trim().toIntOrNull()?.takeIf { it in 1..999 }
 
-  var selectedMonthlyMode by remember(initialRule) {
-    mutableStateOf(initialRule.monthlyMode)
-  }
-  val defaultOrdinal = remember(anchorDay) { CustomRecurrenceEngine.weekdayOrdinalInMonth(anchorDay) }
-  val isLastInMonth = remember(anchorDay) { CustomRecurrenceEngine.isLastWeekdayOfMonth(anchorDay) }
-  val resolvedMonthlyDayOfWeek = remember(initialRule, anchorDay) {
-    initialRule.monthlyDayOfWeek ?: anchorDay.dayOfWeek
-  }
-  var selectedMonthlyOrdinal by remember(initialRule, defaultOrdinal) {
-    mutableStateOf(initialRule.monthlyOrdinal ?: defaultOrdinal)
-  }
-  var showMonthlyDropdown by remember { mutableStateOf(false) }
+  val parsedOccurrences: Int?
+    get() = occurrencesField.text.trim().toIntOrNull()?.takeIf { it in 1..999 }
 
-  var selectedEndMode by remember(initialRule) {
-    mutableStateOf(initialRule.endMode)
-  }
-  val defaultEndDay = remember(initialRule, anchorDay) {
-    initialRule.endDay?.takeIf { it >= anchorDay } ?: anchorDay.plusMonths(1)
-  }
-  var endDay by remember(defaultEndDay) { mutableStateOf(defaultEndDay) }
-  var showEndDatePicker by remember { mutableStateOf(false) }
+  val isIntervalValid: Boolean
+    get() = parsedInterval != null
 
-  val initialOccurrencesStr = remember(initialRule) {
-    (initialRule.maxOccurrences ?: 1).coerceIn(1, 999).toString()
-  }
-  var occurrencesField by remember(initialRule) {
-    mutableStateOf(
-      TextFieldValue(
-        text = initialOccurrencesStr,
-        selection = TextRange(initialOccurrencesStr.length),
-      )
-    )
-  }
-  var isOccurrencesFocused by remember { mutableStateOf(false) }
+  val isOccurrencesValid: Boolean
+    get() = selectedEndMode != RecurrenceEndMode.AFTER_OCCURRENCES || parsedOccurrences != null
 
-  val intervalFocusRequester = remember { FocusRequester() }
-  val occurrencesFocusRequester = remember { FocusRequester() }
+  val canConfirm: Boolean
+    get() = isIntervalValid && isOccurrencesValid
 
-  LaunchedEffect(Unit) {
-    delay(80)
-    runCatching { intervalFocusRequester.requestFocus() }
-  }
-
-  val parsedInterval = intervalField.text.trim().toIntOrNull()?.takeIf { it in 1..999 }
-  val parsedOccurrences = occurrencesField.text.trim().toIntOrNull()?.takeIf { it in 1..999 }
-  val isIntervalValid = parsedInterval != null
-  val isOccurrencesValid = selectedEndMode != RecurrenceEndMode.AFTER_OCCURRENCES || parsedOccurrences != null
-  val canConfirm = isIntervalValid && isOccurrencesValid
+  val livePreviewLabel: String
+    get() = (buildResultRule() ?: initialRule).formatLabel(anchorDay)
 
   fun buildResultRule(): CustomRecurrenceRule? {
     val step = parsedInterval ?: return null
@@ -1156,6 +1125,773 @@ fun CustomRecurrenceDialog(
       },
     )
   }
+}
+
+@Composable
+fun rememberCustomRecurrenceEditorState(
+  initialRule: CustomRecurrenceRule,
+  anchorDay: CalendarDay,
+  allowSubDailyUnits: Boolean = false,
+): CustomRecurrenceEditorState {
+  val availableUnits = remember(allowSubDailyUnits) {
+    if (allowSubDailyUnits) {
+      CustomRecurrenceFrequency.TODO_UNITS
+    } else {
+      CustomRecurrenceFrequency.CALENDAR_UNITS
+    }
+  }
+  val intervalFocusRequester = remember { FocusRequester() }
+  val occurrencesFocusRequester = remember { FocusRequester() }
+
+  val state = remember(initialRule, anchorDay, availableUnits) {
+    val initialIntervalStr = initialRule.safeInterval.toString()
+    val initialFrequency = if (initialRule.frequency in availableUnits) {
+      initialRule.frequency
+    } else {
+      CustomRecurrenceFrequency.WEEK
+    }
+    val initialDaysOfWeek = initialRule.normalizedDaysOfWeek.toSet().ifEmpty { setOf(anchorDay.dayOfWeek) }
+    val defaultOrdinal = CustomRecurrenceEngine.weekdayOrdinalInMonth(anchorDay)
+    val isLastInMonth = CustomRecurrenceEngine.isLastWeekdayOfMonth(anchorDay)
+    val resolvedMonthlyDayOfWeek = initialRule.monthlyDayOfWeek ?: anchorDay.dayOfWeek
+    val initialMonthlyOrdinal = initialRule.monthlyOrdinal ?: defaultOrdinal
+    val defaultEndDay = initialRule.endDay?.takeIf { it >= anchorDay } ?: anchorDay.plusMonths(1)
+    val initialOccurrencesStr = (initialRule.maxOccurrences ?: 1).coerceIn(1, 999).toString()
+
+    CustomRecurrenceEditorState(
+      initialRule = initialRule,
+      anchorDay = anchorDay,
+      availableUnits = availableUnits,
+      initialIntervalStr = initialIntervalStr,
+      initialFrequency = initialFrequency,
+      initialDaysOfWeek = initialDaysOfWeek,
+      initialMonthlyMode = initialRule.monthlyMode,
+      defaultOrdinal = defaultOrdinal,
+      isLastInMonth = isLastInMonth,
+      resolvedMonthlyDayOfWeek = resolvedMonthlyDayOfWeek,
+      initialMonthlyOrdinal = initialMonthlyOrdinal,
+      initialEndMode = initialRule.endMode,
+      defaultEndDay = defaultEndDay,
+      initialOccurrencesStr = initialOccurrencesStr,
+      intervalFocusRequester = intervalFocusRequester,
+      occurrencesFocusRequester = occurrencesFocusRequester,
+    )
+  }
+
+  LaunchedEffect(state) {
+    delay(80)
+    runCatching { state.intervalFocusRequester.requestFocus() }
+  }
+
+  return state
+}
+
+/**
+ * Shared Custom Recurrence form contents rendered inside both the full-screen [CustomRecurrenceDialog]
+ * view (Calendar) and the modal [CustomRecurrenceModalDialog] (To Do):
+ * - **Repeats every**: numeric interval input (`1..999`) + singular/plural unit dropdown.
+ * - **Repeats on** (when `week` is selected): 7 circular `S M T W T F S` weekday toggle badges.
+ * - **Monthly mode** (when `month` is selected): same day-of-month vs. Nth/last weekday-of-month selector.
+ * - **Ends**: radio group supporting **Never**, **On `<Date>`** (with `DatePickerDialog`), and **After `<N>` occurrence(s)**.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CustomRecurrenceContent(
+  state: CustomRecurrenceEditorState,
+  intervalInputTestTag: String = "custom_recurrence_interval_input",
+  sectionHorizontalPadding: Dp = 24.dp,
+  sectionVerticalPadding: Dp = 22.dp,
+  modifier: Modifier = Modifier,
+) {
+  val haptic = LocalHapticFeedback.current
+  val focusManager = LocalFocusManager.current
+
+  Column(modifier = modifier.fillMaxWidth()) {
+    // Section 1: Repeats every
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = sectionHorizontalPadding, vertical = sectionVerticalPadding),
+    ) {
+      Text(
+        text = "Repeats every",
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      Spacer(modifier = Modifier.height(14.dp))
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        // Interval Numeric Box [ 1 ]
+        val intervalBorderColor = when {
+          !state.isIntervalValid -> MaterialTheme.colorScheme.error
+          state.isIntervalFocused -> MaterialTheme.colorScheme.primary
+          else -> MaterialTheme.colorScheme.outline
+        }
+        Box(
+          modifier = Modifier
+            .width(68.dp)
+            .height(50.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .border(
+              width = if (state.isIntervalFocused || !state.isIntervalValid) 1.5.dp else 1.dp,
+              color = intervalBorderColor,
+              shape = RoundedCornerShape(14.dp),
+            )
+            .clickable {
+              runCatching { state.intervalFocusRequester.requestFocus() }
+            },
+          contentAlignment = Alignment.Center,
+        ) {
+          BasicTextField(
+            value = state.intervalField,
+            onValueChange = { next ->
+              val digitsOnly = next.text.filter { it.isDigit() }.take(3)
+              state.intervalField = next.copy(
+                text = digitsOnly,
+                selection = TextRange(digitsOnly.length.coerceAtMost(next.selection.end)),
+              )
+            },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+              color = MaterialTheme.colorScheme.onSurface,
+              textAlign = TextAlign.Center,
+            ),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            keyboardOptions = KeyboardOptions(
+              keyboardType = KeyboardType.Number,
+              imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(
+              onDone = { focusManager.clearFocus() },
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 8.dp)
+              .focusRequester(state.intervalFocusRequester)
+              .onFocusChanged { focusState -> state.isIntervalFocused = focusState.isFocused }
+              .testTag(intervalInputTestTag),
+          )
+        }
+
+        // Unit Dropdown Box [ week ▼ ]
+        Box {
+          Surface(
+            onClick = { state.showUnitDropdown = true },
+            shape = RoundedCornerShape(14.dp),
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+              .height(50.dp)
+              .widthIn(min = 128.dp)
+              .testTag("custom_recurrence_unit_selector"),
+          ) {
+            Row(
+              modifier = Modifier.padding(start = 18.dp, end = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = state.selectedFrequency.labelForInterval(state.parsedInterval ?: 1),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Spacer(modifier = Modifier.width(12.dp))
+              Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = "Select unit",
+                tint = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+
+          DropdownMenu(
+            expanded = state.showUnitDropdown,
+            onDismissRequest = { state.showUnitDropdown = false },
+          ) {
+            state.availableUnits.forEach { unitOption ->
+              val isSelected = state.selectedFrequency == unitOption
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    text = unitOption.labelForInterval(state.parsedInterval ?: 1),
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isSelected) {
+                      MaterialTheme.colorScheme.primary
+                    } else {
+                      MaterialTheme.colorScheme.onSurface
+                    },
+                  )
+                },
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  state.selectedFrequency = unitOption
+                  if (unitOption == CustomRecurrenceFrequency.WEEK && state.selectedDaysOfWeek.isEmpty()) {
+                    state.selectedDaysOfWeek = setOf(state.anchorDay.dayOfWeek)
+                  }
+                  state.showUnitDropdown = false
+                },
+                modifier = Modifier.testTag(
+                  "custom_recurrence_unit_${unitOption.name.lowercase(Locale.US)}"
+                ),
+              )
+            }
+          }
+        }
+      }
+
+      if (!state.isIntervalValid) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          text = "Enter an interval from 1 to 999",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+        )
+      }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+    // Section 2A: Repeats on (S M T W T F S) when WEEK is selected
+    if (state.selectedFrequency == CustomRecurrenceFrequency.WEEK) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = sectionHorizontalPadding, vertical = sectionVerticalPadding),
+      ) {
+        Text(
+          text = "Repeats on",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Medium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+          val isCompactRow = maxWidth < 330.dp
+          val badgeSize = if (isCompactRow) {
+            ((maxWidth - 36.dp) / 7).coerceIn(30.dp, 38.dp)
+          } else {
+            38.dp
+          }
+          Row(
+            modifier = if (isCompactRow) Modifier.fillMaxWidth() else Modifier,
+            horizontalArrangement = if (isCompactRow) {
+              Arrangement.SpaceBetween
+            } else {
+              Arrangement.spacedBy(10.dp)
+            },
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            CustomRecurrenceEngine.ALL_WEEK_DAYS_IN_ORDER.forEach { dow ->
+              val isDaySelected = dow in state.selectedDaysOfWeek
+              val singleLetter = CustomRecurrenceEngine.dayOfWeekSingleLetter(dow)
+              Box(
+                modifier = Modifier
+                  .size(badgeSize)
+                  .clip(CircleShape)
+                  .background(
+                    color = if (isDaySelected) {
+                      MaterialTheme.colorScheme.primary
+                    } else {
+                      Color.Transparent
+                    },
+                    shape = CircleShape,
+                  )
+                  .then(
+                    if (!isDaySelected) {
+                      Modifier.border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outline,
+                        shape = CircleShape,
+                      )
+                    } else {
+                      Modifier
+                    }
+                  )
+                  .semantics { selected = isDaySelected }
+                  .clickable(role = Role.Checkbox) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    state.selectedDaysOfWeek = if (isDaySelected) {
+                      if (state.selectedDaysOfWeek.size > 1) {
+                        state.selectedDaysOfWeek - dow
+                      } else {
+                        // Never allow 0 selected weekdays; keep at least 1 active
+                        state.selectedDaysOfWeek
+                      }
+                    } else {
+                      state.selectedDaysOfWeek + dow
+                    }
+                  }
+                  .testTag(
+                    "custom_recurrence_day_${CustomRecurrenceEngine.dayOfWeekShortName(dow).lowercase(Locale.US)}"
+                  ),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = singleLetter,
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = if (isDaySelected) FontWeight.SemiBold else FontWeight.Normal,
+                  color = if (isDaySelected) {
+                    MaterialTheme.colorScheme.onPrimary
+                  } else {
+                    MaterialTheme.colorScheme.onSurface
+                  },
+                )
+              }
+            }
+          }
+        }
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    }
+
+    // Section 2B: Monthly mode selector when MONTH is selected
+    if (state.selectedFrequency == CustomRecurrenceFrequency.MONTH) {
+      val weekdayName = CustomRecurrenceEngine.dayOfWeekFullName(state.resolvedMonthlyDayOfWeek)
+      val displayOrdinal = state.selectedMonthlyOrdinal.takeIf { it > 0 } ?: state.defaultOrdinal
+      val nthLabel = "Monthly on the ${CustomRecurrenceEngine.ordinalWord(displayOrdinal)} $weekdayName"
+      val lastLabel = "Monthly on the last $weekdayName"
+      val dayOfMonthLabel = "Monthly on day ${state.initialRule.monthlyDayOfMonth?.takeIf { it > 0 } ?: state.anchorDay.dayOfMonth}"
+      val activeMonthlyLabel = when {
+        state.selectedMonthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH -> dayOfMonthLabel
+        state.selectedMonthlyOrdinal == -1 -> lastLabel
+        else -> nthLabel
+      }
+
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = sectionHorizontalPadding, vertical = sectionVerticalPadding),
+      ) {
+        Box {
+          Surface(
+            onClick = { state.showMonthlyDropdown = true },
+            shape = RoundedCornerShape(14.dp),
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+              .height(50.dp)
+              .testTag("custom_recurrence_monthly_mode_selector"),
+          ) {
+            Row(
+              modifier = Modifier.padding(start = 16.dp, end = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Text(
+                text = activeMonthlyLabel,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+              )
+              Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = "Select monthly repeat mode",
+                tint = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+
+          DropdownMenu(
+            expanded = state.showMonthlyDropdown,
+            onDismissRequest = { state.showMonthlyDropdown = false },
+          ) {
+            DropdownMenuItem(
+              text = {
+                Text(
+                  text = dayOfMonthLabel,
+                  fontWeight = if (state.selectedMonthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH) {
+                    FontWeight.Bold
+                  } else {
+                    FontWeight.Normal
+                  },
+                )
+              },
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                state.selectedMonthlyMode = CustomRecurrenceMonthlyMode.DAY_OF_MONTH
+                state.showMonthlyDropdown = false
+              },
+              modifier = Modifier.testTag("custom_recurrence_monthly_day_of_month"),
+            )
+            DropdownMenuItem(
+              text = {
+                Text(
+                  text = nthLabel,
+                  fontWeight = if (
+                    state.selectedMonthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY &&
+                    state.selectedMonthlyOrdinal != -1
+                  ) {
+                    FontWeight.Bold
+                  } else {
+                    FontWeight.Normal
+                  },
+                )
+              },
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                state.selectedMonthlyMode = CustomRecurrenceMonthlyMode.NTH_WEEKDAY
+                state.selectedMonthlyOrdinal = state.defaultOrdinal
+                state.showMonthlyDropdown = false
+              },
+              modifier = Modifier.testTag("custom_recurrence_monthly_nth_weekday"),
+            )
+            if (state.isLastInMonth && state.defaultOrdinal < 5) {
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    text = lastLabel,
+                    fontWeight = if (
+                      state.selectedMonthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY &&
+                      state.selectedMonthlyOrdinal == -1
+                    ) {
+                      FontWeight.Bold
+                    } else {
+                      FontWeight.Normal
+                    },
+                  )
+                },
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  state.selectedMonthlyMode = CustomRecurrenceMonthlyMode.NTH_WEEKDAY
+                  state.selectedMonthlyOrdinal = -1
+                  state.showMonthlyDropdown = false
+                },
+                modifier = Modifier.testTag("custom_recurrence_monthly_last_weekday"),
+              )
+            }
+          }
+        }
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    }
+
+    // Section 3: Ends (Never / On <date> / After <N> occurrence(s))
+    val radioRowHorizontalPadding = (sectionHorizontalPadding - 8.dp).coerceAtLeast(0.dp)
+    val dividerStartPadding = radioRowHorizontalPadding + 48.dp
+
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(top = sectionVerticalPadding, bottom = sectionVerticalPadding),
+    ) {
+      Text(
+        text = "Ends",
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = sectionHorizontalPadding),
+      )
+
+      Spacer(modifier = Modifier.height(8.dp))
+
+      // Option 1: Never
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 58.dp)
+          .clickable(role = Role.RadioButton) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            focusManager.clearFocus()
+            state.selectedEndMode = RecurrenceEndMode.NEVER
+          }
+          .padding(horizontal = radioRowHorizontalPadding)
+          .testTag("custom_recurrence_ends_never"),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        RadioButton(
+          selected = state.selectedEndMode == RecurrenceEndMode.NEVER,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            focusManager.clearFocus()
+            state.selectedEndMode = RecurrenceEndMode.NEVER
+          },
+          colors = RadioButtonDefaults.colors(
+            selectedColor = MaterialTheme.colorScheme.primary,
+            unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+          ),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = "Never",
+          style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      HorizontalDivider(
+        modifier = Modifier.padding(start = dividerStartPadding, end = sectionHorizontalPadding),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+      )
+
+      // Option 2: On [ Dec 28, 2026 ]
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 66.dp)
+          .clickable(role = Role.RadioButton) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            focusManager.clearFocus()
+            state.selectedEndMode = RecurrenceEndMode.ON_DATE
+          }
+          .padding(horizontal = radioRowHorizontalPadding)
+          .testTag("custom_recurrence_ends_on"),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        RadioButton(
+          selected = state.selectedEndMode == RecurrenceEndMode.ON_DATE,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            focusManager.clearFocus()
+            state.selectedEndMode = RecurrenceEndMode.ON_DATE
+          },
+          colors = RadioButtonDefaults.colors(
+            selectedColor = MaterialTheme.colorScheme.primary,
+            unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+          ),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = "On",
+          style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Surface(
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            focusManager.clearFocus()
+            state.selectedEndMode = RecurrenceEndMode.ON_DATE
+            state.showEndDatePicker = true
+          },
+          shape = RoundedCornerShape(14.dp),
+          color = Color.Transparent,
+          border = BorderStroke(
+            width = if (state.selectedEndMode == RecurrenceEndMode.ON_DATE) 1.5.dp else 1.dp,
+            color = if (state.selectedEndMode == RecurrenceEndMode.ON_DATE) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.outline
+            },
+          ),
+          modifier = Modifier
+            .height(48.dp)
+            .testTag("custom_recurrence_end_date_button"),
+        ) {
+          Box(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = CustomRecurrenceEngine.formatEndDateButtonText(state.endDay),
+              style = MaterialTheme.typography.bodyLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+
+      HorizontalDivider(
+        modifier = Modifier.padding(start = dividerStartPadding, end = sectionHorizontalPadding),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+      )
+
+      // Option 3: After [ 1 ] occurrence / occurrences
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 66.dp)
+          .clickable(role = Role.RadioButton) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            state.selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
+            runCatching { state.occurrencesFocusRequester.requestFocus() }
+          }
+          .padding(horizontal = radioRowHorizontalPadding)
+          .testTag("custom_recurrence_ends_after"),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        RadioButton(
+          selected = state.selectedEndMode == RecurrenceEndMode.AFTER_OCCURRENCES,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            state.selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
+            runCatching { state.occurrencesFocusRequester.requestFocus() }
+          },
+          colors = RadioButtonDefaults.colors(
+            selectedColor = MaterialTheme.colorScheme.primary,
+            unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+          ),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = "After",
+          style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+
+        val occBorderColor = when {
+          !state.isOccurrencesValid -> MaterialTheme.colorScheme.error
+          state.isOccurrencesFocused -> MaterialTheme.colorScheme.primary
+          else -> MaterialTheme.colorScheme.outline
+        }
+        Box(
+          modifier = Modifier
+            .width(64.dp)
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .border(
+              width = if (state.isOccurrencesFocused || !state.isOccurrencesValid) 1.5.dp else 1.dp,
+              color = occBorderColor,
+              shape = RoundedCornerShape(14.dp),
+            )
+            .clickable {
+              state.selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
+              runCatching { state.occurrencesFocusRequester.requestFocus() }
+            },
+          contentAlignment = Alignment.Center,
+        ) {
+          BasicTextField(
+            value = state.occurrencesField,
+            onValueChange = { next ->
+              state.selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
+              val digitsOnly = next.text.filter { it.isDigit() }.take(3)
+              state.occurrencesField = next.copy(
+                text = digitsOnly,
+                selection = TextRange(digitsOnly.length.coerceAtMost(next.selection.end)),
+              )
+            },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+              color = MaterialTheme.colorScheme.onSurface,
+              textAlign = TextAlign.Center,
+            ),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            keyboardOptions = KeyboardOptions(
+              keyboardType = KeyboardType.Number,
+              imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(
+              onDone = { focusManager.clearFocus() },
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 8.dp)
+              .focusRequester(state.occurrencesFocusRequester)
+              .onFocusChanged { focusState ->
+                state.isOccurrencesFocused = focusState.isFocused
+                if (focusState.isFocused) {
+                  state.selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
+                }
+              }
+              .testTag("custom_recurrence_occurrences_input"),
+          )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        val occWord = if ((state.parsedOccurrences ?: 1) == 1) "occurrence" else "occurrences"
+        Text(
+          text = occWord,
+          style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.testTag("custom_recurrence_occurrences_label"),
+        )
+      }
+
+      if (!state.isOccurrencesValid) {
+        Text(
+          text = "Enter an occurrence count from 1 to 999",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+          modifier = Modifier.padding(start = dividerStartPadding, end = sectionHorizontalPadding, top = 4.dp),
+        )
+      }
+    }
+  }
+
+  if (state.showEndDatePicker) {
+    val initialUtcMillis = remember(state.endDay) {
+      Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        set(state.endDay.year, (state.endDay.month - 1).coerceIn(0, 11), state.endDay.dayOfMonth, 0, 0, 0)
+      }.timeInMillis
+    }
+    val datePickerState = rememberDatePickerState(
+      initialSelectedDateMillis = initialUtcMillis,
+    )
+    DatePickerDialog(
+      onDismissRequest = { state.showEndDatePicker = false },
+      shape = RoundedCornerShape(28.dp),
+      confirmButton = {
+        TextButton(
+          onClick = {
+            datePickerState.selectedDateMillis?.let { utcMillis ->
+              val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                timeInMillis = utcMillis
+              }
+              val picked = CalendarDay(
+                year = utcCal.get(Calendar.YEAR),
+                month = utcCal.get(Calendar.MONTH) + 1,
+                dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH),
+              )
+              state.endDay = maxOf(state.anchorDay, picked)
+            }
+            state.showEndDatePicker = false
+          },
+          shape = CircleShape,
+        ) {
+          Text("OK")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { state.showEndDatePicker = false },
+          shape = CircleShape,
+        ) {
+          Text("Cancel")
+        }
+      },
+    ) {
+      DatePicker(state = datePickerState)
+    }
+  }
+}
+
+/**
+ * Google Calendar-inspired "Custom recurrence" full-screen view used by the **Calendar** tool,
+ * rendering [CustomRecurrenceContent] beneath a fixed `68.dp` top bar.
+ */
+@Composable
+fun CustomRecurrenceDialog(
+  initialRule: CustomRecurrenceRule,
+  anchorDay: CalendarDay,
+  allowSubDailyUnits: Boolean = false,
+  confirmButtonTestTag: String = "custom_recurrence_done_button",
+  intervalInputTestTag: String = "custom_recurrence_interval_input",
+  onDismiss: () -> Unit,
+  onConfirm: (CustomRecurrenceRule) -> Unit,
+) {
+  val haptic = LocalHapticFeedback.current
+  val editorState = rememberCustomRecurrenceEditorState(
+    initialRule = initialRule,
+    anchorDay = anchorDay,
+    allowSubDailyUnits = allowSubDailyUnits,
+  )
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -1177,7 +1913,7 @@ fun CustomRecurrenceDialog(
           .fillMaxSize()
           .statusBarsPadding(),
       ) {
-        // Fixed 68.dp Top Bar matching DESIGN_LANGUAGE.md & screenshot
+        // Fixed 68.dp Top Bar matching DESIGN_LANGUAGE.md
         Surface(
           color = MaterialTheme.colorScheme.surface,
           tonalElevation = 1.dp,
@@ -1219,12 +1955,12 @@ fun CustomRecurrenceDialog(
 
             TextButton(
               onClick = {
-                buildResultRule()?.let { rule ->
+                editorState.buildResultRule()?.let { rule ->
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                   onConfirm(rule)
                 }
               },
-              enabled = canConfirm,
+              enabled = editorState.canConfirm,
               shape = CircleShape,
               modifier = Modifier.testTag(confirmButtonTestTag),
             ) {
@@ -1232,7 +1968,7 @@ fun CustomRecurrenceDialog(
                 text = "Done",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = if (canConfirm) {
+                color = if (editorState.canConfirm) {
                   MaterialTheme.colorScheme.primary
                 } else {
                   MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
@@ -1244,655 +1980,161 @@ fun CustomRecurrenceDialog(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-        // Scrollable Custom Recurrence Sections
         Column(
           modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         ) {
-          // Section 1: Repeats every
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 24.dp, vertical = 22.dp),
-          ) {
-            Text(
-              text = "Repeats every",
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.Medium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              // Interval Numeric Box [ 1 ]
-              val intervalBorderColor = when {
-                !isIntervalValid -> MaterialTheme.colorScheme.error
-                isIntervalFocused -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.outline
-              }
-              Box(
-                modifier = Modifier
-                  .width(68.dp)
-                  .height(50.dp)
-                  .clip(RoundedCornerShape(14.dp))
-                  .border(
-                    width = if (isIntervalFocused || !isIntervalValid) 1.5.dp else 1.dp,
-                    color = intervalBorderColor,
-                    shape = RoundedCornerShape(14.dp),
-                  )
-                  .clickable {
-                    runCatching { intervalFocusRequester.requestFocus() }
-                  },
-                contentAlignment = Alignment.Center,
-              ) {
-                BasicTextField(
-                  value = intervalField,
-                  onValueChange = { next ->
-                    val digitsOnly = next.text.filter { it.isDigit() }.take(3)
-                    intervalField = next.copy(
-                      text = digitsOnly,
-                      selection = TextRange(digitsOnly.length.coerceAtMost(next.selection.end)),
-                    )
-                  },
-                  singleLine = true,
-                  textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                  ),
-                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                  keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Number,
-                    imeAction = ImeAction.Done,
-                  ),
-                  keyboardActions = KeyboardActions(
-                    onDone = { focusManager.clearFocus() },
-                  ),
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .focusRequester(intervalFocusRequester)
-                    .onFocusChanged { state -> isIntervalFocused = state.isFocused }
-                    .testTag(intervalInputTestTag),
-                )
-              }
-
-              // Unit Dropdown Box [ week ▼ ]
-              Box {
-                Surface(
-                  onClick = { showUnitDropdown = true },
-                  shape = RoundedCornerShape(14.dp),
-                  color = Color.Transparent,
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                  modifier = Modifier
-                    .height(50.dp)
-                    .widthIn(min = 128.dp)
-                    .testTag("custom_recurrence_unit_selector"),
-                ) {
-                  Row(
-                    modifier = Modifier.padding(start = 18.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                  ) {
-                    Text(
-                      text = selectedFrequency.labelForInterval(parsedInterval ?: 1),
-                      style = MaterialTheme.typography.bodyLarge,
-                      color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(
-                      imageVector = Icons.Default.ArrowDropDown,
-                      contentDescription = "Select unit",
-                      tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                  }
-                }
-
-                DropdownMenu(
-                  expanded = showUnitDropdown,
-                  onDismissRequest = { showUnitDropdown = false },
-                ) {
-                  availableUnits.forEach { unitOption ->
-                    val isSelected = selectedFrequency == unitOption
-                    DropdownMenuItem(
-                      text = {
-                        Text(
-                          text = unitOption.labelForInterval(parsedInterval ?: 1),
-                          fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                          color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                          } else {
-                            MaterialTheme.colorScheme.onSurface
-                          },
-                        )
-                      },
-                      onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        selectedFrequency = unitOption
-                        if (unitOption == CustomRecurrenceFrequency.WEEK && selectedDaysOfWeek.isEmpty()) {
-                          selectedDaysOfWeek = setOf(anchorDay.dayOfWeek)
-                        }
-                        showUnitDropdown = false
-                      },
-                      modifier = Modifier.testTag(
-                        "custom_recurrence_unit_${unitOption.name.lowercase(Locale.US)}"
-                      ),
-                    )
-                  }
-                }
-              }
-            }
-
-            if (!isIntervalValid) {
-              Spacer(modifier = Modifier.height(6.dp))
-              Text(
-                text = "Enter an interval from 1 to 999",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-              )
-            }
-          }
-
-          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-          // Section 2A: Repeats on (S M T W T F S) when WEEK is selected
-          if (selectedFrequency == CustomRecurrenceFrequency.WEEK) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 22.dp),
-            ) {
-              Text(
-                text = "Repeats on",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-
-              Spacer(modifier = Modifier.height(16.dp))
-
-              Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                CustomRecurrenceEngine.ALL_WEEK_DAYS_IN_ORDER.forEach { dow ->
-                  val isDaySelected = dow in selectedDaysOfWeek
-                  val singleLetter = CustomRecurrenceEngine.dayOfWeekSingleLetter(dow)
-                  val fullDayName = CustomRecurrenceEngine.dayOfWeekFullName(dow)
-                  Box(
-                    modifier = Modifier
-                      .size(38.dp)
-                      .clip(CircleShape)
-                      .background(
-                        color = if (isDaySelected) {
-                          MaterialTheme.colorScheme.primary
-                        } else {
-                          Color.Transparent
-                        },
-                        shape = CircleShape,
-                      )
-                      .then(
-                        if (!isDaySelected) {
-                          Modifier.border(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outline,
-                            shape = CircleShape,
-                          )
-                        } else {
-                          Modifier
-                        }
-                      )
-                      .semantics { selected = isDaySelected }
-                      .clickable(role = Role.Checkbox) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        selectedDaysOfWeek = if (isDaySelected) {
-                          if (selectedDaysOfWeek.size > 1) {
-                            selectedDaysOfWeek - dow
-                          } else {
-                            // Never allow 0 selected weekdays; keep at least 1 active
-                            selectedDaysOfWeek
-                          }
-                        } else {
-                          selectedDaysOfWeek + dow
-                        }
-                      }
-                      .testTag(
-                        "custom_recurrence_day_${CustomRecurrenceEngine.dayOfWeekShortName(dow).lowercase(Locale.US)}"
-                      ),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Text(
-                      text = singleLetter,
-                      style = MaterialTheme.typography.bodyMedium,
-                      fontWeight = if (isDaySelected) FontWeight.SemiBold else FontWeight.Normal,
-                      color = if (isDaySelected) {
-                        MaterialTheme.colorScheme.onPrimary
-                      } else {
-                        MaterialTheme.colorScheme.onSurface
-                      },
-                    )
-                  }
-                }
-              }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-          }
-
-          // Section 2B: Monthly mode selector when MONTH is selected
-          if (selectedFrequency == CustomRecurrenceFrequency.MONTH) {
-            val weekdayName = CustomRecurrenceEngine.dayOfWeekFullName(resolvedMonthlyDayOfWeek)
-            val displayOrdinal = selectedMonthlyOrdinal.takeIf { it > 0 } ?: defaultOrdinal
-            val nthLabel = "Monthly on the ${CustomRecurrenceEngine.ordinalWord(displayOrdinal)} $weekdayName"
-            val lastLabel = "Monthly on the last $weekdayName"
-            val dayOfMonthLabel = "Monthly on day ${initialRule.monthlyDayOfMonth?.takeIf { it > 0 } ?: anchorDay.dayOfMonth}"
-            val activeMonthlyLabel = when {
-              selectedMonthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH -> dayOfMonthLabel
-              selectedMonthlyOrdinal == -1 -> lastLabel
-              else -> nthLabel
-            }
-
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 22.dp),
-            ) {
-              Box {
-                Surface(
-                  onClick = { showMonthlyDropdown = true },
-                  shape = RoundedCornerShape(14.dp),
-                  color = Color.Transparent,
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                  modifier = Modifier
-                    .height(50.dp)
-                    .testTag("custom_recurrence_monthly_mode_selector"),
-                ) {
-                  Row(
-                    modifier = Modifier.padding(start = 16.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                  ) {
-                    Text(
-                      text = activeMonthlyLabel,
-                      style = MaterialTheme.typography.bodyLarge,
-                      color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Icon(
-                      imageVector = Icons.Default.ArrowDropDown,
-                      contentDescription = "Select monthly repeat mode",
-                      tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                  }
-                }
-
-                DropdownMenu(
-                  expanded = showMonthlyDropdown,
-                  onDismissRequest = { showMonthlyDropdown = false },
-                ) {
-                  DropdownMenuItem(
-                    text = {
-                      Text(
-                        text = dayOfMonthLabel,
-                        fontWeight = if (selectedMonthlyMode == CustomRecurrenceMonthlyMode.DAY_OF_MONTH) {
-                          FontWeight.Bold
-                        } else {
-                          FontWeight.Normal
-                        },
-                      )
-                    },
-                    onClick = {
-                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                      selectedMonthlyMode = CustomRecurrenceMonthlyMode.DAY_OF_MONTH
-                      showMonthlyDropdown = false
-                    },
-                    modifier = Modifier.testTag("custom_recurrence_monthly_day_of_month"),
-                  )
-                  DropdownMenuItem(
-                    text = {
-                      Text(
-                        text = nthLabel,
-                        fontWeight = if (
-                          selectedMonthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY &&
-                          selectedMonthlyOrdinal != -1
-                        ) {
-                          FontWeight.Bold
-                        } else {
-                          FontWeight.Normal
-                        },
-                      )
-                    },
-                    onClick = {
-                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                      selectedMonthlyMode = CustomRecurrenceMonthlyMode.NTH_WEEKDAY
-                      selectedMonthlyOrdinal = defaultOrdinal
-                      showMonthlyDropdown = false
-                    },
-                    modifier = Modifier.testTag("custom_recurrence_monthly_nth_weekday"),
-                  )
-                  if (isLastInMonth && defaultOrdinal < 5) {
-                    DropdownMenuItem(
-                      text = {
-                        Text(
-                          text = lastLabel,
-                          fontWeight = if (
-                            selectedMonthlyMode == CustomRecurrenceMonthlyMode.NTH_WEEKDAY &&
-                            selectedMonthlyOrdinal == -1
-                          ) {
-                            FontWeight.Bold
-                          } else {
-                            FontWeight.Normal
-                          },
-                        )
-                      },
-                      onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        selectedMonthlyMode = CustomRecurrenceMonthlyMode.NTH_WEEKDAY
-                        selectedMonthlyOrdinal = -1
-                        showMonthlyDropdown = false
-                      },
-                      modifier = Modifier.testTag("custom_recurrence_monthly_last_weekday"),
-                    )
-                  }
-                }
-              }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-          }
-
-          // Section 3: Ends (Never / On <date> / After <N> occurrence(s))
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(top = 22.dp, bottom = 28.dp),
-          ) {
-            Text(
-              text = "Ends",
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.Medium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.padding(horizontal = 24.dp),
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Option 1: Never
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 58.dp)
-                .clickable(role = Role.RadioButton) {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  focusManager.clearFocus()
-                  selectedEndMode = RecurrenceEndMode.NEVER
-                }
-                .padding(horizontal = 16.dp)
-                .testTag("custom_recurrence_ends_never"),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              RadioButton(
-                selected = selectedEndMode == RecurrenceEndMode.NEVER,
-                onClick = {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  focusManager.clearFocus()
-                  selectedEndMode = RecurrenceEndMode.NEVER
-                },
-                colors = RadioButtonDefaults.colors(
-                  selectedColor = MaterialTheme.colorScheme.primary,
-                  unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                text = "Never",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-
-            HorizontalDivider(
-              modifier = Modifier.padding(start = 64.dp, end = 24.dp),
-              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-            )
-
-            // Option 2: On [ Dec 28, 2026 ]
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 66.dp)
-                .clickable(role = Role.RadioButton) {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  focusManager.clearFocus()
-                  selectedEndMode = RecurrenceEndMode.ON_DATE
-                }
-                .padding(horizontal = 16.dp)
-                .testTag("custom_recurrence_ends_on"),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              RadioButton(
-                selected = selectedEndMode == RecurrenceEndMode.ON_DATE,
-                onClick = {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  focusManager.clearFocus()
-                  selectedEndMode = RecurrenceEndMode.ON_DATE
-                },
-                colors = RadioButtonDefaults.colors(
-                  selectedColor = MaterialTheme.colorScheme.primary,
-                  unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                text = "On",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Spacer(modifier = Modifier.width(14.dp))
-              Surface(
-                onClick = {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  focusManager.clearFocus()
-                  selectedEndMode = RecurrenceEndMode.ON_DATE
-                  showEndDatePicker = true
-                },
-                shape = RoundedCornerShape(14.dp),
-                color = Color.Transparent,
-                border = BorderStroke(
-                  width = if (selectedEndMode == RecurrenceEndMode.ON_DATE) 1.5.dp else 1.dp,
-                  color = if (selectedEndMode == RecurrenceEndMode.ON_DATE) {
-                    MaterialTheme.colorScheme.primary
-                  } else {
-                    MaterialTheme.colorScheme.outline
-                  },
-                ),
-                modifier = Modifier
-                  .height(48.dp)
-                  .testTag("custom_recurrence_end_date_button"),
-              ) {
-                Box(
-                  modifier = Modifier.padding(horizontal = 16.dp),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text(
-                    text = CustomRecurrenceEngine.formatEndDateButtonText(endDay),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                  )
-                }
-              }
-            }
-
-            HorizontalDivider(
-              modifier = Modifier.padding(start = 64.dp, end = 24.dp),
-              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-            )
-
-            // Option 3: After [ 1 ] occurrence / occurrences
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 66.dp)
-                .clickable(role = Role.RadioButton) {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
-                  runCatching { occurrencesFocusRequester.requestFocus() }
-                }
-                .padding(horizontal = 16.dp)
-                .testTag("custom_recurrence_ends_after"),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              RadioButton(
-                selected = selectedEndMode == RecurrenceEndMode.AFTER_OCCURRENCES,
-                onClick = {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
-                  runCatching { occurrencesFocusRequester.requestFocus() }
-                },
-                colors = RadioButtonDefaults.colors(
-                  selectedColor = MaterialTheme.colorScheme.primary,
-                  unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                text = "After",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Spacer(modifier = Modifier.width(14.dp))
-
-              val occBorderColor = when {
-                !isOccurrencesValid -> MaterialTheme.colorScheme.error
-                isOccurrencesFocused || selectedEndMode == RecurrenceEndMode.AFTER_OCCURRENCES ->
-                  if (isOccurrencesFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                else -> MaterialTheme.colorScheme.outline
-              }
-              Box(
-                modifier = Modifier
-                  .width(64.dp)
-                  .height(48.dp)
-                  .clip(RoundedCornerShape(14.dp))
-                  .border(
-                    width = if (isOccurrencesFocused || !isOccurrencesValid) 1.5.dp else 1.dp,
-                    color = occBorderColor,
-                    shape = RoundedCornerShape(14.dp),
-                  )
-                  .clickable {
-                    selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
-                    runCatching { occurrencesFocusRequester.requestFocus() }
-                  },
-                contentAlignment = Alignment.Center,
-              ) {
-                BasicTextField(
-                  value = occurrencesField,
-                  onValueChange = { next ->
-                    selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
-                    val digitsOnly = next.text.filter { it.isDigit() }.take(3)
-                    occurrencesField = next.copy(
-                      text = digitsOnly,
-                      selection = TextRange(digitsOnly.length.coerceAtMost(next.selection.end)),
-                    )
-                  },
-                  singleLine = true,
-                  textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                  ),
-                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                  keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Number,
-                    imeAction = ImeAction.Done,
-                  ),
-                  keyboardActions = KeyboardActions(
-                    onDone = { focusManager.clearFocus() },
-                  ),
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .focusRequester(occurrencesFocusRequester)
-                    .onFocusChanged { state ->
-                      isOccurrencesFocused = state.isFocused
-                      if (state.isFocused) {
-                        selectedEndMode = RecurrenceEndMode.AFTER_OCCURRENCES
-                      }
-                    }
-                    .testTag("custom_recurrence_occurrences_input"),
-                )
-              }
-
-              Spacer(modifier = Modifier.width(14.dp))
-
-              val occWord = if ((parsedOccurrences ?: 1) == 1) "occurrence" else "occurrences"
-              Text(
-                text = occWord,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.testTag("custom_recurrence_occurrences_label"),
-              )
-            }
-
-            if (!isOccurrencesValid) {
-              Text(
-                text = "Enter an occurrence count from 1 to 999",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(start = 64.dp, end = 24.dp, top = 4.dp),
-              )
-            }
-          }
+          CustomRecurrenceContent(
+            state = editorState,
+            intervalInputTestTag = intervalInputTestTag,
+          )
         }
       }
     }
   }
+}
 
-  if (showEndDatePicker) {
-    val initialUtcMillis = remember(endDay) {
-      Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-        clear()
-        set(endDay.year, (endDay.month - 1).coerceIn(0, 11), endDay.dayOfMonth, 0, 0, 0)
-      }.timeInMillis
-    }
-    val datePickerState = rememberDatePickerState(
-      initialSelectedDateMillis = initialUtcMillis,
-    )
-    DatePickerDialog(
-      onDismissRequest = { showEndDatePicker = false },
-      shape = RoundedCornerShape(28.dp),
-      confirmButton = {
-        TextButton(
-          onClick = {
-            datePickerState.selectedDateMillis?.let { utcMillis ->
-              val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                timeInMillis = utcMillis
-              }
-              val picked = CalendarDay(
-                year = utcCal.get(Calendar.YEAR),
-                month = utcCal.get(Calendar.MONTH) + 1,
-                dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH),
+/**
+ * Material 3 modal dialog (`28.dp` rounded [AlertDialog], `surfaceContainerHigh`, `tonalElevation = 6.dp`)
+ * used when scheduling a custom recurrence task in the **To Do** tool, directly sharing
+ * [CustomRecurrenceContent] with the full-screen [CustomRecurrenceDialog] view.
+ */
+@Composable
+fun CustomRecurrenceModalDialog(
+  initialRule: CustomRecurrenceRule,
+  anchorDay: CalendarDay,
+  taskTitle: String? = null,
+  allowSubDailyUnits: Boolean = true,
+  confirmButtonTestTag: String = "todo_custom_recurrence_confirm",
+  intervalInputTestTag: String = "todo_custom_recurrence_interval_input",
+  onDismiss: () -> Unit,
+  onConfirm: (CustomRecurrenceRule) -> Unit,
+) {
+  val haptic = LocalHapticFeedback.current
+  val editorState = rememberCustomRecurrenceEditorState(
+    initialRule = initialRule,
+    anchorDay = anchorDay,
+    allowSubDailyUnits = allowSubDailyUnits,
+  )
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    shape = RoundedCornerShape(28.dp),
+    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    tonalElevation = 6.dp,
+    modifier = Modifier.testTag("custom_recurrence_dialog"),
+    title = {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Default.Repeat,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Custom recurrence",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = "Configure repeat interval and end schedule",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 440.dp)
+          .verticalScroll(rememberScrollState()),
+      ) {
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+          ),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            if (!taskTitle.isNullOrBlank()) {
+              Text(
+                text = taskTitle,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
-              endDay = maxOf(anchorDay, picked)
             }
-            showEndDatePicker = false
-          },
-          shape = CircleShape,
-        ) {
-          Text("OK")
+            Text(
+              text = editorState.livePreviewLabel,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.testTag("custom_recurrence_preview_label"),
+            )
+          }
         }
-      },
-      dismissButton = {
-        TextButton(
-          onClick = { showEndDatePicker = false },
-          shape = CircleShape,
-        ) {
-          Text("Cancel")
-        }
-      },
-    ) {
-      DatePicker(state = datePickerState)
-    }
-  }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        CustomRecurrenceContent(
+          state = editorState,
+          intervalInputTestTag = intervalInputTestTag,
+          sectionHorizontalPadding = 0.dp,
+          sectionVerticalPadding = 14.dp,
+        )
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          editorState.buildResultRule()?.let { rule ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onConfirm(rule)
+          }
+        },
+        enabled = editorState.canConfirm,
+        shape = CircleShape,
+        modifier = Modifier.testTag(confirmButtonTestTag),
+      ) {
+        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Done")
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        shape = CircleShape,
+        modifier = Modifier.testTag("custom_recurrence_cancel_button"),
+      ) {
+        Text("Cancel")
+      }
+    },
+  )
 }

@@ -1550,4 +1550,58 @@ class TodoListTest {
     assertEquals(TodoRepeatQuickPreset.CUSTOM, TodoRepeatQuickPreset.activePresetFor(explicitCustomDaily))
     assertEquals(TodoRepeatQuickPreset.CUSTOM, TodoRepeatQuickPreset.activePresetFor(TodoRecurrenceRule.YEARLY))
   }
+
+  @Test
+  fun notificationShortcuts_completeTaskAndRequestTargetedReschedule() {
+    val now = 1_760_000_000_000L
+    val oneShotTask = TodoItem(
+      id = "due-one-shot",
+      title = "Replace multimeter battery",
+      scheduledAtMillis = now - 60_000L,
+      notifiedAtScheduleMillis = now - 60_000L,
+    )
+    val recurringTask = TodoItem(
+      id = "due-recurring",
+      title = "Back up workshop notes",
+      scheduledAtMillis = now - 60_000L,
+      notifiedAtScheduleMillis = now - 60_000L,
+      recurrenceRule = TodoRecurrenceRule.DAILY,
+    )
+    val repo = InMemoryTodoListRepository(initialTasks = listOf(oneShotTask, recurringTask))
+
+    val versionBefore = TodoListEngine.externalMutationVersion
+    val afterOneShot = TodoNotificationHelper.handleCompleteFromNotification(
+      context = null,
+      repository = repo,
+      taskId = "due-one-shot",
+      nowMillis = now,
+    )
+    assertNotNull(afterOneShot)
+    assertEquals(versionBefore + 1, TodoListEngine.externalMutationVersion)
+    assertEquals(listOf("due-recurring"), repo.loadTasks().map { it.id })
+    assertEquals(1, repo.getCompletedTodayCount(getTodayDateKey(now)))
+    assertEquals(listOf("due-one-shot"), repo.loadCompletedTasks(getTodayDateKey(now)).map { it.id })
+
+    // Completing a recurring task from notification advances it to its next scheduled occurrence
+    val afterRecurring = TodoNotificationHelper.handleCompleteFromNotification(
+      context = null,
+      repository = repo,
+      taskId = "due-recurring",
+      nowMillis = now,
+    )
+    assertNotNull(afterRecurring)
+    assertEquals(2, repo.getCompletedTodayCount(getTodayDateKey(now)))
+    val rescheduled = repo.loadTasks().single()
+    assertEquals("due-recurring", rescheduled.id)
+    assertTrue((rescheduled.scheduledAtMillis ?: 0L) > now)
+    assertNull(rescheduled.notifiedAtScheduleMillis)
+
+    // Reschedule notification action targets the exact task ID in PendingQuickActionRequest
+    TodoListEngine.requestQuickAction(openSchedule = true, rescheduleTaskId = "due-recurring")
+    val pending = TodoListEngine.consumePendingQuickActionRequest()
+    assertNotNull(pending)
+    assertTrue(pending!!.openSchedule)
+    assertEquals("due-recurring", pending.rescheduleTaskId)
+    assertNull(TodoListEngine.consumePendingQuickActionRequest())
+  }
 }

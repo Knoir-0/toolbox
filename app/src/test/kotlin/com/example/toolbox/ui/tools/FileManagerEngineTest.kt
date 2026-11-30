@@ -858,4 +858,16 @@ class FileManagerEngineTest {
     val dupDot = FileManagerEngine.duplicateFile(dotFile).getOrThrow()
     assertTrue("Expected dotfile duplicate to start with .gitignore, got ${dupDot.name}", dupDot.name.startsWith(".gitignore"))
   }
+
+  @Test
+  fun shouldShowGridItemInfo_showsBelowFourColumnsAndHidesAtFourOrMore() {
+    assertTrue(FileManagerEngine.shouldShowGridItemInfo(2))
+    assertTrue(FileManagerEngine.shouldShowGridItemInfo(3))
+    assertFalse(FileManagerEngine.shouldShowGridItemInfo(4))
+    assertFalse(FileManagerEngine.shouldShowGridItemInfo(5))
+    assertFalse(FileManagerEngine.shouldShowGridItemInfo(6))
+    // Out-of-bounds values are coerced into 2..6
+    assertTrue(FileManagerEngine.shouldShowGridItemInfo(1))
+    assertFalse(FileManagerEngine.shouldShowGridItemInfo(10))
+  }
 }

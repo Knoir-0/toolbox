@@ -63,9 +63,9 @@ import kotlinx.coroutines.launch
  * Responsive layout mode for the Guitar Tuner Home Screen AppWidget ([GuitarTunerWidgetProvider]):
  * - [COMPACT_BAR]: Single-row `4×1` / `3×1` bar (`heightDp < 115f`) with tool badge, `< Tuning >`
  *   cycler, 6 tappable reference-tone string pills (`E A D G B E`), and Mic Listen toggle.
- * - [HERO_GAUGE]: Multi-row `3×2` / `4×2+` card (`heightDp >= 115f`) with `< Tuning >` + `★`
- *   favorite header, semicircular cents gauge + Target/Note/Current Hz readout, and 6 tappable
- *   string reference tiles (`6th`–`1st`).
+ * - [HERO_GAUGE]: Multi-row `3×2` / `4×2+` card (`heightDp >= 115f`) with `< Tuning >` header,
+ *   semicircular cents gauge + Target/Note/Current Hz readout flanked on the right by a large Mic
+ *   Listen toggle button, and 6 tappable string reference tiles (`6th`–`1st`).
  */
 enum class GuitarTunerWidgetViewStyle {
   COMPACT_BAR,
@@ -88,7 +88,6 @@ data class GuitarTunerWidgetState(
   val centsOffset: Float,
   val detectedFrequencyHz: Double,
   val isInTune: Boolean,
-  val statusBadgeText: String,
   val compactSubtitleText: String,
   val palette: TodoWidgetPalette,
   val errorArgb: Int,
@@ -113,7 +112,6 @@ object GuitarTunerWidgets {
   const val ACTION_WIDGET_REFRESH = "com.example.toolbox.tuner.ACTION_WIDGET_REFRESH"
   const val ACTION_WIDGET_PREV_TUNING = "com.example.toolbox.tuner.ACTION_WIDGET_PREV_TUNING"
   const val ACTION_WIDGET_NEXT_TUNING = "com.example.toolbox.tuner.ACTION_WIDGET_NEXT_TUNING"
-  const val ACTION_WIDGET_TOGGLE_FAVORITE = "com.example.toolbox.tuner.ACTION_WIDGET_TOGGLE_FAVORITE"
   const val ACTION_WIDGET_PLAY_STRING = "com.example.toolbox.tuner.ACTION_WIDGET_PLAY_STRING"
   const val ACTION_WIDGET_TOGGLE_MIC = "com.example.toolbox.tuner.ACTION_WIDGET_TOGGLE_MIC"
   const val ACTION_WIDGET_STOP_MIC = "com.example.toolbox.tuner.ACTION_WIDGET_STOP_MIC"
@@ -123,6 +121,8 @@ object GuitarTunerWidgets {
   const val WIDGET_CORNER_RADIUS_DP = 16f
   const val STRING_TILE_CORNER_RADIUS_DP = 11f
   const val COMPACT_STRING_CORNER_RADIUS_DP = 9f
+  const val HERO_MIC_BUTTON_SIZE_DP = 56f
+  const val HERO_MIC_COLUMN_WIDTH_DP = 66f
 
   /**
    * Height threshold in `dp` below which the widget renders the single-row
@@ -146,7 +146,6 @@ object GuitarTunerWidgets {
   private const val REQUEST_CODE_OPEN_SEARCH = 9301
   private const val REQUEST_CODE_PREV_TUNING = 9302
   private const val REQUEST_CODE_NEXT_TUNING = 9303
-  private const val REQUEST_CODE_TOGGLE_FAVORITE = 9304
   private const val REQUEST_CODE_TOGGLE_MIC = 9305
   private const val REQUEST_CODE_PLAY_STRING_BASE = 9310 // 9310..9315
 
@@ -382,21 +381,6 @@ object GuitarTunerWidgets {
   }
 
   /**
-   * Toggles whether the currently active [GuitarTuningPreset] is in ★ Favorites (shared with
-   * Guitar Tuner & Chord Book) and refreshes pinned widgets.
-   */
-  fun toggleFavoriteFromWidget(context: Context? = null): Boolean {
-    val current = loadSelectedPreset(context)
-    val favorites = loadFavoritePresets(context)
-    val updated = GuitarTunerEngine.toggleFavorite(favorites, current)
-    saveFavoritePresets(context, updated)
-    if (context != null) {
-      updateAllWidgets(context)
-    }
-    return current in updated
-  }
-
-  /**
    * Selects string [stringIndex] (`0..5`, 6th string down to 1st string), plays its plucked
    * reference guitar tone when [playAudio] is `true`, briefly mutes mic pitch updates to avoid
    * speaker self-feedback, and refreshes pinned widgets.
@@ -503,14 +487,6 @@ object GuitarTunerWidgets {
     }
     val isInTune = isSignalActive && abs(cents) <= GUITAR_TUNER_IN_TUNE_CENTS
 
-    val statusBadgeText = when {
-      !isListening -> "TAP MIC"
-      !isSignalActive -> "LISTENING"
-      isInTune -> "IN TUNE"
-      cents < 0f -> "FLAT (♭)"
-      else -> "SHARP (♯)"
-    }
-
     val compactSubtitleText = when {
       isInTune -> "${formatOrdinalStringNumber(activeString.stringNumber)} ${activeString.noteName} · IN TUNE"
       isSignalActive -> "${formatOrdinalStringNumber(activeString.stringNumber)} ${activeString.noteName} · ${formatSignedCents(cents)}"
@@ -541,7 +517,6 @@ object GuitarTunerWidgets {
       centsOffset = cents,
       detectedFrequencyHz = detectedHz,
       isInTune = isInTune,
-      statusBadgeText = statusBadgeText,
       compactSubtitleText = compactSubtitleText,
       palette = palette,
       errorArgb = errorArgb,
@@ -903,7 +878,7 @@ object GuitarTunerWidgets {
       val bottomBaseline = h - max(3f, h * 0.025f)
       val sideLabelBaseline = bottomBaseline - valueSize * 1.12f
 
-      if (w >= 210f) {
+      if (w >= 210f && w >= h * 1.75f) {
         val leftX = w * 0.19f
         val rightX = w * 0.81f
         canvas.drawText("TARGET", leftX, sideLabelBaseline, labelPaint)
@@ -1202,7 +1177,7 @@ object GuitarTunerWidgets {
       views.setImageViewBitmap(R.id.widget_tuner_background, bgBmp)
     }
 
-    // 2. Top Header Controls: [<] [Tuning Pill] [>] [★] ... [Status Pill] [Mic Toggle]
+    // 2. Top Header Controls: [<] [Tuning Pill] [>] (above Tuner Display on the left)
     views.setImageViewResource(R.id.widget_tuner_prev_bg, state.iconButtonBackgroundRes)
     views.setInt(R.id.widget_tuner_prev_bg, "setColorFilter", palette.itemCardArgb)
     views.setInt(R.id.widget_tuner_prev_icon, "setColorFilter", palette.onSurfaceArgb)
@@ -1211,10 +1186,13 @@ object GuitarTunerWidgets {
     views.setInt(R.id.widget_tuner_next_bg, "setColorFilter", palette.itemCardArgb)
     views.setInt(R.id.widget_tuner_next_icon, "setColorFilter", palette.onSurfaceArgb)
 
+    val leftColWidthDp = (widthDp - 20f - HERO_MIC_COLUMN_WIDTH_DP).coerceAtLeast(100f)
+    val pillWidthDp = (leftColWidthDp - 58f).coerceIn(72f, 116f)
+    val maxPresetTextDp = (pillWidthDp - 34f).coerceIn(42f, 112f)
     renderPillOrTileBitmap(
       fillArgb = palette.itemCardArgb,
       borderArgb = palette.borderArgb,
-      widthPx = (116f * density).roundToInt(),
+      widthPx = (pillWidthDp * density).roundToInt(),
       heightPx = (26f * density).roundToInt(),
       cornerRadiusPx = 13f * density,
       borderWidthPx = max(1f, 1f * density),
@@ -1223,31 +1201,22 @@ object GuitarTunerWidgets {
       views.setImageViewBitmap(R.id.widget_tuner_preset_pill_bg, pillBmp)
     }
     views.setInt(R.id.widget_tuner_preset_icon, "setColorFilter", palette.primaryArgb)
+    views.setInt(R.id.widget_tuner_preset_text, "setMaxWidth", (maxPresetTextDp * density).roundToInt())
     views.setTextViewText(R.id.widget_tuner_preset_text, state.selectedPreset.label)
     views.setTextColor(R.id.widget_tuner_preset_text, palette.onSurfaceArgb)
 
-    // Favorite Star button (hidden on very narrow widths < 215dp to keep header spacious)
-    views.setViewVisibility(
-      R.id.widget_tuner_fav_button,
-      if (widthDp >= 215f) View.VISIBLE else View.GONE,
-    )
-    views.setImageViewResource(R.id.widget_tuner_fav_bg, state.iconButtonBackgroundRes)
-    views.setInt(
-      R.id.widget_tuner_fav_bg,
-      "setColorFilter",
-      if (state.isFavorite) palette.primaryContainerArgb else palette.itemCardArgb,
-    )
-    views.setImageViewResource(
-      R.id.widget_tuner_fav_icon,
-      if (state.isFavorite) R.drawable.ic_widget_star_filled else R.drawable.ic_widget_star_border,
-    )
-    views.setInt(
-      R.id.widget_tuner_fav_icon,
-      "setColorFilter",
-      if (state.isFavorite) palette.primaryArgb else palette.onSurfaceVariantArgb,
+    // Vertically align the large 56dp Mic button right alongside the Tuner Display without clipping
+    val upperHeightDp = (heightDp - 58f).coerceAtLeast(HERO_MIC_BUTTON_SIZE_DP)
+    val micTopPadDp = (upperHeightDp - HERO_MIC_BUTTON_SIZE_DP).coerceIn(0f, 24f)
+    views.setViewPadding(
+      R.id.widget_tuner_mic_container,
+      0,
+      (micTopPadDp * density).roundToInt(),
+      0,
+      0,
     )
 
-    // Status Pill & Mic Toggle + Semicircular Gauge + 6 String Tiles
+    // Large Mic Toggle (right of Tuner Display) + Semicircular Gauge + 6 String Tiles
     bindHeroDynamicPitchViews(
       views = views,
       state = state,
@@ -1261,14 +1230,11 @@ object GuitarTunerWidgets {
     val openSearchIntent = buildOpenTunerPendingIntent(context, state.selectedPreset, openSearch = true)
     val prevIntent = buildBroadcastPendingIntent(context, ACTION_WIDGET_PREV_TUNING, REQUEST_CODE_PREV_TUNING)
     val nextIntent = buildBroadcastPendingIntent(context, ACTION_WIDGET_NEXT_TUNING, REQUEST_CODE_NEXT_TUNING)
-    val favIntent = buildBroadcastPendingIntent(context, ACTION_WIDGET_TOGGLE_FAVORITE, REQUEST_CODE_TOGGLE_FAVORITE)
     val micIntent = buildBroadcastPendingIntent(context, ACTION_WIDGET_TOGGLE_MIC, REQUEST_CODE_TOGGLE_MIC)
 
     views.setOnClickPendingIntent(R.id.widget_tuner_prev_button, prevIntent)
     views.setOnClickPendingIntent(R.id.widget_tuner_preset_pill, openSearchIntent)
     views.setOnClickPendingIntent(R.id.widget_tuner_next_button, nextIntent)
-    views.setOnClickPendingIntent(R.id.widget_tuner_fav_button, favIntent)
-    views.setOnClickPendingIntent(R.id.widget_tuner_status_badge, micIntent)
     views.setOnClickPendingIntent(R.id.widget_tuner_mic_button, micIntent)
     views.setOnClickPendingIntent(R.id.widget_tuner_gauge_tap_area, openTunerIntent)
 
@@ -1286,7 +1252,7 @@ object GuitarTunerWidgets {
   }
 
   /**
-   * Populates the dynamic pitch-dependent views in `widget_guitar_tuner.xml` (status badge, mic
+   * Populates the dynamic pitch-dependent views in `widget_guitar_tuner.xml` (large right-hand mic
    * button, semicircular gauge bitmap, and 6 string tiles). Shared between full updates and
    * ~8 fps `partiallyUpdateAppWidget` deltas during live microphone tuning.
    */
@@ -1299,36 +1265,7 @@ object GuitarTunerWidgets {
   ) {
     val palette = state.palette
 
-    // Status Badge Pill (hidden on very cramped widths < 195dp so Mic button always fits)
-    views.setViewVisibility(
-      R.id.widget_tuner_status_badge,
-      if (widthDp >= 195f) View.VISIBLE else View.GONE,
-    )
-    val (statusFillArgb, statusTextArgb, statusHasBorder) = when {
-      state.isInTune -> Triple(palette.primaryArgb, palette.onPrimaryArgb, false)
-      state.isSignalActive && abs(state.centsOffset) <= 15f ->
-        Triple(palette.tertiaryContainerArgb, palette.onTertiaryContainerArgb, false)
-      state.isSignalActive ->
-        Triple(state.errorContainerArgb, state.onErrorContainerArgb, false)
-      state.isListening ->
-        Triple(palette.secondaryContainerArgb, palette.onSecondaryContainerArgb, false)
-      else -> Triple(palette.itemCardArgb, palette.onSurfaceVariantArgb, true)
-    }
-    renderPillOrTileBitmap(
-      fillArgb = statusFillArgb,
-      borderArgb = if (statusHasBorder) palette.borderArgb else 0x00000000,
-      widthPx = (88f * density).roundToInt(),
-      heightPx = (24f * density).roundToInt(),
-      cornerRadiusPx = 12f * density,
-      borderWidthPx = if (statusHasBorder) max(1f, 1f * density) else 0f,
-      hexagonShape = state.hexagonIconButtons,
-    )?.let { statusBmp ->
-      views.setImageViewBitmap(R.id.widget_tuner_status_badge_bg, statusBmp)
-    }
-    views.setTextViewText(R.id.widget_tuner_status_badge_text, state.statusBadgeText)
-    views.setTextColor(R.id.widget_tuner_status_badge_text, statusTextArgb)
-
-    // Mic Listen Toggle Button
+    // Large Mic Listen Toggle Button (positioned right of the Tuner Display)
     val micBgColor = when {
       state.isInTune -> palette.primaryArgb
       state.isListening -> state.errorContainerArgb
@@ -1347,11 +1284,11 @@ object GuitarTunerWidgets {
     )
     views.setInt(R.id.widget_tuner_mic_icon, "setColorFilter", micIconColor)
 
-    // Centerpiece Semicircular Cents Gauge Bitmap
-    val gaugeWidthPx = ((widthDp - 20f).coerceIn(150f, 460f) * density)
+    // Centerpiece Semicircular Cents Gauge Bitmap (sized to the left column beside the Mic button)
+    val gaugeWidthPx = ((widthDp - 20f - HERO_MIC_COLUMN_WIDTH_DP).coerceIn(110f, 420f) * density)
       .roundToInt()
-      .coerceIn(160, 760)
-    val gaugeHeightPx = ((heightDp - 86f).coerceIn(58f, 260f) * density)
+      .coerceIn(140, 760)
+    val gaugeHeightPx = ((heightDp - 84f).coerceIn(58f, 260f) * density)
       .roundToInt()
       .coerceIn(76, 460)
     renderSemicircularGaugeBitmap(
@@ -1560,10 +1497,6 @@ object GuitarTunerWidgets {
       }
       ACTION_WIDGET_NEXT_TUNING -> {
         cyclePresetFromWidget(context = context, direction = 1)
-        true
-      }
-      ACTION_WIDGET_TOGGLE_FAVORITE -> {
-        toggleFavoriteFromWidget(context = context)
         true
       }
       ACTION_WIDGET_PLAY_STRING -> {
