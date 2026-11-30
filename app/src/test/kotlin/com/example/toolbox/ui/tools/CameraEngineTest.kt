@@ -1931,4 +1931,114 @@ class CameraEngineTest {
     val ascii = String(mp4Bytes, Charsets.ISO_8859_1)
     assertTrue(ascii.contains("mvhd") && ascii.contains("trak"))
   }
+
+  @Test
+  fun deviceOrientationSnappingAndIconRotation_handlesHysteresisAndShortestPath() {
+    // Unknown (-1) preserves current snapped orientation
+    assertEquals(90, CameraEngine.snapDeviceOrientationDegrees(-1, currentSnappedDegrees = 90))
+    assertEquals(270, CameraEngine.snapDeviceOrientationDegrees(-1, currentSnappedDegrees = 270))
+
+    // Hysteresis around 45° boundary: 55° stays at 0° when coming from 0°, 65° switches to 90°
+    assertEquals(0, CameraEngine.snapDeviceOrientationDegrees(55, currentSnappedDegrees = 0))
+    assertEquals(90, CameraEngine.snapDeviceOrientationDegrees(65, currentSnappedDegrees = 0))
+    // Returning from 90°: 35° stays at 90°, 25° switches back to 0°
+    assertEquals(90, CameraEngine.snapDeviceOrientationDegrees(35, currentSnappedDegrees = 90))
+    assertEquals(0, CameraEngine.snapDeviceOrientationDegrees(25, currentSnappedDegrees = 90))
+
+    // Cardinal orientations snap accurately
+    assertEquals(180, CameraEngine.snapDeviceOrientationDegrees(182, currentSnappedDegrees = 0))
+    assertEquals(270, CameraEngine.snapDeviceOrientationDegrees(268, currentSnappedDegrees = 0))
+
+    // UI icon counter-rotation on portrait-locked overlay (displayRotation = 0)
+    assertEquals(0, CameraEngine.computeUiIconRotationDegrees(0))
+    assertEquals(270, CameraEngine.computeUiIconRotationDegrees(90))
+    assertEquals(180, CameraEngine.computeUiIconRotationDegrees(180))
+    assertEquals(90, CameraEngine.computeUiIconRotationDegrees(270))
+
+    // Shortest-path unwrapped angle avoids 270° reverse spin across 0°/360°
+    assertEquals(-90f, CameraEngine.computeShortestRotationTarget(0f, 270), 0.001f)
+    assertEquals(0f, CameraEngine.computeShortestRotationTarget(-90f, 0), 0.001f)
+    assertEquals(90f, CameraEngine.computeShortestRotationTarget(0f, 90), 0.001f)
+    assertEquals(180f, CameraEngine.computeShortestRotationTarget(90f, 180), 0.001f)
+    assertEquals(270f, CameraEngine.computeShortestRotationTarget(180f, 270), 0.001f)
+    assertEquals(360f, CameraEngine.computeShortestRotationTarget(270f, 0), 0.001f)
+  }
+
+  @Test
+  fun mediaCaptureOrientation_computesCorrectPhotoAndVideoOrientations() {
+    // Preview capture rotation matches physical device orientation relative to portrait display
+    assertEquals(0, CameraEngine.computePreviewCaptureRotationDegrees(0))
+    assertEquals(90, CameraEngine.computePreviewCaptureRotationDegrees(90))
+    assertEquals(180, CameraEngine.computePreviewCaptureRotationDegrees(180))
+    assertEquals(270, CameraEngine.computePreviewCaptureRotationDegrees(270))
+
+    // Back camera (sensorOrientation = 90): (sensor + device) % 360
+    assertEquals(90, CameraEngine.computeSensorOutputOrientationDegrees(90, 0, CameraLensFacing.BACK))
+    assertEquals(180, CameraEngine.computeSensorOutputOrientationDegrees(90, 90, CameraLensFacing.BACK))
+    assertEquals(270, CameraEngine.computeSensorOutputOrientationDegrees(90, 180, CameraLensFacing.BACK))
+    assertEquals(0, CameraEngine.computeSensorOutputOrientationDegrees(90, 270, CameraLensFacing.BACK))
+
+    // Front camera (sensorOrientation = 270): (sensor - device + 360) % 360
+    assertEquals(270, CameraEngine.computeSensorOutputOrientationDegrees(270, 0, CameraLensFacing.FRONT))
+    assertEquals(180, CameraEngine.computeSensorOutputOrientationDegrees(270, 90, CameraLensFacing.FRONT))
+    assertEquals(90, CameraEngine.computeSensorOutputOrientationDegrees(270, 180, CameraLensFacing.FRONT))
+    assertEquals(0, CameraEngine.computeSensorOutputOrientationDegrees(270, 270, CameraLensFacing.FRONT))
+
+    // Synthetic photo swaps width/height when captured in landscape (90° or 270°)
+    val portraitPhoto = File(tempDir, "portrait_4_3.png")
+    CameraEngine.captureSyntheticPhotoFile(
+      outputFile = portraitPhoto,
+      aspectRatio = CameraAspectRatio.RATIO_4_3,
+      orientationDegrees = 0,
+    )
+    val landscapePhoto = File(tempDir, "landscape_4_3.png")
+    CameraEngine.captureSyntheticPhotoFile(
+      outputFile = landscapePhoto,
+      aspectRatio = CameraAspectRatio.RATIO_4_3,
+      orientationDegrees = 270,
+    )
+    fun readPngDims(file: File): Pair<Int, Int> {
+      val bytes = file.readBytes()
+      val buf = java.nio.ByteBuffer.wrap(bytes)
+      val w = buf.getInt(16)
+      val h = buf.getInt(20)
+      return Pair(w, h)
+    }
+    val (pW, pH) = readPngDims(portraitPhoto)
+    val (lW, lH) = readPngDims(landscapePhoto)
+    assertTrue("Portrait 4:3 should have height > width ($pW x $pH)", pH > pW)
+    assertTrue("Landscape 4:3 should have width > height ($lW x $lH)", lW > lH)
+    assertEquals(pH, lW)
+    assertEquals(pW, lH)
+
+    // ISO-BMFF tkhd rotation matrix encodes 0°, 90°, 180°, 270° accurately
+    val m0 = CameraEngine.isoBmffTrackRotationMatrix(0)
+    val m90 = CameraEngine.isoBmffTrackRotationMatrix(90)
+    val m180 = CameraEngine.isoBmffTrackRotationMatrix(180)
+    val m270 = CameraEngine.isoBmffTrackRotationMatrix(270)
+    assertEquals(0x00010000, m0[0])
+    assertEquals(0x00010000, m0[4])
+    assertEquals(0, m90[0])
+    assertEquals(0x00010000, m90[1])
+    assertEquals(0xFFFF0000.toInt(), m90[3])
+    assertEquals(0xFFFF0000.toInt(), m180[0])
+    assertEquals(0xFFFF0000.toInt(), m180[4])
+    assertEquals(0, m270[0])
+    assertEquals(0xFFFF0000.toInt(), m270[1])
+    assertEquals(0x00010000, m270[3])
+
+    // Fallback MP4 embeds the requested tkhd orientation matrix
+    val orientedMp4 = File(tempDir, "oriented_270.mp4")
+    val session = ActiveCameraVideoSession(outputFile = orientedMp4, orientationDegrees = 270)
+    session.start()
+    session.stop()
+    val bytes = orientedMp4.readBytes()
+    val tkhdIndex = String(bytes, Charsets.ISO_8859_1).indexOf("tkhd")
+    assertTrue("tkhd box should be present", tkhdIndex > 0)
+    // tkhd: 4 bytes type + 4 bytes version/flags + 36 bytes header fields before 3x3 matrix
+    val matrixOffset = tkhdIndex + 4 + 4 + 36
+    val buf = java.nio.ByteBuffer.wrap(bytes, matrixOffset, 36)
+    val readMatrix = IntArray(9) { buf.int }
+    assertEquals(m270.toList(), readMatrix.toList())
+  }
 }

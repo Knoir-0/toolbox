@@ -4,6 +4,7 @@ import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.app.Application
 import android.bluetooth.BluetoothAdapter
+import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -49,8 +50,11 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -143,11 +147,44 @@ internal object NoOpGamepadActions : GamepadInputActions {
 // Entry point
 // =================================================================================================
 
+private const val GAMEPAD_PREFS_NAME = "bluetooth_gamepad_prefs"
+private const val PREF_FLIP_ABXY = "flip_abxy"
+
+@Composable
+private fun GamepadFlipAbxyToolbarButton(
+  flipped: Boolean,
+  onToggle: () -> Unit,
+) {
+  val haptic = LocalHapticFeedback.current
+  IconToggleButton(
+    checked = flipped,
+    onCheckedChange = {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      onToggle()
+    },
+    colors = IconButtonDefaults.iconToggleButtonColors(
+      contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+      checkedContentColor = MaterialTheme.colorScheme.primary,
+    ),
+    modifier = Modifier.testTag("bt_gamepad_flip_abxy"),
+  ) {
+    Icon(
+      imageVector = Icons.Default.SwapHoriz,
+      contentDescription = if (flipped) {
+        "Flip AB/XY buttons (flipped)"
+      } else {
+        "Flip AB/XY buttons"
+      },
+    )
+  }
+}
+
 @Composable
 fun BluetoothGamepadScreen(modifier: Modifier = Modifier) {
   val haptic = LocalHapticFeedback.current
   if (LocalInspectionMode.current) {
     var previewDemoConnected by remember { mutableStateOf(false) }
+    var previewFlipAbxy by remember { mutableStateOf(true) }
     Column(
       modifier = modifier
         .fillMaxSize()
@@ -167,6 +204,12 @@ fun BluetoothGamepadScreen(modifier: Modifier = Modifier) {
             BluetoothConnectedToolbarActions(
               isDemo = true,
               onDisconnect = { previewDemoConnected = false },
+              extraActions = {
+                GamepadFlipAbxyToolbarButton(
+                  flipped = previewFlipAbxy,
+                  onToggle = { previewFlipAbxy = !previewFlipAbxy },
+                )
+              },
             )
           }
         },
@@ -178,6 +221,7 @@ fun BluetoothGamepadScreen(modifier: Modifier = Modifier) {
           onDisconnect = { previewDemoConnected = false },
           isDemo = true,
           showToolbar = false,
+          flipAbxy = previewFlipAbxy,
           modifier = Modifier.weight(1f),
         )
       } else {
@@ -238,6 +282,17 @@ fun BluetoothGamepadScreen(modifier: Modifier = Modifier) {
 
   val connection = state.connection
   val connectedState = connection as? RemoteConnection.Connected
+  val prefs = remember(context) {
+    context.getSharedPreferences(GAMEPAD_PREFS_NAME, Context.MODE_PRIVATE)
+  }
+  var flipAbxy by remember(prefs) {
+    mutableStateOf(prefs.getBoolean(PREF_FLIP_ABXY, true))
+  }
+  val toggleFlipAbxy: () -> Unit = {
+    val next = !flipAbxy
+    flipAbxy = next
+    prefs.edit().putBoolean(PREF_FLIP_ABXY, next).apply()
+  }
 
   Column(
     modifier = modifier
@@ -261,6 +316,12 @@ fun BluetoothGamepadScreen(modifier: Modifier = Modifier) {
               haptic.performHapticFeedback(HapticFeedbackType.LongPress)
               viewModel.disconnect()
             },
+            extraActions = {
+              GamepadFlipAbxyToolbarButton(
+                flipped = flipAbxy,
+                onToggle = toggleFlipAbxy,
+              )
+            },
           )
         }
       },
@@ -282,6 +343,7 @@ fun BluetoothGamepadScreen(modifier: Modifier = Modifier) {
           onDisconnect = viewModel::disconnect,
           isDemo = currentConnected.isDemo,
           showToolbar = false,
+          flipAbxy = flipAbxy,
         )
       } else {
         DeviceListContent(
@@ -332,10 +394,16 @@ internal fun GamepadControlContent(
   modifier: Modifier = Modifier,
   isDemo: Boolean = false,
   showToolbar: Boolean = true,
+  flipAbxy: Boolean = true,
+  onToggleFlipAbxy: (() -> Unit)? = null,
 ) {
   BackHandler {
     onDisconnect()
   }
+
+  var localFlipAbxy by remember(flipAbxy) { mutableStateOf(flipAbxy) }
+  val effectiveFlipAbxy = if (onToggleFlipAbxy != null) flipAbxy else localFlipAbxy
+  val handleToggleFlipAbxy = onToggleFlipAbxy ?: { localFlipAbxy = !localFlipAbxy }
 
   // Keep the display awake while the gamepad is in use.
   if (!LocalInspectionMode.current) {
@@ -360,6 +428,12 @@ internal fun GamepadControlContent(
           BluetoothConnectedToolbarActions(
             isDemo = isDemo,
             onDisconnect = onDisconnect,
+            extraActions = {
+              GamepadFlipAbxyToolbarButton(
+                flipped = effectiveFlipAbxy,
+                onToggle = handleToggleFlipAbxy,
+              )
+            },
           )
         },
       )
@@ -486,6 +560,7 @@ internal fun GamepadControlContent(
             GamepadFaceButtons(
               actions = actions,
               size = landscapePadSize,
+              flipAbxy = effectiveFlipAbxy,
             )
           }
         }
@@ -587,6 +662,7 @@ internal fun GamepadControlContent(
             GamepadFaceButtons(
               actions = actions,
               size = portraitPadSize,
+              flipAbxy = effectiveFlipAbxy,
             )
           }
 
@@ -1273,6 +1349,7 @@ private fun BoxScope.GamepadDPadArrow(
 private fun GamepadFaceButtons(
   actions: GamepadInputActions,
   size: Dp,
+  flipAbxy: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val buttonSize = (size * 0.35f).coerceIn(34.dp, 50.dp)
@@ -1285,7 +1362,7 @@ private fun GamepadFaceButtons(
       .padding(6.dp)
       .testTag("bt_gamepad_abxy"),
   ) {
-    // Top: Y
+    // Y: Left when flipped, Top when unflipped
     FaceActionButton(
       label = "Y",
       button = GamepadButton.Y,
@@ -1294,10 +1371,10 @@ private fun GamepadFaceButtons(
       containerColor = MaterialTheme.colorScheme.secondaryContainer,
       contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
       modifier = Modifier
-        .align(Alignment.TopCenter)
+        .align(if (flipAbxy) Alignment.CenterStart else Alignment.TopCenter)
         .testTag("bt_gamepad_y"),
     )
-    // Left: X
+    // X: Top when flipped, Left when unflipped
     FaceActionButton(
       label = "X",
       button = GamepadButton.X,
@@ -1306,10 +1383,10 @@ private fun GamepadFaceButtons(
       containerColor = MaterialTheme.colorScheme.secondaryContainer,
       contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
       modifier = Modifier
-        .align(Alignment.CenterStart)
+        .align(if (flipAbxy) Alignment.TopCenter else Alignment.CenterStart)
         .testTag("bt_gamepad_x"),
     )
-    // Right: B
+    // B: Bottom when flipped, Right when unflipped
     FaceActionButton(
       label = "B",
       button = GamepadButton.B,
@@ -1318,10 +1395,10 @@ private fun GamepadFaceButtons(
       containerColor = MaterialTheme.colorScheme.tertiaryContainer,
       contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
       modifier = Modifier
-        .align(Alignment.CenterEnd)
+        .align(if (flipAbxy) Alignment.BottomCenter else Alignment.CenterEnd)
         .testTag("bt_gamepad_b"),
     )
-    // Bottom: A
+    // A: Right when flipped, Bottom when unflipped
     FaceActionButton(
       label = "A",
       button = GamepadButton.A,
@@ -1330,7 +1407,7 @@ private fun GamepadFaceButtons(
       containerColor = MaterialTheme.colorScheme.primaryContainer,
       contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
       modifier = Modifier
-        .align(Alignment.BottomCenter)
+        .align(if (flipAbxy) Alignment.CenterEnd else Alignment.BottomCenter)
         .testTag("bt_gamepad_a"),
     )
   }

@@ -1356,13 +1356,13 @@ object MusicPlayerWidgets {
       2f
     }
 
-    val (widthDp, _) = resolveWidgetSizeDp(
+    val (widthDp, resolvedHeightDp) = resolveWidgetSizeDp(
       context = context,
       options = options,
       defaultWidthDp = 280f,
       defaultHeightDp = MINI_BAR_HEIGHT_DP,
     )
-    val heightDp = MINI_BAR_HEIGHT_DP
+    val heightDp = resolvedHeightDp.coerceIn(48f, MINI_TO_MEDIUM_HEIGHT_THRESHOLD_DP)
     val rawWidthPx = (widthDp * density).coerceAtLeast(120f)
     val rawHeightPx = (heightDp * density).coerceAtLeast(48f)
     val maxDimPx = 1200f

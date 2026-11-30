@@ -320,4 +320,50 @@ class BluetoothGamepadScreenTest {
     assertTrue(leftJoystickBounds.top >= dpadBounds.bottom)
     assertTrue(rightJoystickBounds.top >= abxyBounds.bottom)
   }
+
+  @Test
+  fun gamepadControl_abxyFlippedByDefaultAndToolbarToggleFlipsLeftOfDisconnect() {
+    composeTestRule.setContent {
+      ToolboxTheme {
+        Surface {
+          GamepadControlContent(
+            deviceName = "Living Room TV",
+            actions = NoOpGamepadActions,
+            onDisconnect = {},
+          )
+        }
+      }
+    }
+
+    val flipNode = composeTestRule.onNodeWithTag("bt_gamepad_flip_abxy").assertIsDisplayed()
+    val disconnectNode = composeTestRule.onNodeWithTag("bt_disconnect").assertIsDisplayed()
+
+    // Flip button is positioned to the left of Disconnect in the toolbar
+    val flipBounds = flipNode.fetchSemanticsNode().boundsInRoot
+    val disconnectBounds = disconnectNode.fetchSemanticsNode().boundsInRoot
+    assertTrue(flipBounds.right <= disconnectBounds.left + 1f)
+
+    // Default (flipped / Nintendo layout): X top, Y left, A right, B bottom
+    val aDefault = composeTestRule.onNodeWithTag("bt_gamepad_a").fetchSemanticsNode().boundsInRoot
+    val bDefault = composeTestRule.onNodeWithTag("bt_gamepad_b").fetchSemanticsNode().boundsInRoot
+    val xDefault = composeTestRule.onNodeWithTag("bt_gamepad_x").fetchSemanticsNode().boundsInRoot
+    val yDefault = composeTestRule.onNodeWithTag("bt_gamepad_y").fetchSemanticsNode().boundsInRoot
+    assertTrue(aDefault.center.x > bDefault.center.x)
+    assertTrue(aDefault.center.y < bDefault.center.y)
+    assertTrue(xDefault.center.y < yDefault.center.y)
+    assertTrue(xDefault.center.x > yDefault.center.x)
+
+    // Tap toolbar toggle -> standard (Xbox) layout: Y top, X left, B right, A bottom
+    flipNode.performClick()
+    composeTestRule.waitForIdle()
+
+    val aUnflipped = composeTestRule.onNodeWithTag("bt_gamepad_a").fetchSemanticsNode().boundsInRoot
+    val bUnflipped = composeTestRule.onNodeWithTag("bt_gamepad_b").fetchSemanticsNode().boundsInRoot
+    val xUnflipped = composeTestRule.onNodeWithTag("bt_gamepad_x").fetchSemanticsNode().boundsInRoot
+    val yUnflipped = composeTestRule.onNodeWithTag("bt_gamepad_y").fetchSemanticsNode().boundsInRoot
+    assertTrue(bUnflipped.center.x > aUnflipped.center.x)
+    assertTrue(bUnflipped.center.y < aUnflipped.center.y)
+    assertTrue(yUnflipped.center.y < xUnflipped.center.y)
+    assertTrue(yUnflipped.center.x > xUnflipped.center.x)
+  }
 }

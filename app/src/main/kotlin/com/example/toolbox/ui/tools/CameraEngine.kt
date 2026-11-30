@@ -3318,6 +3318,7 @@ object CameraEngine {
     flashMode: CameraFlashMode = CameraFlashMode.OFF,
     subMode: CameraPhotoSubMode = CameraPhotoSubMode.STANDARD,
     nightMode: CameraNightMode = CameraNightMode.OFF,
+    orientationDegrees: Int = 0,
     epochMs: Long = System.currentTimeMillis(),
   ): File {
     if (subMode == CameraPhotoSubMode.PANORAMA) {
@@ -3353,9 +3354,13 @@ object CameraEngine {
       }
     }
 
+    val normOrientation = ((orientationDegrees % 360) + 360) % 360
+    val isLandscapeCapture = normOrientation == 90 || normOrientation == 270
+
     // Try Android Bitmap + Canvas first (succeeds on Android device/emulator)
     val androidWritten = try {
-      val (width, height) = aspectRatio.resolveDimensions(baseLongEdge = 960)
+      val (baseW, baseH) = aspectRatio.resolveDimensions(baseLongEdge = 960)
+      val (width, height) = if (isLandscapeCapture) Pair(baseH, baseW) else Pair(baseW, baseH)
       val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
       if (bitmap.width > 0 && bitmap.height > 0) {
         val canvas = Canvas(bitmap)
@@ -3447,7 +3452,8 @@ object CameraEngine {
         g = baseGreen,
         b = baseBlue,
       )
-      val (w, h) = aspectRatio.resolveDimensions(baseLongEdge = 64)
+      val (baseW, baseH) = aspectRatio.resolveDimensions(baseLongEdge = 64)
+      val (w, h) = if (isLandscapeCapture) Pair(baseH, baseW) else Pair(baseW, baseH)
       GalleryEngine.writeSolidColorPng(
         outputFile = outputFile,
         red = r,
@@ -4043,12 +4049,38 @@ object CameraEngine {
     return Triple(liftGamma(r), liftGamma(g), liftGamma(b))
   }
 
+  fun isoBmffTrackRotationMatrix(orientationDegrees: Int): IntArray {
+    return when (((orientationDegrees % 360) + 360) % 360) {
+      90 -> intArrayOf(
+        0, 0x00010000, 0,
+        0xFFFF0000.toInt(), 0, 0,
+        0, 0, 0x40000000,
+      )
+      180 -> intArrayOf(
+        0xFFFF0000.toInt(), 0, 0,
+        0, 0xFFFF0000.toInt(), 0,
+        0, 0, 0x40000000,
+      )
+      270 -> intArrayOf(
+        0, 0xFFFF0000.toInt(), 0,
+        0x00010000, 0, 0,
+        0, 0, 0x40000000,
+      )
+      else -> intArrayOf(
+        0x00010000, 0, 0,
+        0, 0x00010000, 0,
+        0, 0, 0x40000000,
+      )
+    }
+  }
+
   fun buildMinimalIsoBmffMoovBox(
     durationMs: Long,
     widthPx: Int = 1080,
     heightPx: Int = 1920,
     mdatPayloadOffset: Int = 0,
     mdatPayloadSize: Int = 0,
+    orientationDegrees: Int = 0,
   ): ByteArray {
     val safeDurationMs = durationMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
     val safeW = widthPx.coerceIn(16, 8192)
@@ -4102,6 +4134,7 @@ object CameraEngine {
     }.array()
     val mvhd = fullBox("mvhd", 0, 0, mvhdBody)
 
+    val trackMatrix = isoBmffTrackRotationMatrix(orientationDegrees)
     val tkhdBody = ByteBuffer.allocate(80).apply {
       putInt(0) // creation_time
       putInt(0) // modification_time
@@ -4113,7 +4146,7 @@ object CameraEngine {
       putShort(0) // alternate_group
       putShort(0) // volume
       putShort(0) // reserved
-      unityMatrix.forEach { putInt(it) }
+      trackMatrix.forEach { putInt(it) }
       putInt(safeW shl 16) // width 16.16
       putInt(safeH shl 16) // height 16.16
     }.array()
@@ -4225,6 +4258,7 @@ object CameraEngine {
   fun writeFallbackVideoFile(
     outputFile: File,
     durationMs: Long = 2000L,
+    orientationDegrees: Int = 0,
     epochMs: Long = System.currentTimeMillis(),
   ): File {
     outputFile.parentFile?.mkdirs()
@@ -4248,11 +4282,13 @@ object CameraEngine {
         durationMs = clampedDurationMs,
         mdatPayloadOffset = 24 + 512,
         mdatPayloadSize = payloadBytes,
+        orientationDegrees = orientationDegrees,
       )
       val moov = buildMinimalIsoBmffMoovBox(
         durationMs = clampedDurationMs,
         mdatPayloadOffset = ftyp.size + dummyMoov.size + 8,
         mdatPayloadSize = payloadBytes,
+        orientationDegrees = orientationDegrees,
       )
 
       fos.write(ftyp)
@@ -4471,10 +4507,104 @@ object CameraEngine {
     return matrix
   }
 
+  // =========================================================================
+  // Physical Device Orientation Helpers (Rotation-Lock Independent)
+  // =========================================================================
+
   /**
-   * Applies the `TextureView` center-crop transform [textureTransformMatrix], [zoom], and front-camera
-   * horizontal [mirrorFront] onto a raw `TextureView.getBitmap()` frame so the saved image matches
-   * the un-stretched live viewfinder.
+   * Snaps a raw `OrientationEventListener` angle (`0..359`, or `< 0` when `ORIENTATION_UNKNOWN`)
+   * to the nearest cardinal physical orientation (`0`, `90`, `180`, `270`) with [hysteresisDegrees]
+   * deadband around 45° boundaries so icons and captures do not flicker when held near a diagonal.
+   */
+  fun snapDeviceOrientationDegrees(
+    rawOrientationDegrees: Int,
+    currentSnappedDegrees: Int = 0,
+    hysteresisDegrees: Int = 15,
+  ): Int {
+    val normalizedCurrent = (((currentSnappedDegrees % 360) + 360) % 360).let {
+      ((it + 45) / 90 * 90) % 360
+    }
+    if (rawOrientationDegrees < 0) return normalizedCurrent
+    val normRaw = ((rawOrientationDegrees % 360) + 360) % 360
+    val safeHysteresis = hysteresisDegrees.coerceIn(0, 30)
+    val deltaFromCurrent = abs(normRaw - normalizedCurrent).let { minOf(it, 360 - it) }
+    if (deltaFromCurrent <= 45 + safeHysteresis) {
+      return normalizedCurrent
+    }
+    return ((normRaw + 45) / 90 * 90) % 360
+  }
+
+  /**
+   * Computes the clockwise UI rotation angle (`0`, `90`, `180`, `270`) to apply to icons rendered
+   * inside a portrait-locked camera overlay so they stay upright relative to the physical device
+   * orientation ([deviceOrientationDegrees]), even when system auto-rotate is locked.
+   *
+   * - `0°` (portrait upright) -> `0°`
+   * - `90°` (left side up / device turned 90° CW) -> `270°` (`-90°`)
+   * - `180°` (upside down) -> `180°`
+   * - `270°` (right side up / device turned 90° CCW) -> `90°` (`+90°`)
+   */
+  fun computeUiIconRotationDegrees(
+    deviceOrientationDegrees: Int,
+    displayRotationDegrees: Int = 0,
+  ): Int {
+    val relative = ((deviceOrientationDegrees - displayRotationDegrees) % 360 + 360) % 360
+    return (360 - relative) % 360
+  }
+
+  /**
+   * Advances [currentAnimatedDegrees] along the shortest angular path (`<= 180°`) to reach
+   * [targetSnappedDegrees] (mod 360), preventing 270° reverse spins across the 0°/360° boundary.
+   */
+  fun computeShortestRotationTarget(
+    currentAnimatedDegrees: Float,
+    targetSnappedDegrees: Int,
+  ): Float {
+    val safeCurrent = if (currentAnimatedDegrees.isFinite()) currentAnimatedDegrees else 0f
+    val currentMod = ((safeCurrent % 360f) + 360f) % 360f
+    val targetMod = ((targetSnappedDegrees % 360) + 360) % 360
+    var delta = targetMod.toFloat() - currentMod
+    if (delta > 180f) delta -= 360f
+    if (delta < -180f) delta += 360f
+    return safeCurrent + delta
+  }
+
+  /**
+   * Computes the clockwise rotation (`0`, `90`, `180`, `270`) required to orient a bitmap captured
+   * from the live `TextureView` preview (which is already upright in [displayRotationDegrees])
+   * into the physical device orientation ([deviceOrientationDegrees]).
+   */
+  fun computePreviewCaptureRotationDegrees(
+    deviceOrientationDegrees: Int,
+    displayRotationDegrees: Int = 0,
+  ): Int {
+    return ((deviceOrientationDegrees - displayRotationDegrees) % 360 + 360) % 360
+  }
+
+  /**
+   * Computes the clockwise output orientation hint (`0`, `90`, `180`, `270`) for raw Camera2 sensor
+   * outputs (`MediaRecorder.setOrientationHint` and `CaptureRequest.JPEG_ORIENTATION`) given the
+   * camera's [sensorOrientationDegrees], snapped physical [deviceOrientationDegrees], and [lensFacing].
+   */
+  fun computeSensorOutputOrientationDegrees(
+    sensorOrientationDegrees: Int,
+    deviceOrientationDegrees: Int,
+    lensFacing: CameraLensFacing,
+  ): Int {
+    val sensor = ((sensorOrientationDegrees % 360) + 360) % 360
+    val device = ((deviceOrientationDegrees % 360) + 360) % 360
+    return if (lensFacing == CameraLensFacing.FRONT) {
+      (sensor - device + 360) % 360
+    } else {
+      (sensor + device) % 360
+    }
+  }
+
+  /**
+   * Applies the `TextureView` center-crop transform [textureTransformMatrix], [zoom],
+   * physical-device [outputRotationDegrees], and front-camera horizontal [mirrorFront] onto a raw
+   * `TextureView.getBitmap()` frame so the saved image matches the un-stretched live viewfinder
+   * and is properly oriented for how the user held the device.
    */
   fun transformCapturedPreviewBitmap(
     rawBitmap: Bitmap,
@@ -4484,9 +4614,12 @@ object CameraEngine {
     mirrorFront: Boolean = false,
     viewWidth: Int = rawBitmap.width,
     viewHeight: Int = rawBitmap.height,
+    outputRotationDegrees: Int = 0,
   ): Bitmap {
     if (rawBitmap.width <= 0 || rawBitmap.height <= 0) return rawBitmap
     return try {
+      val normRot = ((outputRotationDegrees % 360) + 360) % 360
+      val shouldMirrorFront = lensFacing == CameraLensFacing.FRONT && mirrorFront
       val outBitmap = Bitmap.createBitmap(rawBitmap.width, rawBitmap.height, Bitmap.Config.ARGB_8888)
       val combinedMatrix = Matrix(textureTransformMatrix)
       val safeViewW = viewWidth.coerceAtLeast(1)
@@ -4505,14 +4638,27 @@ object CameraEngine {
       val cx = rawBitmap.width / 2f
       val cy = rawBitmap.height / 2f
       val clampedZoom = coerceZoom(zoom)
-      val flipX = if (lensFacing == CameraLensFacing.FRONT && mirrorFront) -1f else 1f
-      if (clampedZoom != 1f || flipX != 1f) {
-        combinedMatrix.postScale(clampedZoom * flipX, clampedZoom, cx, cy)
+      // When no post-rotation is needed, apply front horizontal mirror inline; otherwise apply it
+      // after rotating into upright space so landscape selfies flip left-right instead of top-bottom.
+      val inlineFlipX = if (normRot == 0 && shouldMirrorFront) -1f else 1f
+      if (clampedZoom != 1f || inlineFlipX != 1f) {
+        combinedMatrix.postScale(clampedZoom * inlineFlipX, clampedZoom, cx, cy)
       }
       val canvas = Canvas(outBitmap)
       val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
       canvas.drawBitmap(rawBitmap, combinedMatrix, paint)
-      outBitmap
+
+      if (normRot == 0) {
+        outBitmap
+      } else {
+        val postMatrix = Matrix().apply {
+          postRotate(normRot.toFloat())
+          if (shouldMirrorFront) {
+            postScale(-1f, 1f)
+          }
+        }
+        Bitmap.createBitmap(outBitmap, 0, 0, outBitmap.width, outBitmap.height, postMatrix, true)
+      }
     } catch (_: Throwable) {
       rawBitmap
     }
@@ -9319,6 +9465,7 @@ object CameraEngine {
  */
 class ActiveCameraVideoSession(
   val outputFile: File,
+  val orientationDegrees: Int = 0,
   private val onStopHardwareRecorder: (() -> Boolean)? = null,
 ) {
   private var startTimeMs: Long = 0L
@@ -9341,6 +9488,7 @@ class ActiveCameraVideoSession(
       CameraEngine.writeFallbackVideoFile(
         outputFile = outputFile,
         durationMs = elapsedMs,
+        orientationDegrees = orientationDegrees,
       )
     }
     return outputFile

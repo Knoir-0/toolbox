@@ -24,6 +24,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.MediaRecorder
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -32,6 +33,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Range
+import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
@@ -240,6 +242,7 @@ fun CameraScreen(
   initialCaptureMode: CameraCaptureMode? = null,
   initialFormat: CameraPhotoFormat? = null,
   systemCamerasOverride: List<CameraSystemDevice>? = null,
+  deviceOrientationOverride: Int? = null,
   notesRepository: NotesRepository? = null,
   onOpenGallery: ((File) -> Unit)? = null,
   onOpenNotes: (() -> Unit)? = null,
@@ -634,6 +637,75 @@ fun CameraScreen(
   // Optional live hardware TextureView reference for capturing real camera frames when available
   var activeTextureView by remember { mutableStateOf<TextureView?>(null) }
   var activeHardwareZoom by remember { mutableFloatStateOf(1.0f) }
+  var activeVideoController by remember { mutableStateOf<CameraHardwareVideoController?>(null) }
+
+  // Physical device orientation tracking (independent of system rotation lock) so icons rotate
+  // with the device while overlays remain fixed at the physical top/bottom, and captured media
+  // is saved in the appropriate orientation.
+  var sensorDeviceOrientationDegrees by remember { mutableIntStateOf(0) }
+  val effectiveDeviceOrientationDegrees = remember(deviceOrientationOverride, sensorDeviceOrientationDegrees) {
+    deviceOrientationOverride?.let { ((it % 360) + 360) % 360 } ?: sensorDeviceOrientationDegrees
+  }
+
+  DisposableEffect(context, isInspection, deviceOrientationOverride) {
+    if (isInspection || deviceOrientationOverride != null) {
+      return@DisposableEffect onDispose {}
+    }
+    val listener = object : OrientationEventListener(context, SensorManager.SENSOR_DELAY_UI) {
+      override fun onOrientationChanged(orientation: Int) {
+        if (orientation == ORIENTATION_UNKNOWN) return
+        val snapped = CameraEngine.snapDeviceOrientationDegrees(
+          rawOrientationDegrees = orientation,
+          currentSnappedDegrees = sensorDeviceOrientationDegrees,
+        )
+        if (snapped != sensorDeviceOrientationDegrees) {
+          sensorDeviceOrientationDegrees = snapped
+        }
+      }
+    }
+    try {
+      if (listener.canDetectOrientation()) {
+        listener.enable()
+      }
+    } catch (_: Throwable) {}
+    onDispose {
+      try {
+        listener.disable()
+      } catch (_: Throwable) {}
+    }
+  }
+
+  fun currentDisplayRotationDegrees(): Int {
+    @Suppress("DEPRECATION")
+    val rot = try {
+      activeTextureView?.display?.rotation ?: Surface.ROTATION_0
+    } catch (_: Throwable) {
+      Surface.ROTATION_0
+    }
+    return when (rot) {
+      Surface.ROTATION_90 -> 90
+      Surface.ROTATION_180 -> 180
+      Surface.ROTATION_270 -> 270
+      else -> 0
+    }
+  }
+
+  var iconRotationTargetDegrees by remember { mutableFloatStateOf(0f) }
+  LaunchedEffect(effectiveDeviceOrientationDegrees) {
+    val desiredSnapped = CameraEngine.computeUiIconRotationDegrees(
+      deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
+      displayRotationDegrees = currentDisplayRotationDegrees(),
+    )
+    iconRotationTargetDegrees = CameraEngine.computeShortestRotationTarget(
+      currentAnimatedDegrees = iconRotationTargetDegrees,
+      targetSnappedDegrees = desiredSnapped,
+    )
+  }
+  val iconRotationDegrees by animateFloatAsState(
+    targetValue = iconRotationTargetDegrees,
+    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+    label = "CameraIconOrientationRotation",
+  )
 
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner) {
@@ -1284,12 +1356,17 @@ fun CameraScreen(
       val raw = if (tv != null && tv.isAvailable) tv.bitmap else null
       if (raw != null && tv != null && raw.width > 16 && raw.height > 16) {
         val residualZoom = (CameraEngine.coerceZoom(zoomLevel) / activeHardwareZoom.coerceAtLeast(1f)).coerceAtLeast(1f)
+        val captureRotationDegrees = CameraEngine.computePreviewCaptureRotationDegrees(
+          deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
+          displayRotationDegrees = currentDisplayRotationDegrees(),
+        )
         val transformed = CameraEngine.transformCapturedPreviewBitmap(
           rawBitmap = raw,
           textureTransformMatrix = tv.getTransform(null),
           zoom = residualZoom,
           lensFacing = lensFacing,
           mirrorFront = mirrorFrontCamera,
+          outputRotationDegrees = captureRotationDegrees,
         )
         if (extractPanoramaBand) {
           CameraEngine.extractPanoramaBandFromFrame(transformed)
@@ -1611,6 +1688,11 @@ fun CameraScreen(
       CameraPhotoSubMode.STANDARD
     }
 
+    val captureOrientationDegrees = CameraEngine.computePreviewCaptureRotationDegrees(
+      deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
+      displayRotationDegrees = currentDisplayRotationDegrees(),
+    )
+
     // 1. Burst sub-mode: capture a rapid 3-frame continuous burst sequence
     if (activeSubMode == CameraPhotoSubMode.BURST) {
       val burstFiles = CameraEngine.createTimestampedBurstPhotoFiles(
@@ -1633,6 +1715,7 @@ fun CameraScreen(
           flashMode = flashMode,
           subMode = CameraPhotoSubMode.BURST,
           nightMode = nightMode,
+          orientationDegrees = captureOrientationDegrees,
         )
         scanSavedMediaInGallery(file, photoFormat.mimeType)
       }
@@ -1713,6 +1796,7 @@ fun CameraScreen(
         flashMode = flashMode,
         subMode = activeSubMode,
         nightMode = nightMode,
+        orientationDegrees = captureOrientationDegrees,
       )
       scanSavedMediaInGallery(outputFile, photoFormat.mimeType)
     }
@@ -1728,7 +1812,32 @@ fun CameraScreen(
     val outputFile = CameraEngine.createTimestampedVideoFile(
       directory = cameraDirectory,
     )
-    val session = ActiveCameraVideoSession(outputFile = outputFile)
+    val captureOrientationDegrees = CameraEngine.computePreviewCaptureRotationDegrees(
+      deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
+      displayRotationDegrees = currentDisplayRotationDegrees(),
+    )
+    val controller = activeVideoController
+    val hwStarted = if (!isInspection && controller != null) {
+      try {
+        controller.startRecording(
+          outputFile = outputFile,
+          deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
+        )
+      } catch (_: Throwable) {
+        false
+      }
+    } else {
+      false
+    }
+    val session = ActiveCameraVideoSession(
+      outputFile = outputFile,
+      orientationDegrees = captureOrientationDegrees,
+      onStopHardwareRecorder = if (hwStarted && controller != null) {
+        { controller.stopRecording() }
+      } else {
+        null
+      },
+    )
     session.start()
     activeVideoSession = session
     elapsedVideoMs = 0L
@@ -1979,6 +2088,7 @@ fun CameraScreen(
             focusTarget = activeFocusTarget,
             onTextureViewReady = { tv -> activeTextureView = tv },
             onHardwareZoomChanged = { hwZoom -> activeHardwareZoom = hwZoom },
+            onVideoControllerReady = { controller -> activeVideoController = controller },
             onPreviewFrameUpdated = { refreshLiveFocusColorSample(forceGrabBitmap = false) },
             modifier = Modifier.fillMaxSize(),
           )
@@ -2072,7 +2182,9 @@ fun CameraScreen(
                 style = MaterialTheme.typography.displayMedium,
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.testTag("camera_timer_countdown_text"),
+                modifier = Modifier
+                  .graphicsLayer { rotationZ = iconRotationDegrees }
+                  .testTag("camera_timer_countdown_text"),
               )
             }
           }
@@ -2158,6 +2270,7 @@ fun CameraScreen(
                 } else {
                   MaterialTheme.colorScheme.onSurfaceVariant
                 },
+                modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
               )
             }
 
@@ -2170,7 +2283,10 @@ fun CameraScreen(
               enabled = !isRecordingVideo && !isCountingDown,
               modifier = Modifier.testTag("camera_timer_button"),
             ) {
-              Box(contentAlignment = Alignment.Center) {
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
+              ) {
                 Icon(
                   imageVector = if (timerDuration == CameraTimerDuration.OFF) {
                     Icons.Default.TimerOff
@@ -2242,6 +2358,7 @@ fun CameraScreen(
                 } else {
                   MaterialTheme.colorScheme.onSurfaceVariant
                 },
+                modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
               )
             }
 
@@ -2255,6 +2372,7 @@ fun CameraScreen(
                 imageVector = Icons.Default.Settings,
                 contentDescription = "Camera settings",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
               )
             }
           }
@@ -2468,7 +2586,9 @@ fun CameraScreen(
               imageVector = Icons.Default.NightsStay,
               contentDescription = null,
               tint = nightContentColor,
-              modifier = Modifier.size(20.dp),
+              modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer { rotationZ = iconRotationDegrees },
             )
           }
         }
@@ -2535,7 +2655,9 @@ fun CameraScreen(
                   } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                   },
-                  modifier = Modifier.size(12.dp),
+                  modifier = Modifier
+                    .size(12.dp)
+                    .graphicsLayer { rotationZ = iconRotationDegrees },
                 )
                 Text(
                   text = camera.chipLabel,
@@ -2590,7 +2712,9 @@ fun CameraScreen(
               imageVector = Icons.Default.ZoomIn,
               contentDescription = null,
               tint = zoomContentColor,
-              modifier = Modifier.size(20.dp),
+              modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer { rotationZ = iconRotationDegrees },
             )
           }
         }
@@ -2641,7 +2765,9 @@ fun CameraScreen(
                     imageVector = Icons.Default.Exposure,
                     contentDescription = "Exposure",
                     tint = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier
+                      .size(18.dp)
+                      .graphicsLayer { rotationZ = iconRotationDegrees },
                   )
                   Text(
                     text = "Exposure",
@@ -2812,7 +2938,9 @@ fun CameraScreen(
                         CameraScanFilter.BARCODE -> Icons.Default.ViewWeek
                       },
                       contentDescription = null,
-                      modifier = Modifier.size(16.dp),
+                      modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = iconRotationDegrees },
                     )
                   },
                   shape = RoundedCornerShape(20.dp),
@@ -2984,7 +3112,9 @@ fun CameraScreen(
                         CameraPhotoSubMode.BURST -> Icons.Default.BurstMode
                       },
                       contentDescription = null,
-                      modifier = Modifier.size(16.dp),
+                      modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = iconRotationDegrees },
                     )
                   },
                   shape = RoundedCornerShape(20.dp),
@@ -3020,7 +3150,9 @@ fun CameraScreen(
                   imageVector = Icons.Default.ZoomIn,
                   contentDescription = "Zoom",
                   tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(18.dp),
+                  modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = iconRotationDegrees },
                 )
                 CameraSlimDotSlider(
                   value = zoomLevel,
@@ -3106,7 +3238,9 @@ fun CameraScreen(
                         } else {
                           MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier
+                          .size(15.dp)
+                          .graphicsLayer { rotationZ = iconRotationDegrees },
                       )
                       Text(
                         text = mode.displayName,
@@ -3156,7 +3290,9 @@ fun CameraScreen(
                 } else {
                   MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier
+                  .size(20.dp)
+                  .graphicsLayer { rotationZ = iconRotationDegrees },
               )
             }
 
@@ -3193,7 +3329,9 @@ fun CameraScreen(
                       bitmap = thumbBitmap.asImageBitmap(),
                       contentDescription = "Open Camera folder in Gallery (${latestItem?.name})",
                       contentScale = ContentScale.Crop,
-                      modifier = Modifier.fillMaxSize(),
+                      modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { rotationZ = iconRotationDegrees },
                     )
                   } else {
                     Icon(
@@ -3204,7 +3342,9 @@ fun CameraScreen(
                       },
                       contentDescription = "Open Camera folder in Gallery",
                       tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                      modifier = Modifier.size(24.dp),
+                      modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer { rotationZ = iconRotationDegrees },
                     )
                   }
                 }
@@ -3216,6 +3356,7 @@ fun CameraScreen(
                   contentColor = MaterialTheme.colorScheme.onPrimary,
                   modifier = Modifier
                     .offset(x = 4.dp, y = (-4).dp)
+                    .graphicsLayer { rotationZ = iconRotationDegrees }
                     .testTag("recent_captures_count_badge"),
                 ) {
                   Text(
@@ -3297,7 +3438,10 @@ fun CameraScreen(
                 color = innerCircleColor,
                 modifier = Modifier.size(if (isRecordingVideo || isCapturingPanorama) 32.dp else 60.dp),
               ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
+                ) {
                   AnimatedContent(
                     targetState = Pair(
                       Triple(captureMode, isRecordingVideo || isCapturingPanorama, isCountingDown),
@@ -3383,7 +3527,9 @@ fun CameraScreen(
                 Icon(
                   imageVector = Icons.Default.Camera,
                   contentDescription = "Take snapshot while recording",
-                  modifier = Modifier.size(22.dp),
+                  modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer { rotationZ = iconRotationDegrees },
                 )
               }
             } else {
@@ -3414,7 +3560,7 @@ fun CameraScreen(
                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier
                       .size(24.dp)
-                      .graphicsLayer { rotationZ = lensRotation },
+                      .graphicsLayer { rotationZ = lensRotation + iconRotationDegrees },
                   )
                 }
               }
@@ -3442,7 +3588,9 @@ fun CameraScreen(
                 } else {
                   MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier
+                  .size(20.dp)
+                  .graphicsLayer { rotationZ = iconRotationDegrees },
               )
             }
           }
@@ -3650,6 +3798,11 @@ private fun ViewfinderGridOverlayCanvas(
   }
 }
 
+private interface CameraHardwareVideoController {
+  fun startRecording(outputFile: File, deviceOrientationDegrees: Int): Boolean
+  fun stopRecording(): Boolean
+}
+
 /**
  * Hardware Camera2 live preview backed by a [TextureView].
  * Safely initializes the requested [selectedCamera] (including top-level camera IDs and
@@ -3670,6 +3823,7 @@ private fun HardwareCamera2Preview(
   focusTarget: CameraSmartFocusTarget?,
   onTextureViewReady: (TextureView?) -> Unit,
   onHardwareZoomChanged: (Float) -> Unit = {},
+  onVideoControllerReady: (CameraHardwareVideoController?) -> Unit = {},
   onPreviewFrameUpdated: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
@@ -3677,6 +3831,7 @@ private fun HardwareCamera2Preview(
   val lifecycleOwner = LocalLifecycleOwner.current
   val currentOnTextureViewReady by rememberUpdatedState(onTextureViewReady)
   val currentOnHardwareZoomChanged by rememberUpdatedState(onHardwareZoomChanged)
+  val currentOnVideoControllerReady by rememberUpdatedState(onVideoControllerReady)
   val currentOnPreviewFrameUpdated by rememberUpdatedState(onPreviewFrameUpdated)
   var cameraDevice by remember { mutableStateOf<CameraDevice?>(null) }
   var captureSession by remember { mutableStateOf<CameraCaptureSession?>(null) }
@@ -3963,6 +4118,35 @@ private fun HardwareCamera2Preview(
     var openedDevice: CameraDevice? = null
     var openedSession: CameraCaptureSession? = null
     var previewSurface: Surface? = null
+    var activeMediaRecorder: MediaRecorder? = null
+    var activeRecordingFile: File? = null
+    var isRecorderStarted = false
+
+    fun releaseActiveRecorder(stopFirst: Boolean): Boolean {
+      val recorder = activeMediaRecorder
+      val outFile = activeRecordingFile
+      val wasStarted = isRecorderStarted
+      activeMediaRecorder = null
+      activeRecordingFile = null
+      isRecorderStarted = false
+      if (recorder == null) return false
+      var stoppedCleanly = false
+      if (stopFirst && wasStarted) {
+        stoppedCleanly = try {
+          recorder.stop()
+          true
+        } catch (_: Throwable) {
+          false
+        }
+      }
+      try {
+        recorder.reset()
+      } catch (_: Throwable) {}
+      try {
+        recorder.release()
+      } catch (_: Throwable) {}
+      return stoppedCleanly && outFile != null && outFile.exists() && outFile.length() > 32L
+    }
 
     val retryRunnable = Runnable {
       if (!isDisposed && isLifecycleResumed && openedDevice == null) {
@@ -4065,6 +4249,14 @@ private fun HardwareCamera2Preview(
               @Suppress("DEPRECATION")
               fun createStandardSession() {
                 try {
+                  val previewReqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(surface)
+                    set(
+                      CaptureRequest.CONTROL_AF_MODE,
+                      CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                    )
+                  }
+                  previewBuilder = previewReqBuilder
                   device.createCaptureSession(
                     listOf(surface),
                     object : CameraCaptureSession.StateCallback() {
@@ -4078,7 +4270,7 @@ private fun HardwareCamera2Preview(
                         openedSession = session
                         captureSession = session
                         try {
-                          session.setRepeatingRequest(builder.build(), null, mainHandler)
+                          session.setRepeatingRequest(previewReqBuilder.build(), null, mainHandler)
                         } catch (_: Throwable) {}
                       }
 
@@ -4088,6 +4280,135 @@ private fun HardwareCamera2Preview(
                   )
                 } catch (_: Throwable) {}
               }
+
+              val videoController = object : CameraHardwareVideoController {
+                @Suppress("DEPRECATION")
+                override fun startRecording(outputFile: File, deviceOrientationDegrees: Int): Boolean {
+                  if (isDisposed || !isLifecycleResumed) return false
+                  val dev = openedDevice ?: return false
+                  val prevSurface = surface
+                  releaseActiveRecorder(stopFirst = false)
+                  return try {
+                    outputFile.parentFile?.mkdirs()
+                    val recorderSizes = chars
+                      .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                      ?.getOutputSizes(MediaRecorder::class.java)
+                      ?.filter { maxOf(it.width, it.height) <= 1920 && minOf(it.width, it.height) <= 1080 }
+                      .orEmpty()
+                    val targetRatio = chosenSize.first.toFloat() / chosenSize.second.coerceAtLeast(1).toFloat()
+                    val chosenVideoSize = recorderSizes
+                      .minByOrNull { sz ->
+                        val ratio = sz.width.toFloat() / sz.height.coerceAtLeast(1).toFloat()
+                        abs(ratio - targetRatio) * 10f - (sz.width * sz.height).toFloat() / 2_073_600f
+                      }
+                    val videoW = chosenVideoSize?.width ?: 1280
+                    val videoH = chosenVideoSize?.height ?: 720
+                    val hasAudio = ContextCompat.checkSelfPermission(
+                      context,
+                      Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val orientationHint = CameraEngine.computeSensorOutputOrientationDegrees(
+                      sensorOrientationDegrees = sensorOrientation,
+                      deviceOrientationDegrees = deviceOrientationDegrees,
+                      lensFacing = lensFacing,
+                    )
+                    val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      MediaRecorder(context)
+                    } else {
+                      MediaRecorder()
+                    }
+                    if (hasAudio) {
+                      recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+                    }
+                    recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                    recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    recorder.setOutputFile(outputFile.absolutePath)
+                    recorder.setVideoEncodingBitRate(8_000_000)
+                    recorder.setVideoFrameRate(30)
+                    recorder.setVideoSize(videoW, videoH)
+                    recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                    if (hasAudio) {
+                      recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                      recorder.setAudioEncodingBitRate(128_000)
+                      recorder.setAudioSamplingRate(44_100)
+                    }
+                    recorder.setOrientationHint(orientationHint)
+                    recorder.prepare()
+
+                    val recorderSurface = recorder.surface
+                    activeMediaRecorder = recorder
+                    activeRecordingFile = outputFile
+                    isRecorderStarted = false
+
+                    val recordBuilder = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                      addTarget(prevSurface)
+                      addTarget(recorderSurface)
+                      set(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+                      )
+                    }
+
+                    try {
+                      openedSession?.close()
+                    } catch (_: Throwable) {}
+                    openedSession = null
+                    captureSession = null
+
+                    dev.createCaptureSession(
+                      listOf(prevSurface, recorderSurface),
+                      object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(session: CameraCaptureSession) {
+                          if (isDisposed || !isLifecycleResumed || activeMediaRecorder !== recorder) {
+                            try {
+                              session.close()
+                            } catch (_: Throwable) {}
+                            releaseActiveRecorder(stopFirst = false)
+                            return
+                          }
+                          openedSession = session
+                          captureSession = session
+                          previewBuilder = recordBuilder
+                          try {
+                            session.setRepeatingRequest(recordBuilder.build(), null, mainHandler)
+                            recorder.start()
+                            isRecorderStarted = true
+                          } catch (_: Throwable) {
+                            releaseActiveRecorder(stopFirst = false)
+                            createStandardSession()
+                          }
+                        }
+
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                          releaseActiveRecorder(stopFirst = false)
+                          if (!isDisposed && isLifecycleResumed) {
+                            createStandardSession()
+                          }
+                        }
+                      },
+                      mainHandler,
+                    )
+                    true
+                  } catch (_: Throwable) {
+                    releaseActiveRecorder(stopFirst = false)
+                    false
+                  }
+                }
+
+                override fun stopRecording(): Boolean {
+                  val ok = releaseActiveRecorder(stopFirst = true)
+                  if (!isDisposed && isLifecycleResumed && openedDevice != null) {
+                    try {
+                      openedSession?.close()
+                    } catch (_: Throwable) {}
+                    openedSession = null
+                    captureSession = null
+                    createStandardSession()
+                  }
+                  return ok
+                }
+              }
+              currentOnVideoControllerReady(videoController)
 
               if (requestedPhysicalCameraId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 try {
@@ -4132,6 +4453,8 @@ private fun HardwareCamera2Preview(
 
           override fun onDisconnected(device: CameraDevice) {
             isOpeningOrOpened = false
+            currentOnVideoControllerReady(null)
+            releaseActiveRecorder(stopFirst = false)
             try {
               device.close()
             } catch (_: Throwable) {}
@@ -4146,6 +4469,8 @@ private fun HardwareCamera2Preview(
 
           override fun onError(device: CameraDevice, error: Int) {
             isOpeningOrOpened = false
+            currentOnVideoControllerReady(null)
+            releaseActiveRecorder(stopFirst = false)
             try {
               device.close()
             } catch (_: Throwable) {}
@@ -4172,6 +4497,8 @@ private fun HardwareCamera2Preview(
       isDisposed = true
       isOpeningOrOpened = false
       mainHandler.removeCallbacks(retryRunnable)
+      currentOnVideoControllerReady(null)
+      releaseActiveRecorder(stopFirst = true)
       try {
         manager.unregisterAvailabilityCallback(availabilityCallback)
       } catch (_: Throwable) {}

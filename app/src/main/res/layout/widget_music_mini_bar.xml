@@ -6,8 +6,7 @@
     <FrameLayout
         android:id="@android:id/background"
         android:layout_width="match_parent"
-        android:layout_height="72dp"
-        android:layout_gravity="center_vertical"
+        android:layout_height="match_parent"
         android:background="@drawable/bg_music_widget_mini_bar"
         android:clipToOutline="true">
 
@@ -32,7 +31,7 @@
 
             <ImageView
                 android:id="@+id/widget_mini_album_art"
-                android:layout_width="72dp"
+                android:layout_width="wrap_content"
                 android:layout_height="match_parent"
                 android:adjustViewBounds="true"
                 android:contentDescription="Album Art"

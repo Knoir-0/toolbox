@@ -264,6 +264,7 @@ internal fun BluetoothToolToolbar(
 internal fun BluetoothConnectedToolbarActions(
   isDemo: Boolean,
   onDisconnect: () -> Unit,
+  extraActions: @Composable () -> Unit = {},
 ) {
   Surface(
     shape = if (currentHexagonIconButtons()) HorizontalHexagonShape else RoundedCornerShape(20.dp),
@@ -278,6 +279,8 @@ internal fun BluetoothConnectedToolbarActions(
       modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
     )
   }
+
+  extraActions()
 
   IconButton(
     onClick = onDisconnect,
