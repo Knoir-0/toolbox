@@ -871,13 +871,13 @@ object MusicPlayerWidgets {
 
   /**
    * Resolves the active [MusicWidgetViewStyle] from [AppWidgetManager] options, defaulting to
-   * [MusicWidgetViewStyle.MEDIUM] when no resize options are present.
+   * [MusicWidgetViewStyle.MINI_BAR] when no resize options are present.
    */
   fun resolveWidgetViewStyle(
     context: Context,
     options: Bundle?,
     defaultWidthDp: Float = 280f,
-    defaultHeightDp: Float = MEDIUM_WIDGET_HEIGHT_DP,
+    defaultHeightDp: Float = MINI_BAR_HEIGHT_DP,
   ): MusicWidgetViewStyle {
     val (widthDp, heightDp) = resolveWidgetSizeDp(
       context = context,
@@ -1329,13 +1329,10 @@ object MusicPlayerWidgets {
     views: RemoteViews,
     viewId: Int,
     enabled: Boolean,
-    pendingIntent: PendingIntent?,
+    pendingIntent: PendingIntent,
   ) {
+    views.setOnClickPendingIntent(viewId, pendingIntent)
     views.setBoolean(viewId, "setEnabled", enabled)
-    views.setOnClickPendingIntent(viewId, if (enabled) pendingIntent else null)
-    if (!enabled) {
-      views.setBoolean(viewId, "setClickable", false)
-    }
   }
 
   /**
