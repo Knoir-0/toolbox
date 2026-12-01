@@ -112,7 +112,7 @@ class DiceRollerScreenTest {
 
     // 1. Verify top toolbar and search button are displayed
     composeTestRule.onNodeWithTag("dice_roller_top_bar").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Dice Roller").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Dice").assertIsDisplayed()
     composeTestRule.onNodeWithTag("toggle_search_bar_button").assertIsDisplayed()
 
     // 2. Tap search button to switch to D&D spell search view

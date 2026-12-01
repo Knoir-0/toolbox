@@ -3646,4 +3646,108 @@ class MusicPlayerEngineTest {
       tmpDir.deleteRecursively()
     }
   }
+
+  @Test
+  fun syncQueueStableKeys_preservesUniqueKeysAcrossReordersAndDuplicateTracks() {
+    val tracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS.take(4)
+    val queueWithDuplicate = listOf(tracks[0], tracks[1], tracks[0], tracks[2])
+
+    val (initialEntries, nextKey1) = MusicPlayerEngine.syncQueueStableKeys(
+      existingEntries = emptyList(),
+      queue = queueWithDuplicate,
+      nextKey = 1L,
+    )
+    assertEquals(4, initialEntries.size)
+    assertEquals(4, initialEntries.map { it.first }.distinct().size)
+    assertEquals(5L, nextKey1)
+
+    // Fast path when entries already match reordered queue (e.g., after local drag move)
+    val reorderedEntries = listOf(initialEntries[2], initialEntries[0], initialEntries[1], initialEntries[3])
+    val reorderedQueue = listOf(tracks[0], tracks[0], tracks[1], tracks[2])
+    val (fastPathEntries, nextKey2) = MusicPlayerEngine.syncQueueStableKeys(
+      existingEntries = reorderedEntries,
+      queue = reorderedQueue,
+      nextKey = nextKey1,
+    )
+    assertEquals(reorderedEntries, fastPathEntries)
+    assertEquals(nextKey1, nextKey2)
+
+    // External append reuses existing keys and allocates a fresh unique key for the new track
+    val appendedQueue = reorderedQueue + tracks[3]
+    val (appendedEntries, nextKey3) = MusicPlayerEngine.syncQueueStableKeys(
+      existingEntries = fastPathEntries,
+      queue = appendedQueue,
+      nextKey = nextKey2,
+    )
+    assertEquals(5, appendedEntries.size)
+    assertEquals(5, appendedEntries.map { it.first }.distinct().size)
+    assertEquals(reorderedEntries, appendedEntries.take(4))
+    assertEquals(nextKey1, appendedEntries[4].first)
+    assertEquals(nextKey1 + 1L, nextKey3)
+  }
+
+  @Test
+  fun calculateQueueDragAutoScrollSpeed_respectsEdgesAndBoundaries() {
+    // Inside middle of viewport -> 0f
+    assertEquals(
+      0f,
+      MusicPlayerEngine.calculateQueueDragAutoScrollSpeed(
+        pointerY = 300f,
+        viewportTop = 100f,
+        viewportBottom = 500f,
+        edgeThresholdPx = 56f,
+        maxScrollStepPx = 20f,
+        canScrollBackward = true,
+        canScrollForward = true,
+        canMoveItemBackward = true,
+        canMoveItemForward = true,
+      ),
+      0.001f,
+    )
+
+    // Near top edge -> negative scroll speed
+    val topSpeed = MusicPlayerEngine.calculateQueueDragAutoScrollSpeed(
+      pointerY = 110f,
+      viewportTop = 100f,
+      viewportBottom = 500f,
+      edgeThresholdPx = 56f,
+      maxScrollStepPx = 20f,
+      canScrollBackward = true,
+      canScrollForward = true,
+      canMoveItemBackward = true,
+      canMoveItemForward = true,
+    )
+    assertTrue("Expected negative top auto-scroll speed, got $topSpeed", topSpeed < 0f)
+
+    // Near bottom edge -> positive scroll speed
+    val bottomSpeed = MusicPlayerEngine.calculateQueueDragAutoScrollSpeed(
+      pointerY = 490f,
+      viewportTop = 100f,
+      viewportBottom = 500f,
+      edgeThresholdPx = 56f,
+      maxScrollStepPx = 20f,
+      canScrollBackward = true,
+      canScrollForward = true,
+      canMoveItemBackward = true,
+      canMoveItemForward = true,
+    )
+    assertTrue("Expected positive bottom auto-scroll speed, got $bottomSpeed", bottomSpeed > 0f)
+
+    // Cannot move backward -> 0f even near top edge
+    assertEquals(
+      0f,
+      MusicPlayerEngine.calculateQueueDragAutoScrollSpeed(
+        pointerY = 105f,
+        viewportTop = 100f,
+        viewportBottom = 500f,
+        edgeThresholdPx = 56f,
+        maxScrollStepPx = 20f,
+        canScrollBackward = true,
+        canScrollForward = true,
+        canMoveItemBackward = false,
+        canMoveItemForward = true,
+      ),
+      0.001f,
+    )
+  }
 }

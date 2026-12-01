@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.widget.Toast
@@ -456,7 +458,7 @@ fun PlantScheduleScreen(
         scheduledPlants.filter { it.id in selectedPlantIds }
       }
       ToolboxTopBar(
-        title = "Planting & Harvest",
+        title = Tool.PLANT_SCHEDULE.title,
         subtext = "${scheduledPlants.size} scheduled • ${CalendarMonth.fromNumber(selectedMonth).fullName} focus",
         icon = Icons.Default.Yard,
         selectionState = if (isSelectionMode) {
@@ -590,7 +592,7 @@ fun PlantScheduleScreen(
           onQueryChange = { searchQuery = it },
           onOpenSearch = { isSearchActive = true },
           onCloseSearch = { closeSearch() },
-          placeholder = "Search plants to add (e.g. Tomato, Basil, May)...",
+          placeholder = "Search plants (e.g. Tomato, May)...",
           searchContentDescription = "Search plants",
           toggleButtonTestTag = "toggle_search_bar_button",
           searchBarTestTag = "toolbar_search_bar",
@@ -2417,7 +2419,7 @@ private fun PlantEditorFullScreenView(
   ) {
     ToolboxTopBar(
       title = if (isEditing) "Customize Schedule" else "Add Plant",
-      subtext = "Select planting (theme) and harvest (accent) months",
+      subtext = "Choose planting and harvest months",
       icon = previewPlant.iconVector(),
       onNavigateBack = onDismiss,
       actions = {

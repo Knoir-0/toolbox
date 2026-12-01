@@ -1,15 +1,10 @@
 package com.example.toolbox.ui.tools
 
 import com.example.toolbox.ui.main.Tool
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.charset.StandardCharsets
-import java.security.interfaces.RSAPublicKey
-import org.junit.Assert.assertArrayEquals
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -44,55 +39,6 @@ class TerminalEngineTest {
   }
 
   @Test
-  fun adbProtocol_packetEncodeAndDecodeRoundTrips() {
-    val payload = "shell:id\u0000".toByteArray(StandardCharsets.UTF_8)
-    val packet = AdbProtocol.AdbPacket(
-      command = AdbProtocol.CMD_OPEN,
-      arg0 = 1,
-      arg1 = 0,
-      payload = payload,
-    )
-    assertEquals("OPEN", packet.commandName)
-
-    val encoded = packet.encode()
-    assertEquals(24 + payload.size, encoded.size)
-
-    val header = encoded.copyOfRange(0, 24)
-    val body = encoded.copyOfRange(24, encoded.size)
-    val decoded = AdbProtocol.AdbPacket.decode(header, body)
-
-    assertEquals(AdbProtocol.CMD_OPEN, decoded.command)
-    assertEquals(1, decoded.arg0)
-    assertEquals(0, decoded.arg1)
-    assertArrayEquals(payload, decoded.payload)
-
-    val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-    assertEquals(AdbProtocol.CMD_OPEN, buf.int)
-    assertEquals(1, buf.int)
-    assertEquals(0, buf.int)
-    assertEquals(payload.size, buf.int)
-    val expectedChecksum = payload.fold(0) { acc, b -> acc + (b.toInt() and 0xFF) }
-    assertEquals(expectedChecksum, buf.int)
-    assertEquals(AdbProtocol.CMD_OPEN xor -1, buf.int)
-  }
-
-  @Test
-  fun adbProtocol_rsaKeyGenerationAndSigningWorks() {
-    val repo = TerminalPreferencesRepository(context = null)
-    val kp = repo.getOrCreateAdbRsaKeyPair()
-    assertNotNull(kp.public)
-    assertNotNull(kp.private)
-
-    val pubBytes = AdbProtocol.encodeAndroidRsaPublicKey(kp.public as RSAPublicKey, "toolbox@test")
-    val pubStr = String(pubBytes, StandardCharsets.UTF_8)
-    assertTrue(pubStr.endsWith(" toolbox@test\u0000"))
-
-    val token = ByteArray(20) { (it + 1).toByte() }
-    val sig = AdbProtocol.signAdbToken(kp.private, token)
-    assertEquals(256, sig.size)
-  }
-
-  @Test
   fun localShellExecution_runsCommandAndTracksWorkingDirectory() {
     val controller = TerminalController(context = null)
     assertEquals(TerminalBackendMode.LOCAL_SHELL, controller.backendMode.value)
@@ -101,6 +47,7 @@ class TerminalEngineTest {
     assertEquals(0, echoRes.exitCode)
     assertEquals("hello_toolbox", echoRes.stdout.trim())
     assertEquals(TerminalBackendMode.LOCAL_SHELL, echoRes.backendMode)
+    controller.dispose()
   }
 
   @Test
@@ -113,6 +60,7 @@ class TerminalEngineTest {
 
     controller.selectBackendMode(TerminalBackendMode.LOCAL_SHELL)
     assertEquals(TerminalBackendMode.LOCAL_SHELL, controller.backendMode.value)
+    controller.dispose()
   }
 
   @Test
@@ -166,7 +114,9 @@ class TerminalEngineTest {
 
     val matrixRes = controller.executeLocalShellCommandBlocking("matrix")
     assertTrue(TerminalAnsiParser.stripAnsi(matrixRes.stdout).contains("Wake up, Neo..."))
+    controller.dispose()
   }
+
   @Test
   fun localShellExecution_timeoutKillsProcessAndReturns124() {
     val controller = TerminalController(context = null)
@@ -201,6 +151,7 @@ class TerminalEngineTest {
     assertTrue(TerminalController.containsShellOperators("export A=1 && echo \$A"))
     assertTrue(TerminalController.containsShellOperators("export A=1; echo"))
     assertFalse(TerminalController.containsShellOperators("export A=1"))
+    controller.dispose()
   }
 
   @Test
@@ -257,26 +208,6 @@ class TerminalEngineTest {
   }
 
   @Test
-  fun adbReadPacket_rejectsBadMagicAndOversizedPayload() {
-    val good = AdbProtocol.AdbPacket(AdbProtocol.CMD_OKAY, 1, 2, byteArrayOf(1, 2, 3)).encode()
-    val decoded = AdbProtocol.readPacket(java.io.DataInputStream(java.io.ByteArrayInputStream(good)))
-    assertEquals(AdbProtocol.CMD_OKAY, decoded.command)
-    assertArrayEquals(byteArrayOf(1, 2, 3), decoded.payload)
-
-    val badMagic = good.copyOf()
-    badMagic[20] = (badMagic[20].toInt() xor 0x01).toByte()
-    assertThrows(java.io.IOException::class.java) {
-      AdbProtocol.readPacket(java.io.DataInputStream(java.io.ByteArrayInputStream(badMagic)))
-    }
-
-    val oversized = good.copyOf()
-    ByteBuffer.wrap(oversized).order(ByteOrder.LITTLE_ENDIAN).putInt(12, AdbProtocol.MAX_PAYLOAD + 1)
-    assertThrows(java.io.IOException::class.java) {
-      AdbProtocol.readPacket(java.io.DataInputStream(java.io.ByteArrayInputStream(oversized)))
-    }
-  }
-
-  @Test
   fun autocomplete_escapesSpacesInCompletedNames() {
     val dir = java.nio.file.Files.createTempDirectory("tb_term_ac").toFile()
     try {
@@ -296,117 +227,6 @@ class TerminalEngineTest {
   }
 
   @Test
-  fun spake2_pointsAndScalarMultMatchBoringSslPrecompTables() {
-    val (mx, my) = AdbSpake2.M.toAffine()
-    assertEquals(
-      java.math.BigInteger("31406539342727633121250288103050113562375374900226415211311216773867585644232"),
-      mx,
-    )
-    assertEquals(
-      java.math.BigInteger("21177308356423958466833845032658859666296341766942662650232962324899758529114"),
-      my,
-    )
-
-    val (nx, ny) = AdbSpake2.N.toAffine()
-    assertEquals(
-      java.math.BigInteger("49918732221787544735331783592030787422991506689877079631459872391322455579424"),
-      nx,
-    )
-    assertEquals(
-      java.math.BigInteger("54629554431565467720832445949441049581317094546788069926228343916274969994000"),
-      ny,
-    )
-
-    // Verify [2^64] M matches entry index 1 (bytes 64..127) of BoringSSL's kSpakeMSmallPrecomp
-    val mTimes2Pow64 = AdbSpake2.scalarMult(AdbSpake2.M, java.math.BigInteger.ONE.shiftLeft(64))
-    val (mx64, my64) = mTimes2Pow64.toAffine()
-    val expectedMx64 = AdbSpake2.hexToBytes(
-      "0389afc0612d9e35eb0e03e0b7fba5bc44be0c890a0fd659479ee63d369dff44",
-    )
-    val expectedMy64 = AdbSpake2.hexToBytes(
-      "5eacabe53ad5b0359f6d7fbac0850ef4703f13904c501aeec5eb69fe9842871d",
-    )
-    assertArrayEquals(expectedMx64, AdbSpake2.encodeLittleEndian32(mx64))
-    assertArrayEquals(expectedMy64, AdbSpake2.encodeLittleEndian32(my64))
-
-    // Verify [2^64] N matches entry index 1 (bytes 64..127) of BoringSSL's kSpakeNSmallPrecomp
-    val nTimes2Pow64 = AdbSpake2.scalarMult(AdbSpake2.N, java.math.BigInteger.ONE.shiftLeft(64))
-    val (nx64, ny64) = nTimes2Pow64.toAffine()
-    val expectedNx64 = AdbSpake2.hexToBytes(
-      "93f157976ef06e45374af40b1851f54f673cdcec84edd0ebcafbdbff7feba823",
-    )
-    val expectedNy64 = AdbSpake2.hexToBytes(
-      "688713646a10f745e00f3221597c0e50ad56d712697b58f8b93ba5bb4d1b871c",
-    )
-    assertArrayEquals(expectedNx64, AdbSpake2.encodeLittleEndian32(nx64))
-    assertArrayEquals(expectedNy64, AdbSpake2.encodeLittleEndian32(ny64))
-  }
-
-  @Test
-  fun spake2AndPairingCipher_exchangePeerInfoAndRejectWrongCodeOrBitFlips() {
-    val password = "482915".toByteArray(StandardCharsets.UTF_8) + ByteArray(64) { (it * 3).toByte() }
-    repeat(8) {
-      val client = AdbSpake2(AdbSpake2.Role.CLIENT)
-      val server = AdbSpake2(AdbSpake2.Role.SERVER)
-
-      val clientMsg = client.generateMessage(password)
-      val serverMsg = server.generateMessage(password)
-      assertEquals(32, clientMsg.size)
-      assertEquals(32, serverMsg.size)
-
-      val clientKey = client.processMessage(serverMsg)
-      val serverKey = server.processMessage(clientMsg)
-      assertNotNull(clientKey)
-      assertNotNull(serverKey)
-      assertArrayEquals(clientKey, serverKey)
-
-      val clientCipher = AdbPairingCipher(clientKey!!)
-      val serverCipher = AdbPairingCipher(serverKey!!)
-      val payload = "hello_adb_pairing_peer_info".toByteArray(StandardCharsets.UTF_8)
-      val encrypted = clientCipher.encrypt(payload)
-      assertEquals(payload.size + 16, encrypted.size)
-      assertArrayEquals(payload, serverCipher.decrypt(encrypted))
-    }
-
-    // Wrong 6-digit code must fail AEAD decryption
-    val wrongClient = AdbSpake2(AdbSpake2.Role.CLIENT)
-    val rightServer = AdbSpake2(AdbSpake2.Role.SERVER)
-    val cMsg = wrongClient.generateMessage("000000".toByteArray(StandardCharsets.UTF_8))
-    val sMsg = rightServer.generateMessage("999999".toByteArray(StandardCharsets.UTF_8))
-    val cKey = wrongClient.processMessage(sMsg)!!
-    val sKey = rightServer.processMessage(cMsg)!!
-    assertFalse(cKey.contentEquals(sKey))
-
-    val wrongCipher = AdbPairingCipher(cKey)
-    val rightCipher = AdbPairingCipher(sKey)
-    val sealed = wrongCipher.encrypt(ByteArray(128) { 0x42 })
-    assertThrows(javax.crypto.AEADBadTagException::class.java) {
-      rightCipher.decrypt(sealed)
-    }
-
-    // Corrupted SPAKE2 message bit must never yield matching keys
-    val alice = AdbSpake2(AdbSpake2.Role.CLIENT)
-    val bob = AdbSpake2(AdbSpake2.Role.SERVER)
-    val aMsg = alice.generateMessage(password)
-    val bMsg = bob.generateMessage(password)
-    val corrupted = aMsg.copyOf()
-    corrupted[5] = (corrupted[5].toInt() xor 0x04).toByte()
-    val aSecret = alice.processMessage(bMsg)
-    val bSecret = bob.processMessage(corrupted)
-    assertFalse(aSecret != null && bSecret != null && aSecret.contentEquals(bSecret))
-  }
-
-  @Test
-  fun x509CertificateGenerator_producesValidSelfSignedCertificate() {
-    val repo = TerminalPreferencesRepository(context = null)
-    val kp = repo.getOrCreateAdbRsaKeyPair()
-    val cert = repo.getOrCreateAdbCertificate()
-    cert.checkValidity()
-    cert.verify(kp.public)
-    assertEquals(kp.public, cert.publicKey)
-  }
-
-  @Test
   fun parseHostPortInput_extractsInlinePortWhenPresent() {
     assertEquals("192.168.1.42" to 37891, parseHostPortInput("192.168.1.42:37891", 37000))
     assertEquals("127.0.0.1" to 41234, parseHostPortInput(" 127.0.0.1:41234 ", 5555))
@@ -415,244 +235,157 @@ class TerminalEngineTest {
   }
 
   @Test
-  fun wirelessAdbClient_endToEndSpake2TlsPairingAndStlsShellExecution() = kotlinx.coroutines.runBlocking {
-    val clientRepo = TerminalPreferencesRepository(context = null)
-    val serverRepo = TerminalPreferencesRepository(context = null)
-    val serverKeyPair = serverRepo.getOrCreateAdbRsaKeyPair()
-    val serverCert = serverRepo.getOrCreateAdbCertificate()
+  fun bundledAdbBinary_buildsIsolatedEnvironmentWithDedicatedPort() {
+    val env = BundledAdbBinary.buildEnvironment(context = null)
+    assertEquals(BundledAdbBinary.ADB_SERVER_PORT.toString(), env["ANDROID_ADB_SERVER_PORT"])
+    assertEquals("0", env["ADB_MDNS"])
+    assertEquals("0", env["ADB_MDNS_OPENSCREEN"])
+    assertTrue(!env["HOME"].isNullOrBlank())
+    assertEquals(env["HOME"], env["ANDROID_USER_HOME"])
+    assertTrue(!env["TMPDIR"].isNullOrBlank())
+  }
 
-    // Deterministic test TLS keying material binding the TLS 1.3 channel (since OpenJDK 17
-    // SSLSocket on desktop test runners predates JDK 25's exportKeyingMaterialData API, while
-    // Android uses public android.net.ssl.SSLSockets.exportKeyingMaterial).
-    val sharedTlsExport = ByteArray(AdbPairingProtocol.EXPORTED_KEY_SIZE) { (0xA5 xor it).toByte() }
-    val expectedPairingCode = "482915"
-    val authorizedRsaPublicKeys = java.util.Collections.synchronizedSet(mutableSetOf<RSAPublicKey>())
+  @Test
+  fun wirelessAdbClient_connectSuccessParserRejectsFailedMessagesEvenOnExitZero() {
+    assertTrue(
+      WirelessAdbClient.isConnectSuccess(
+        AdbCommandOutput(stdout = "connected to 127.0.0.1:38421", stderr = "", exitCode = 0),
+      ),
+    )
+    assertTrue(
+      WirelessAdbClient.isConnectSuccess(
+        AdbCommandOutput(stdout = "already connected to 127.0.0.1:38421", stderr = "", exitCode = 0),
+      ),
+    )
+    assertFalse(
+      WirelessAdbClient.isConnectSuccess(
+        AdbCommandOutput(stdout = "failed to connect to 127.0.0.1:38421", stderr = "", exitCode = 0),
+      ),
+    )
+    assertFalse(
+      WirelessAdbClient.isConnectSuccess(
+        AdbCommandOutput(stdout = "cannot connect to 127.0.0.1:38421: Connection refused", stderr = "", exitCode = 0),
+      ),
+    )
+  }
 
-    fun buildServerSslContext(): javax.net.ssl.SSLContext {
-      val trustAll = arrayOf<javax.net.ssl.X509TrustManager>(
-        object : javax.net.ssl.X509TrustManager {
-          override fun checkClientTrusted(
-            chain: Array<out java.security.cert.X509Certificate>?,
-            authType: String?,
-          ) {
-            require(!chain.isNullOrEmpty()) { "Client did not present an X.509 certificate" }
+  @Test
+  fun wirelessAdbClient_pairConnectExecuteAndDisconnectViaBundledAdb() = runBlocking {
+    val repo = TerminalPreferencesRepository(context = null)
+    val invocations = mutableListOf<List<String>>()
+    var shellCalls = 0
+
+    val client = WirelessAdbClient(
+      context = null,
+      repository = repo,
+      processRunner = { args, _, _ ->
+        invocations.add(args)
+        when (args.firstOrNull()) {
+          "pair" -> {
+            val target = args.getOrNull(1).orEmpty()
+            val code = args.getOrNull(2).orEmpty()
+            if (code == "482915") {
+              AdbCommandOutput(
+                stdout = "Successfully paired to $target [guid=adb-mock-guid]",
+                stderr = "",
+                exitCode = 0,
+              )
+            } else {
+              AdbCommandOutput(
+                stdout = "",
+                stderr = "Failed: Wrong password or connection was dropped.",
+                exitCode = 1,
+              )
+            }
           }
-
-          override fun checkServerTrusted(
-            chain: Array<out java.security.cert.X509Certificate>?,
-            authType: String?,
-          ) = Unit
-
-          override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
-        },
-      )
-      val km = arrayOf<javax.net.ssl.KeyManager>(
-        object : javax.net.ssl.X509ExtendedKeyManager() {
-          override fun getClientAliases(
-            keyType: String?,
-            issuers: Array<out java.security.Principal>?,
-          ): Array<String> = emptyArray()
-
-          override fun chooseClientAlias(
-            keyType: Array<out String>?,
-            issuers: Array<out java.security.Principal>?,
-            socket: java.net.Socket?,
-          ): String? = null
-
-          override fun getServerAliases(
-            keyType: String?,
-            issuers: Array<out java.security.Principal>?,
-          ): Array<String> = arrayOf("adb-server")
-
-          override fun chooseServerAlias(
-            keyType: String?,
-            issuers: Array<out java.security.Principal>?,
-            socket: java.net.Socket?,
-          ): String = "adb-server"
-
-          override fun chooseEngineServerAlias(
-            keyType: String?,
-            issuers: Array<out java.security.Principal>?,
-            engine: javax.net.ssl.SSLEngine?,
-          ): String = "adb-server"
-
-          override fun getCertificateChain(alias: String?): Array<java.security.cert.X509Certificate> =
-            arrayOf(serverCert)
-
-          override fun getPrivateKey(alias: String?): java.security.PrivateKey = serverKeyPair.private
-        },
-      )
-      return javax.net.ssl.SSLContext.getInstance("TLSv1.3").apply {
-        init(km, trustAll, java.security.SecureRandom())
-      }
-    }
-
-    val serverSslContext = buildServerSslContext()
-
-    // 1. Start mock AOSP Wireless Debugging SPAKE2+TLS pairing server (accepts 2 attempts: 1 bad code, 1 good code)
-    val pairingServerSocket = (serverSslContext.serverSocketFactory.createServerSocket(
-      0,
-      4,
-      java.net.InetAddress.getByName("127.0.0.1"),
-    ) as javax.net.ssl.SSLServerSocket).apply {
-      needClientAuth = true
-      enabledProtocols = arrayOf("TLSv1.3")
-    }
-    val pairingPort = pairingServerSocket.localPort
-
-    val pairingServerThread = Thread {
-      repeat(2) {
-        pairingServerSocket.accept().use { sock ->
-          val ssl = sock as javax.net.ssl.SSLSocket
-          ssl.startHandshake()
-          val peerCerts = ssl.session.peerCertificates
-          val clientX509 = peerCerts.first() as java.security.cert.X509Certificate
-          val tlsIn = java.io.DataInputStream(ssl.inputStream)
-          val tlsOut = java.io.DataOutputStream(ssl.outputStream)
-
-          val fullPswd = expectedPairingCode.toByteArray(StandardCharsets.UTF_8) + sharedTlsExport
-          val serverSpake = AdbSpake2(AdbSpake2.Role.SERVER)
-          val serverMsg = serverSpake.generateMessage(fullPswd)
-
-          val (msgType, clientMsg) = AdbPairingProtocol.readPacket(tlsIn)
-          assertEquals(AdbPairingProtocol.TYPE_SPAKE2_MSG, msgType)
-          AdbPairingProtocol.writePacket(tlsOut, AdbPairingProtocol.TYPE_SPAKE2_MSG, serverMsg)
-
-          val sharedKey = serverSpake.processMessage(clientMsg) ?: return@use
-          val serverCipher = AdbPairingCipher(sharedKey)
-
-          val (peerInfoType, encClientPeerInfo) = AdbPairingProtocol.readPacket(tlsIn)
-          assertEquals(AdbPairingProtocol.TYPE_PEER_INFO, peerInfoType)
-          val decClientPeerInfo = try {
-            serverCipher.decrypt(encClientPeerInfo)
-          } catch (_: javax.crypto.AEADBadTagException) {
-            return@use // Close socket on wrong code, matching adbd PairingConnectionCtx!
+          "connect" -> {
+            val target = args.getOrNull(1).orEmpty()
+            AdbCommandOutput(stdout = "connected to $target", stderr = "", exitCode = 0)
           }
-          assertEquals(AdbPairingProtocol.PEER_INFO_SIZE, decClientPeerInfo.size)
-          assertEquals(AdbPairingProtocol.PEER_INFO_TYPE_RSA_PUB_KEY, decClientPeerInfo[0])
-
-          // Verify PeerInfo contains toolbox@android public key and authorize client's RSA public key
-          val keyString = String(
-            decClientPeerInfo,
-            1,
-            decClientPeerInfo.size - 1,
-            StandardCharsets.UTF_8,
-          ).substringBefore('\u0000')
-          assertTrue(keyString.endsWith(" toolbox@android"))
-          authorizedRsaPublicKeys.add(clientX509.publicKey as RSAPublicKey)
-
-          val serverGuidPeerInfo = ByteArray(AdbPairingProtocol.PEER_INFO_SIZE).apply {
-            this[0] = AdbPairingProtocol.PEER_INFO_TYPE_DEVICE_GUID
-            val guid = "adb-mock-guid\u0000".toByteArray(StandardCharsets.UTF_8)
-            System.arraycopy(guid, 0, this, 1, guid.size)
+          "disconnect" -> AdbCommandOutput(stdout = "disconnected", stderr = "", exitCode = 0)
+          "-s" -> {
+            val cmd = args.getOrNull(3).orEmpty()
+            if (cmd == "id") {
+              AdbCommandOutput(
+                stdout = "uid=2000(shell) gid=2000(shell) groups=2000(shell)\n",
+                stderr = "",
+                exitCode = 0,
+              )
+            } else {
+              shellCalls++
+              if (shellCalls == 1) {
+                // Simulate dropped connection on first shell call to verify auto-reconnect
+                AdbCommandOutput(stdout = "", stderr = "error: device '127.0.0.1:41234' not found", exitCode = 1)
+              } else {
+                AdbCommandOutput(
+                  stdout = "hello_adb\n\n__TOOLBOX_EXIT_MARKER__0\n__TOOLBOX_PWD_MARKER__/data/local/tmp\n",
+                  stderr = "",
+                  exitCode = 0,
+                )
+              }
+            }
           }
-          AdbPairingProtocol.writePacket(
-            tlsOut,
-            AdbPairingProtocol.TYPE_PEER_INFO,
-            serverCipher.encrypt(serverGuidPeerInfo),
-          )
+          else -> AdbCommandOutput(stdout = "", stderr = "unexpected args: $args", exitCode = 1)
         }
-      }
-    }.apply {
-      isDaemon = true
-      start()
-    }
+      },
+    )
 
-    // 2. Start mock AOSP Wireless Debugging STLS connect server
-    val connectServerSocket = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
-    val connectPort = connectServerSocket.localPort
+    // 1. Wrong code fails and does not mark paired
+    val badPair = client.pairWithCode("127.0.0.1", 37111, "000000")
+    assertTrue(badPair.isFailure)
+    assertFalse(repo.loadAdbPaired())
 
-    val connectServerThread = Thread {
-      connectServerSocket.accept().use { rawSock ->
-        val rawIn = java.io.DataInputStream(rawSock.getInputStream())
-        val rawOut = java.io.DataOutputStream(rawSock.getOutputStream())
+    // 2. Correct code (formatted with hyphen) succeeds and marks paired
+    val goodPair = client.pairWithCode("127.0.0.1:37111", 1, "482-915")
+    assertTrue("Expected pairing success, got: ${goodPair.exceptionOrNull()}", goodPair.isSuccess)
+    assertTrue(repo.loadAdbPaired())
 
-        val cnxn = AdbProtocol.readPacket(rawIn)
-        assertEquals(AdbProtocol.CMD_CNXN, cnxn.command)
+    // 3. Connect & verify uid=2000(shell)
+    val conn = client.testConnection("127.0.0.1", 41234)
+    assertTrue("Expected connect success, got: ${conn.exceptionOrNull()}", conn.isSuccess)
+    assertTrue(conn.getOrThrow().contains("uid=2000(shell)"))
 
-        // Require STLS upgrade (Android 11+ Wireless Debugging)
-        rawOut.write(
-          AdbProtocol.AdbPacket(AdbProtocol.CMD_STLS, AdbProtocol.STLS_VERSION, 0).encode(),
-        )
-        rawOut.flush()
-        val clientStls = AdbProtocol.readPacket(rawIn)
-        assertEquals(AdbProtocol.CMD_STLS, clientStls.command)
+    // 4. Execute command (auto-reconnects on first 'device not found' and parses cwd + exit code)
+    val exec = client.executeCommand("127.0.0.1", 41234, "echo hello_adb", "/sdcard")
+    assertTrue("Expected exec success, got: ${exec.exceptionOrNull()}", exec.isSuccess)
+    val result = exec.getOrThrow()
+    assertEquals(0, result.exitCode)
+    assertEquals("hello_adb", result.stdout)
+    assertEquals("/data/local/tmp", result.updatedWorkingDirectory)
+    assertEquals(TerminalBackendMode.WIRELESS_ADB, result.backendMode)
 
-        val sslSock = serverSslContext.socketFactory.createSocket(
-          rawSock,
-          "127.0.0.1",
-          rawSock.port,
-          true,
-        ) as javax.net.ssl.SSLSocket
-        sslSock.useClientMode = false
-        sslSock.needClientAuth = true
-        sslSock.enabledProtocols = arrayOf("TLSv1.3")
-        sslSock.startHandshake()
+    // 5. Disconnect invokes `adb disconnect`
+    client.disconnect("127.0.0.1", 41234)
+    assertTrue(invocations.any { it.firstOrNull() == "disconnect" && it.getOrNull(1) == "127.0.0.1:41234" })
+  }
 
-        // Verify client X.509 certificate matches the RSA public key authorized via SPAKE2 pairing!
-        val presentedKey = sslSock.session.peerCertificates.first().publicKey as RSAPublicKey
-        assertTrue("Client RSA key was not authorized by SPAKE2 pairing", presentedKey in authorizedRsaPublicKeys)
+  @Test
+  fun wirelessAdbClient_fallsBackToLoopbackWhenPrimaryHostRefusesConnection() = runBlocking {
+    val repo = TerminalPreferencesRepository(context = null)
+    val attemptedTargets = mutableListOf<String>()
 
-        val tlsIn = java.io.DataInputStream(sslSock.inputStream)
-        val tlsOut = java.io.DataOutputStream(sslSock.outputStream)
-        tlsOut.write(
-          AdbProtocol.AdbPacket(
-            command = AdbProtocol.CMD_CNXN,
-            arg0 = AdbProtocol.VERSION_A_VERSION,
-            arg1 = AdbProtocol.MAX_PAYLOAD,
-            payload = "device::ro.product.name=toolbox\u0000".toByteArray(StandardCharsets.UTF_8),
-          ).encode(),
-        )
-        tlsOut.flush()
+    val client = WirelessAdbClient(
+      context = null,
+      repository = repo,
+      processRunner = { args, _, _ ->
+        when (args.firstOrNull()) {
+          "connect" -> {
+            val target = args[1]
+            attemptedTargets.add(target)
+            if (target.startsWith("192.168.1.42:")) {
+              AdbCommandOutput(stdout = "failed to connect to $target: Connection refused", stderr = "", exitCode = 0)
+            } else {
+              AdbCommandOutput(stdout = "connected to $target", stderr = "", exitCode = 0)
+            }
+          }
+          "-s" -> AdbCommandOutput(stdout = "uid=2000(shell)\n", stderr = "", exitCode = 0)
+          else -> AdbCommandOutput(stdout = "", stderr = "unexpected", exitCode = 1)
+        }
+      },
+    )
 
-        val openPkt = AdbProtocol.readPacket(tlsIn)
-        assertEquals(AdbProtocol.CMD_OPEN, openPkt.command)
-        val clientStreamId = openPkt.arg0
-        val serverStreamId = 7
-        tlsOut.write(AdbProtocol.AdbPacket(AdbProtocol.CMD_OKAY, serverStreamId, clientStreamId).encode())
-        val replyBytes = "uid=2000(shell) gid=2000(shell) groups=2000(shell)\n".toByteArray(StandardCharsets.UTF_8)
-        tlsOut.write(
-          AdbProtocol.AdbPacket(AdbProtocol.CMD_WRTE, serverStreamId, clientStreamId, replyBytes).encode(),
-        )
-        tlsOut.flush()
-        val ack = AdbProtocol.readPacket(tlsIn)
-        assertEquals(AdbProtocol.CMD_OKAY, ack.command)
-        tlsOut.write(AdbProtocol.AdbPacket(AdbProtocol.CMD_CLSE, serverStreamId, clientStreamId).encode())
-        tlsOut.flush()
-      }
-    }.apply {
-      isDaemon = true
-      start()
-    }
-
-    try {
-      val client = WirelessAdbClient(
-        repository = clientRepo,
-        keyingMaterialExporter = { _, len -> sharedTlsExport.copyOf(len) },
-      )
-
-      // Attempt 1: Wrong pairing code must fail and NOT mark repository paired
-      val badResult = client.pairWithCode("127.0.0.1", pairingPort, "111111")
-      assertTrue(badResult.isFailure)
-      assertFalse(clientRepo.loadAdbPaired())
-      assertTrue(authorizedRsaPublicKeys.isEmpty())
-
-      // Attempt 2: Correct pairing code (even formatted with hyphen/spaces) succeeds via SPAKE2
-      val goodResult = client.pairWithCode("127.0.0.1:$pairingPort", 1, "482-915")
-      assertTrue("Expected pairing success, got: ${goodResult.exceptionOrNull()}", goodResult.isSuccess)
-      assertTrue(clientRepo.loadAdbPaired())
-      assertEquals(1, authorizedRsaPublicKeys.size)
-
-      // Attempt 3: Connect to STLS Wireless Debugging port using the paired RSA key + X.509 cert
-      val connectResult = client.testConnection("127.0.0.1", connectPort)
-      assertTrue("Expected STLS connect success, got: ${connectResult.exceptionOrNull()}", connectResult.isSuccess)
-      assertTrue(connectResult.getOrThrow().contains("uid=2000(shell)"))
-
-      pairingServerThread.join(5000)
-      connectServerThread.join(5000)
-    } finally {
-      runCatching { pairingServerSocket.close() }
-      runCatching { connectServerSocket.close() }
-    }
+    val conn = client.testConnection("192.168.1.42", 41234)
+    assertTrue(conn.isSuccess)
+    assertEquals(listOf("192.168.1.42:41234", "127.0.0.1:41234"), attemptedTargets)
   }
 }

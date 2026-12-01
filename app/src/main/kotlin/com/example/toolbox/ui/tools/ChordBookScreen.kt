@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.widget.Toast
@@ -445,7 +447,7 @@ fun ChordBookScreen(
       ""
     }
     ToolboxTopBar(
-      title = "Chord Book",
+      title = Tool.CHORD_BOOK.title,
       subtext = "${activeTuning.instrument.shortName} • ${activeTuning.displayLabel} (${activeTuning.formattedNotes(capoFret, enharmonicPref)})$capoText$favText",
       icon = Icons.Default.LibraryMusic,
       leadingRowModifier = Modifier
@@ -464,7 +466,7 @@ fun ChordBookScreen(
           isSearchActive = true
         },
         onCloseSearch = { closeSearch() },
-        placeholder = "Search tunings or notes (e.g. Drop D, DADGAD)...",
+        placeholder = "Search tunings or notes...",
         searchContentDescription = "Search tunings",
         closeContentDescription = "Close search",
         clearContentDescription = "Clear search",

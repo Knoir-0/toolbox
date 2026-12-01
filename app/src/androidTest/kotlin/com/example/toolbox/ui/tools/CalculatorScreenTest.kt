@@ -162,7 +162,7 @@ class CalculatorScreenTest {
   @Test
   fun testToolbarAndPillNavigationBarAndUnitConverterLink() {
     // Toolbar and pill navigation bar are displayed at the top
-    composeTestRule.onNodeWithTag("calculator_toolbar_title").assertTextEquals("Calculator")
+    composeTestRule.onNodeWithTag("calculator_toolbar_title").assertTextEquals("Calculate")
     composeTestRule.onNodeWithTag("calculator_pill_bar").assertIsDisplayed()
     composeTestRule.onNodeWithTag("calculator_angle_mode_chip").assertIsDisplayed()
     composeTestRule.onNodeWithTag("calculator_scientific_toggle_chip").assertIsDisplayed()
@@ -184,7 +184,7 @@ class CalculatorScreenTest {
 
     // Unit Converter opens with its toolbar, pill navigation bar, and the prefilled parseable value ("42")
     composeTestRule.onNodeWithTag("unit_converter_screen").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("unit_converter_toolbar_title").assertTextEquals("Unit Converter")
+    composeTestRule.onNodeWithTag("unit_converter_toolbar_title").assertTextEquals("Units")
     composeTestRule.onNodeWithTag("unit_converter_pill_bar").assertIsDisplayed()
     composeTestRule.onNodeWithTag("unit_converter_category_chip_LENGTH").assertIsDisplayed()
     composeTestRule.onNodeWithTag("unit_converter_category_chip_WEIGHT").assertIsDisplayed()

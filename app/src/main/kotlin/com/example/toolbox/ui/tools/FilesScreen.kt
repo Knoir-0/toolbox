@@ -5010,9 +5010,11 @@ internal fun TextEditorFullScreenView(
       .imePadding()
       .testTag("text_editor_modal"),
   ) {
+    val lineWord = if (lines == 1) "line" else "lines"
+    val charWord = if (chars == 1) "char" else "chars"
     ToolboxTopBar(
       title = file.name,
-      subtext = "$formatBadge • $sizeFormatted • $lines lines • $chars chars • $statusText",
+      subtext = "$statusText • $formatBadge • $sizeFormatted • $lines $lineWord • $chars $charWord",
       subtextColor = if (hasChanges) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
       icon = if (FileManagerEngine.isCodeFile(file)) Icons.Default.Code else Icons.Default.Description,
       onNavigateBack = { requestClose() },

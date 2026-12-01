@@ -1278,10 +1278,11 @@ fun TodoListScreen(
     if (!isTodoFolderGranted) {
       "Storage access locked • Grant access to /ToDo"
     } else {
+      val taskWord = if (mainViewTasks.size == 1) "task" else "tasks"
       when (selectedTab) {
-        TodoFilterTab.TASKS -> "${mainViewTasks.size} tasks • $completedTodayCount completed today"
-        TodoFilterTab.SCHEDULED -> "$scheduledTasksCount scheduled • ${mainViewTasks.size} tasks"
-        TodoFilterTab.COMPLETED -> "$completedTodayCount completed today • ${mainViewTasks.size} tasks"
+        TodoFilterTab.TASKS -> "${mainViewTasks.size} $taskWord • $completedTodayCount completed today"
+        TodoFilterTab.SCHEDULED -> "$scheduledTasksCount scheduled • ${mainViewTasks.size} $taskWord"
+        TodoFilterTab.COMPLETED -> "$completedTodayCount completed today • ${mainViewTasks.size} $taskWord"
       }
     }
   }

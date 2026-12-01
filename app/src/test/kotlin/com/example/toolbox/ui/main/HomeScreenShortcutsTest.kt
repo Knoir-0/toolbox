@@ -243,4 +243,10 @@ class HomeScreenShortcutsTest {
       )
     )
   }
+
+  @Test
+  fun parseColorPickerHex_handlesNullIntentAndConstantName() {
+    assertEquals("extra_color_picker_hex", EXTRA_COLOR_PICKER_HEX)
+    assertNull(parseColorPickerHex(null))
+  }
 }

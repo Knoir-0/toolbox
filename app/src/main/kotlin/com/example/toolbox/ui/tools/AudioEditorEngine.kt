@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
+import com.example.toolbox.ui.main.Tool
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -20,6 +21,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 
 /**
@@ -1674,6 +1676,19 @@ object AudioEditorEngine {
     metadata: AudioMetadataTags = AudioMetadataTags(),
     sourceFile: File? = null,
   ): Result<File> = withContext(Dispatchers.IO) {
+    val bgTaskId = "audio_export_${outputFile.name}_${System.nanoTime()}"
+    val currentJob = coroutineContext[Job]
+    BackgroundProcessManager.startTask(
+      context = context,
+      taskId = bgTaskId,
+      tool = Tool.AUDIO_EDITOR,
+      title = "Exporting audio",
+      detail = "${outputFile.name} (${format.label})",
+      onCancel = {
+        runCatching { FFmpegKit.cancel() }
+        currentJob?.cancel()
+      },
+    )
     try {
       val cleanMetadata = metadata.sanitized()
       val outDir = outputFile.parentFile ?: AudioRecorderEngine.getDefaultAudioDirectory(context)
@@ -1722,6 +1737,7 @@ object AudioEditorEngine {
           outputDir = convertDir,
           desiredStem = if (overwriteExisting) "overwrite_stage_${System.nanoTime()}" else resolvedStem,
           context = context,
+          showBackgroundNotification = false,
         )
         val stagedFile = convResult.outputFile
         if (convResult.success && stagedFile != null && stagedFile.exists() && stagedFile.length() > 0L) {
@@ -1744,6 +1760,8 @@ object AudioEditorEngine {
       }
     } catch (e: Exception) {
       Result.failure(e)
+    } finally {
+      BackgroundProcessManager.finishTask(context, bgTaskId)
     }
   }
 

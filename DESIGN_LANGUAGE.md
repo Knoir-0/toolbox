@@ -84,15 +84,15 @@ Consistent rounding gives Toolbox its signature modern, friendly, and cohesive a
 ## 5. Standard Component Patterns
 
 ### 5.1 Tool Header / Top Bar (`ToolboxTopBar`)
-All tools with a top header bar (including **Settings**, **To Do**, **Calculator**, and **Unit Converter**, while self-contained full-canvas utilities like **Dice Roller**, **Metronome**, **Color Picker**, **Ruler**, and **Camera** intentionally omit a top bar) must use the shared `ToolboxTopBar` composable (`com.example.toolbox.ui.tools.ToolboxTopBar`) modeled after `FilesScreen`:
+All tools with a top header bar (including **Settings**, **To Do**, **Calculate**, **Units**, and **Dice**, while self-contained full-canvas utilities like **Metronome**, **Ruler**, **Camera**, **Good**, and root-level **Colors**—which shows `ToolboxTopBar` only on cross-tool drill-down—intentionally omit a top bar) must use the shared `ToolboxTopBar` composable (`com.example.toolbox.ui.tools.ToolboxTopBar`) modeled after `FilesScreen`:
 
 1. **Fixed `68.dp` Height (Never Resizes)**: The outer `Box` uses `Modifier.fillMaxWidth().height(68.dp)` (never `heightIn(min = 68.dp)` with vertical padding that grows or shrinks when actions or search bars toggle). This guarantees zero vertical layout shift when opening/closing the expanding search bar or entering/exiting multi-selection mode.
 2. **Leading Icon Badge vs. Back Navigation**:
    - **Root Level**: A `40.dp` `CircleShape` badge (`colorScheme.primaryContainer`) containing a `20.dp` tool icon tinted with `colorScheme.primary`.
    - **Drill-Down / Back Navigation**: When `onNavigateBack != null`, the badge is replaced by a plain `36.dp` `IconButton` with `Icons.AutoMirrored.Filled.ArrowBack` tinted `colorScheme.onSurface` (never wrapped in a colored circular container).
 3. **Title & Subtitle Hierarchy**:
-   - **Title**: `MaterialTheme.typography.titleLarge`, `FontWeight.Bold`, `colorScheme.onSurface`, single-line with `TextOverflow.Ellipsis`.
-   - **Subtext**: `MaterialTheme.typography.bodySmall`, `colorScheme.onSurfaceVariant`, single-line with `TextOverflow.Ellipsis`.
+   - **Title**: `MaterialTheme.typography.titleLarge`, `FontWeight.Bold`, `colorScheme.onSurface`, single-line with `TextOverflow.Ellipsis`. Root toolbars must match `Tool.title` verbatim (except dynamic context titles such as **Calendar**'s active date range and folder/album/archive drill-downs).
+   - **Subtext**: `MaterialTheme.typography.bodySmall`, `colorScheme.onSurfaceVariant`, single-line with `TextOverflow.Ellipsis`. Keep copy concise, properly pluralized, and free of internal implementation jargon.
    - **Horizontal Padding & Spacing**: `12.dp` horizontal padding on the toolbar row, `10.dp` spacing between the leading badge/back button and the title column.
 4. **Search Icon Always on the Far Right**:
    - Whenever a tool supports toolbar search (`searchState != null`), the search trigger `IconButton` (`Icons.Default.Search`, `36.dp` button with `20.dp` icon tinted `colorScheme.onSurfaceVariant`) is rendered **at the very far right** of the toolbar, after all other trailing action buttons, segmented view toggles, or filter capsules.

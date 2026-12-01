@@ -748,7 +748,10 @@ fun NotesScreen(
           }
         }
         NotesFilter.Pinned -> "$pinnedNotesCount pinned"
-        NotesFilter.Checklists -> "${filteredResult.totalCount} checklists"
+        NotesFilter.Checklists -> {
+          val checklistWord = if (filteredResult.totalCount == 1) "checklist" else "checklists"
+          "${filteredResult.totalCount} $checklistWord"
+        }
         is NotesFilter.Label -> "${filter.name} • ${filteredResult.totalCount}"
         NotesFilter.Archived -> "Archive • $archivedNotesCount"
         NotesFilter.Trash -> "Trash • $trashedNotesCount"
@@ -965,97 +968,98 @@ fun NotesScreen(
         .padding(bottom = extraImeBottomPadding),
     ) {
       // 1. Standard Tool Header or Multi-Selection Action Toolbar
-      if (isSelectionMode) {
-        NotesSelectionTopBar(
-          selectedCount = selectedNoteIds.size,
-          totalVisibleCount = filteredResult.totalCount,
-          isTrashView = activeFilter == NotesFilter.Trash,
-          isArchiveView = activeFilter == NotesFilter.Archived,
-          onClearSelection = { selectedNoteIds = emptySet() },
-          onToggleSelectAll = {
-            val allVisibleIds = filteredResult.allNotes.map { it.id }.toSet()
-            selectedNoteIds = if (selectedNoteIds.containsAll(allVisibleIds)) {
-              emptySet()
-            } else {
-              allVisibleIds
-            }
-          },
-          onTogglePinSelected = {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            val selectedNotes = notes.filter { it.id in selectedNoteIds }
-            val shouldPin = selectedNotes.any { !it.isPinned }
-            applyStateChange(NotesEngine.setPinned(notes, selectedNoteIds, shouldPin))
-            selectedNoteIds = emptySet()
-          },
-          onOpenColorPicker = { showBulkColorDialog = true },
-          onToggleArchiveSelected = {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            val shouldArchive = activeFilter != NotesFilter.Archived
-            applyStateChange(NotesEngine.setArchived(notes, selectedNoteIds, shouldArchive))
-            selectedNoteIds = emptySet()
-          },
-          onRestoreSelected = {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            applyStateChange(NotesEngine.restoreFromTrash(notes, selectedNoteIds))
-            selectedNoteIds = emptySet()
-          },
-          onDeleteSelected = {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            if (activeFilter == NotesFilter.Trash) {
-              applyStateChange(NotesEngine.deletePermanently(notes, selectedNoteIds))
-            } else {
-              applyStateChange(NotesEngine.moveToTrash(notes, selectedNoteIds))
-            }
-            selectedNoteIds = emptySet()
-          },
-        )
-      } else {
-        NotesHeaderTopBar(
-          subtext = headerSubtext,
-          isSearchActive = isSearchActive,
-          searchQuery = searchQuery,
-          onSearchQueryChange = { searchQuery = it },
-          isGridView = isGridView,
-          gridColumnsPerRow = gridColumnsPerRow,
-          canUndo = canUndo,
-          canRedo = canRedo,
-          onToggleSearch = {
-            isSearchActive = !isSearchActive
-            if (!isSearchActive) {
-              searchQuery = ""
-              selectedColorFilter = null
-            }
-          },
-          onCloseSearch = {
-            isSearchActive = false
+      NotesHeaderTopBar(
+        subtext = headerSubtext,
+        isSearchActive = isSearchActive,
+        searchQuery = searchQuery,
+        onSearchQueryChange = { searchQuery = it },
+        isGridView = isGridView,
+        gridColumnsPerRow = gridColumnsPerRow,
+        canUndo = canUndo,
+        canRedo = canRedo,
+        onToggleSearch = {
+          isSearchActive = !isSearchActive
+          if (!isSearchActive) {
             searchQuery = ""
             selectedColorFilter = null
-          },
-          onToggleViewMode = {
-            if (!isGridView) {
-              isGridView = true
-              repo.setGridView(true)
-              updateGridColumnsPerRow(MIN_NOTES_GRID_COLUMNS)
-            } else if (gridColumnsPerRow < MAX_NOTES_GRID_COLUMNS) {
-              updateGridColumnsPerRow(gridColumnsPerRow + 1)
-            } else {
-              isGridView = false
-              repo.setGridView(false)
-            }
-          },
-          onSelectListView = {
-            isGridView = false
-            repo.setGridView(false)
-          },
-          onSelectGridColumns = { cols ->
+          }
+        },
+        onCloseSearch = {
+          isSearchActive = false
+          searchQuery = ""
+          selectedColorFilter = null
+        },
+        onToggleViewMode = {
+          if (!isGridView) {
             isGridView = true
             repo.setGridView(true)
-            updateGridColumnsPerRow(cols)
-          },
-          onUndo = ::undo,
-          onRedo = ::redo,
-        )
-      }
+            updateGridColumnsPerRow(MIN_NOTES_GRID_COLUMNS)
+          } else if (gridColumnsPerRow < MAX_NOTES_GRID_COLUMNS) {
+            updateGridColumnsPerRow(gridColumnsPerRow + 1)
+          } else {
+            isGridView = false
+            repo.setGridView(false)
+          }
+        },
+        onSelectListView = {
+          isGridView = false
+          repo.setGridView(false)
+        },
+        onSelectGridColumns = { cols ->
+          isGridView = true
+          repo.setGridView(true)
+          updateGridColumnsPerRow(cols)
+        },
+        onUndo = ::undo,
+        onRedo = ::redo,
+        selectionState = if (isSelectionMode) {
+          buildNotesSelectionState(
+            selectedCount = selectedNoteIds.size,
+            totalVisibleCount = filteredResult.totalCount,
+            isTrashView = activeFilter == NotesFilter.Trash,
+            isArchiveView = activeFilter == NotesFilter.Archived,
+            onClearSelection = { selectedNoteIds = emptySet() },
+            onToggleSelectAll = {
+              val allVisibleIds = filteredResult.allNotes.map { it.id }.toSet()
+              selectedNoteIds = if (selectedNoteIds.containsAll(allVisibleIds)) {
+                emptySet()
+              } else {
+                allVisibleIds
+              }
+            },
+            onTogglePinSelected = {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              val selectedNotes = notes.filter { it.id in selectedNoteIds }
+              val shouldPin = selectedNotes.any { !it.isPinned }
+              applyStateChange(NotesEngine.setPinned(notes, selectedNoteIds, shouldPin))
+              selectedNoteIds = emptySet()
+            },
+            onOpenColorPicker = { showBulkColorDialog = true },
+            onToggleArchiveSelected = {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              val shouldArchive = activeFilter != NotesFilter.Archived
+              applyStateChange(NotesEngine.setArchived(notes, selectedNoteIds, shouldArchive))
+              selectedNoteIds = emptySet()
+            },
+            onRestoreSelected = {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              applyStateChange(NotesEngine.restoreFromTrash(notes, selectedNoteIds))
+              selectedNoteIds = emptySet()
+            },
+            onDeleteSelected = {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              if (activeFilter == NotesFilter.Trash) {
+                applyStateChange(NotesEngine.deletePermanently(notes, selectedNoteIds))
+              } else {
+                applyStateChange(NotesEngine.moveToTrash(notes, selectedNoteIds))
+              }
+              selectedNoteIds = emptySet()
+            },
+          )
+        } else {
+          null
+        },
+      )
 
       // 2. Color Filter Bar (shown while searching)
       AnimatedVisibility(
@@ -1909,6 +1913,7 @@ private fun NotesHeaderTopBar(
   onSelectGridColumns: (Int) -> Unit = { onToggleViewMode() },
   onUndo: () -> Unit,
   onRedo: () -> Unit,
+  selectionState: ToolboxTopBarSelectionState? = null,
 ) {
   val focusManager = LocalFocusManager.current
 
@@ -1922,6 +1927,7 @@ private fun NotesHeaderTopBar(
     subtext = subtext,
     icon = Icons.AutoMirrored.Filled.StickyNote2,
     subtextTestTag = "notes_header_subtext",
+    selectionState = selectionState,
     searchState = ToolboxTopBarSearchState(
       isActive = isSearchActive,
       query = searchQuery,
@@ -1931,7 +1937,7 @@ private fun NotesHeaderTopBar(
         focusManager.clearFocus()
         onCloseSearch()
       },
-      placeholder = "Search titles, notes, checklists, or labels",
+      placeholder = "Search notes, checklists, or labels...",
       searchContentDescription = "Search notes",
       closeContentDescription = "Close search",
       clearContentDescription = "Clear search text",
@@ -1991,8 +1997,7 @@ private fun NotesHeaderTopBar(
   )
 }
 
-@Composable
-private fun NotesSelectionTopBar(
+private fun buildNotesSelectionState(
   selectedCount: Int,
   totalVisibleCount: Int,
   isTrashView: Boolean,
@@ -2004,29 +2009,15 @@ private fun NotesSelectionTopBar(
   onToggleArchiveSelected: () -> Unit,
   onRestoreSelected: () -> Unit,
   onDeleteSelected: () -> Unit,
-) {
-  Surface(
-    color = MaterialTheme.colorScheme.surface,
-    tonalElevation = 1.dp,
-    modifier = Modifier
-      .fillMaxWidth()
-      .testTag("notes_selection_top_bar"),
-  ) {
-    Box(
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(68.dp),
-      contentAlignment = Alignment.CenterStart,
-    ) {
-      ToolboxMultiSelectBarRow(
-        selectionState = ToolboxTopBarSelectionState(
-          selectedCount = selectedCount,
-          totalCount = totalVisibleCount,
-          onToggleSelectAll = onToggleSelectAll,
-          onCloseSelection = onClearSelection,
-          closeButtonTestTag = "notes_clear_selection",
-          selectAllRowTestTag = "notes_select_all_toggle",
-          actions = {
+): ToolboxTopBarSelectionState = ToolboxTopBarSelectionState(
+  selectedCount = selectedCount,
+  totalCount = totalVisibleCount,
+  onToggleSelectAll = onToggleSelectAll,
+  onCloseSelection = onClearSelection,
+  rowTestTag = "notes_selection_top_bar",
+  closeButtonTestTag = "notes_clear_selection",
+  selectAllRowTestTag = "notes_select_all_toggle",
+  actions = {
             var showOverflowMenu by remember { mutableStateOf(false) }
             val hasSelection = selectedCount > 0
 
@@ -2229,11 +2220,7 @@ private fun NotesSelectionTopBar(
               }
             }
           },
-        ),
-      )
-    }
-  }
-}
+)
 
 @Composable
 private fun NotesColorFilterBar(

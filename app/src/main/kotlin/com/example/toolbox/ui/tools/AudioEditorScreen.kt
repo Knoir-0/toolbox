@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -586,28 +588,40 @@ fun AudioEditorScreen(
   ) {
     val activeBuf = currentBuffer
     if (activeBuf == null) {
-      OpenFileInitialView(
-        onOpenFile = {
-          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          systemPickerLauncher.launch("audio/*")
-        },
-        onUseSample = {
-          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-          val sampleFile = FileManagerEngine.getOrCreateSampleAudioFile(context)
-          val sample = AudioEditorEngine.readWavFile(sampleFile) ?: AudioEditorEngine.createSampleAudioBuffer()
-          loadBufferIntoEditor(
-            buffer = sample,
-            name = sampleFile.name,
-            file = sampleFile,
-            banner = "Loaded synthesized C-Major arpeggio sample",
-          )
-        },
-        sampleButtonText = "or try sample audio",
-        sampleButtonIcon = Icons.Default.AudioFile,
-        sampleButtonTestTag = "audio_editor_sample_button",
-        openButtonTestTag = "open_audio_button",
-        isLoading = isBusy,
-      )
+      Column(
+        modifier = Modifier.fillMaxSize(),
+      ) {
+        ToolboxTopBar(
+          title = Tool.AUDIO_EDITOR.title,
+          subtext = "Trim, normalize, fade & apply effects",
+          icon = Icons.Default.GraphicEq,
+          onNavigateBack = onNavigateBack,
+          backButtonTestTag = "action_navigate_back",
+        )
+        OpenFileInitialView(
+          onOpenFile = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            systemPickerLauncher.launch("audio/*")
+          },
+          onUseSample = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val sampleFile = FileManagerEngine.getOrCreateSampleAudioFile(context)
+            val sample = AudioEditorEngine.readWavFile(sampleFile) ?: AudioEditorEngine.createSampleAudioBuffer()
+            loadBufferIntoEditor(
+              buffer = sample,
+              name = sampleFile.name,
+              file = sampleFile,
+              banner = "Loaded synthesized C-Major arpeggio sample",
+            )
+          },
+          sampleButtonText = "or try sample audio",
+          sampleButtonIcon = Icons.Default.AudioFile,
+          sampleButtonTestTag = "audio_editor_sample_button",
+          openButtonTestTag = "open_audio_button",
+          isLoading = isBusy,
+          modifier = Modifier.weight(1f),
+        )
+      }
     } else {
       Column(
         modifier = Modifier.fillMaxSize(),
@@ -1165,28 +1179,32 @@ fun AudioEditorScreen(
       onConfirmExport = { targetFileNameStem, exportFormat, overwriteOriginal ->
         coroutineScope.launch {
           isBusy = true
-          val targetFile = if (overwriteOriginal && sourceFile != null) {
-            sourceFile!!
-          } else {
-            val sanitizedStem = targetFileNameStem.trim().ifEmpty { "edited_audio" }
-            File(audioDirectory, "$sanitizedStem.${exportFormat.extension}")
-          }
-          val resolvedFormat = if (overwriteOriginal && sourceFile != null) {
-            AudioExportFormat.fromFileName(sourceFile!!.name)
-          } else {
-            exportFormat
+          val result = try {
+            val targetFile = if (overwriteOriginal && sourceFile != null) {
+              sourceFile!!
+            } else {
+              val sanitizedStem = targetFileNameStem.trim().ifEmpty { "edited_audio" }
+              File(audioDirectory, "$sanitizedStem.${exportFormat.extension}")
+            }
+            val resolvedFormat = if (overwriteOriginal && sourceFile != null) {
+              AudioExportFormat.fromFileName(sourceFile!!.name)
+            } else {
+              exportFormat
+            }
+            val effectiveMetadata = draftMetadata.sanitized()
+            AudioEditorEngine.exportAudioBuffer(
+              context = context,
+              buffer = previewEffectiveBuffer,
+              outputFile = targetFile,
+              format = resolvedFormat,
+              overwriteExisting = overwriteOriginal && sourceFile != null,
+              metadata = effectiveMetadata,
+              sourceFile = sourceFile,
+            )
+          } finally {
+            isBusy = false
           }
           val effectiveMetadata = draftMetadata.sanitized()
-          val result = AudioEditorEngine.exportAudioBuffer(
-            context = context,
-            buffer = previewEffectiveBuffer,
-            outputFile = targetFile,
-            format = resolvedFormat,
-            overwriteExisting = overwriteOriginal && sourceFile != null,
-            metadata = effectiveMetadata,
-            sourceFile = sourceFile,
-          )
-          isBusy = false
           result.onSuccess { savedFile ->
             showExportDialog = false
             // Commit any pending slider/handle/metadata adjustments into the editor state
@@ -1258,10 +1276,15 @@ private fun AudioEditorTopBar(
   onExportClick: () -> Unit,
 ) {
   val chLabel = if (buffer.safeChannels == 2) "Stereo" else "Mono"
+  val sampleRateLabel = if (buffer.sampleRate % 1000 == 0) {
+    "${buffer.sampleRate / 1000} kHz"
+  } else {
+    "${buffer.sampleRate / 1000.0} kHz"
+  }
   val subtitleText =
-    "$sourceFileName • ${AudioRecorderEngine.formatDurationMs(buffer.durationMs)} • ${buffer.sampleRate / 1000.0}kHz $chLabel"
+    "$sourceFileName • ${AudioRecorderEngine.formatDurationMs(buffer.durationMs)} • $sampleRateLabel $chLabel"
   ToolboxTopBar(
-    title = "Audio Editor",
+    title = Tool.AUDIO_EDITOR.title,
     subtext = subtitleText,
     icon = Icons.Default.GraphicEq,
     onNavigateBack = onNavigateBack,

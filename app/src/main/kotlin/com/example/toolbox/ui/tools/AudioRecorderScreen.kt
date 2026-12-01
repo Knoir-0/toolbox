@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -923,7 +925,7 @@ fun AudioRecorderScreen(
   ) {
     // 1. Standard Tool Header / Top Bar (DESIGN_LANGUAGE.md 5.1 & 5.7)
     ToolboxTopBar(
-      title = "Audio Recorder",
+      title = Tool.AUDIO_RECORDER.title,
       subtext = if (isRecording) {
         val srcLabel = when (activeCaptureSource) {
           AudioCaptureSource.DEVICE_AUDIO -> "Recording device audio"
@@ -932,7 +934,8 @@ fun AudioRecorderScreen(
         }
         "$srcLabel (${selectedFormat.shortLabel}) • $directoryDisplayPath"
       } else {
-        "${recordings.size} recordings • ${selectedFormat.shortLabel} • $directoryDisplayPath"
+        val recWord = if (recordings.size == 1) "recording" else "recordings"
+        "${recordings.size} $recWord • ${selectedFormat.shortLabel} • $directoryDisplayPath"
       },
       icon = when {
         isRecording && activeCaptureSource == AudioCaptureSource.DEVICE_AUDIO -> Icons.Default.PhoneAndroid
@@ -963,7 +966,7 @@ fun AudioRecorderScreen(
           isSearchActive = false
           searchQuery = ""
         },
-        placeholder = "Search recordings in $directoryDisplayPath...",
+        placeholder = "Search recordings...",
         searchContentDescription = "Search recordings",
         closeContentDescription = "Close search",
         clearContentDescription = "Clear search",

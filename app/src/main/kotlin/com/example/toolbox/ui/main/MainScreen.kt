@@ -604,6 +604,7 @@ fun MainScreen(
   initialFile: File? = null,
   initialDirectory: File? = null,
   initialExpandMusicPlayer: Boolean = false,
+  initialColorPickerHex: String? = null,
   modifier: Modifier = Modifier,
   preferencesRepository: NavigationPreferencesRepository = rememberNavigationPreferencesRepository(),
 ) {
@@ -613,6 +614,7 @@ fun MainScreen(
       initialFile = initialFile,
       initialDirectory = initialDirectory,
       initialExpandMusicPlayer = initialExpandMusicPlayer,
+      initialColorPickerHex = initialColorPickerHex,
       preferencesRepository = preferencesRepository,
       modifier = modifier,
     )
@@ -624,6 +626,7 @@ fun MainScreen(
         initialFile = initialFile,
         initialDirectory = initialDirectory,
         initialExpandMusicPlayer = initialExpandMusicPlayer,
+        initialColorPickerHex = initialColorPickerHex,
         preferencesRepository = preferencesRepository,
         modifier = modifier,
       )
@@ -638,6 +641,7 @@ private fun MainScreenContent(
   initialFile: File?,
   initialDirectory: File?,
   initialExpandMusicPlayer: Boolean,
+  initialColorPickerHex: String?,
   preferencesRepository: NavigationPreferencesRepository,
   modifier: Modifier = Modifier,
 ) {
@@ -647,6 +651,7 @@ private fun MainScreenContent(
       initialFile = initialFile,
       initialDirectory = initialDirectory,
       initialExpandMusicPlayer = initialExpandMusicPlayer,
+      initialColorPickerHex = initialColorPickerHex,
       preferencesRepository = preferencesRepository,
       modifier = modifier,
     )
@@ -2635,6 +2640,7 @@ fun StandaloneToolScreen(
   initialFile: File? = null,
   initialDirectory: File? = null,
   initialExpandMusicPlayer: Boolean = false,
+  initialColorPickerHex: String? = null,
   modifier: Modifier = Modifier,
   preferencesRepository: NavigationPreferencesRepository = rememberNavigationPreferencesRepository(),
 ) {
@@ -2670,8 +2676,13 @@ fun StandaloneToolScreen(
         initialFile = initialFile,
         initialDirectory = initialDirectory,
         initialExpandMusicPlayer = initialExpandMusicPlayer,
-        onOpenColorPicker = { _ ->
-          launchStandaloneTarget(Tool.COLOR_PICKER)
+        initialColorPickerHex = initialColorPickerHex,
+        onOpenColorPicker = { hex ->
+          preferencesRepository.incrementToolUsage(Tool.COLOR_PICKER)
+          com.example.toolbox.ui.tools.ColorPickerEngine.requestColor(hex)
+          runCatching {
+            context.startActivity(createColorPickerIntent(context, hex))
+          }
         },
         onOpenUnitConverter = { _, _ ->
           launchStandaloneTarget(Tool.UNIT_CONVERTER)

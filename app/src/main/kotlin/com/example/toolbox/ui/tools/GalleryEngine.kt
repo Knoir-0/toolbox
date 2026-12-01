@@ -14,6 +14,7 @@ import android.provider.DocumentsContract
 import androidx.compose.ui.graphics.Color
 import com.example.toolbox.ui.main.NavigationPreferencesBridge
 import com.example.toolbox.ui.main.ThemeMode
+import com.example.toolbox.ui.main.Tool
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -32,6 +33,7 @@ import java.util.zip.Inflater
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -4381,6 +4383,7 @@ object GalleryEngine {
   suspend fun indexPhotosInBackground(
     photos: List<GalleryPhoto>,
     cacheFile: File? = null,
+    context: Context? = null,
     onProgress: (indexedCount: Int, totalToIndex: Int, snapshot: Map<String, GalleryPhotoIndexEntry>) -> Unit = { _, _, _ -> },
   ): Map<String, GalleryPhotoIndexEntry> = withContext(Dispatchers.Default) {
     loadIndexCacheFromDisk(cacheFile)
@@ -4398,14 +4401,31 @@ object GalleryEngine {
     val totalToIndex = unindexed.size
     onProgress(0, totalToIndex, getAllCachedPhotoIndices())
 
-    unindexed.forEachIndexed { idx, photo ->
-      ensureActive()
-      indexSinglePhoto(photo.file)
-      val completed = idx + 1
-      val snapshot = getAllCachedPhotoIndices()
-      onProgress(completed, totalToIndex, snapshot)
-      if (completed % 4 == 0 || completed == totalToIndex) {
-        saveIndexCacheToDisk(cacheFile, snapshot)
+    val currentJob = coroutineContext[Job]
+    BackgroundProcessManager.runTask(
+      context = context,
+      taskId = "gallery_photo_indexing",
+      tool = Tool.GALLERY,
+      title = "Indexing gallery photos",
+      detail = "0 / $totalToIndex photos",
+      progress = 0,
+      maxProgress = totalToIndex,
+      onCancel = currentJob?.let { job -> { job.cancel() } },
+    ) { taskHandle ->
+      unindexed.forEachIndexed { idx, photo ->
+        ensureActive()
+        indexSinglePhoto(photo.file)
+        val completed = idx + 1
+        val snapshot = getAllCachedPhotoIndices()
+        onProgress(completed, totalToIndex, snapshot)
+        taskHandle.update(
+          detail = "$completed / $totalToIndex photos",
+          progress = completed,
+          maxProgress = totalToIndex,
+        )
+        if (completed % 4 == 0 || completed == totalToIndex) {
+          saveIndexCacheToDisk(cacheFile, snapshot)
+        }
       }
     }
 

@@ -19,6 +19,7 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
+import com.example.toolbox.ui.main.Tool
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -39,6 +40,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
@@ -1588,6 +1590,22 @@ object VideoEditorEngine {
     var wasCancelled = false
     var lastErrorMessage = "Encoding failed"
 
+    val bgTaskId = if (context != null) "video_export_${outputFile.name}_${System.nanoTime()}" else null
+    if (bgTaskId != null) {
+      val currentJob = coroutineContext[Job]
+      BackgroundProcessManager.startTask(
+        context = context,
+        taskId = bgTaskId,
+        tool = Tool.VIDEO_EDITOR,
+        title = "Exporting video",
+        detail = outputFile.name,
+        progress = 0,
+        maxProgress = 100,
+        onCancel = currentJob?.let { job -> { job.cancel() } },
+      )
+    }
+
+    try {
     for ((index, strategy) in strategies.withIndex()) {
       if (outputFile.exists()) {
         outputFile.delete()
@@ -1613,7 +1631,19 @@ object VideoEditorEngine {
         val runOutcome = runFfmpegSessionSuspend(
           args = args,
           expectedDurationMs = expectedOutDurationMs,
-          onProgress = onProgress,
+          onProgress = { pct ->
+            onProgress(pct)
+            if (bgTaskId != null) {
+              val pctInt = (pct.coerceIn(0f, 1f) * 100f).roundToInt()
+              BackgroundProcessManager.updateTask(
+                context = context,
+                taskId = bgTaskId,
+                detail = "${outputFile.name} • $pctInt%",
+                progress = pctInt,
+                maxProgress = 100,
+              )
+            }
+          },
         )
         wasCancelled = runOutcome.cancelled
         if (!runOutcome.success && !runOutcome.errorSummary.isNullOrBlank()) {
@@ -1684,6 +1714,11 @@ object VideoEditorEngine {
       outputSizeBytes = 0L,
       message = "Export failed: $lastErrorMessage",
     )
+    } finally {
+      if (bgTaskId != null) {
+        BackgroundProcessManager.finishTask(context, bgTaskId)
+      }
+    }
   }
 
   private data class FfmpegRunOutcome(

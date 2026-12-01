@@ -46,7 +46,7 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **🎲 Dice** | Misc | Tabletop RPG polyhedral dice roller (D4–D100) with 3D physics, Advantage/Disadvantage, presets, searchable SRD 5.2.1 spells & weapons, and D20 AppWidget. |
 | **😊 Good** | Misc | Minimalist daily encouragement canvas with smart repeat avoidance and a compact refreshable AppWidget. |
 | **🔍 Search** | System | Universal launcher and instant evaluator for math, units, colors, dice formulas, user data, and built-in tool catalogs. |
-| **💻 Terminal** `†` | System | Local Android shell (`/system/bin/sh`) plus self-contained Wireless ADB loopback (`uid=2000`) with native pairing, extra keys, and command presets. |
+| **💻 Terminal** `†` | System | Local Android shell (`/system/bin/sh`) plus Wireless ADB (`uid=2000`) powered by a bundled `arm64-v8a` `adb` binary (`libadb.so`) with pairing, extra keys, and command presets. |
 | **⚙️ Settings** | System | Themes, Material You / Star Sign / live album-art colors, accent harmonies, 13 background textures, Hexagonify toggle, drawer customization, permissions, error logs, JSON backup/restore, and Style AppWidget. |
 
 ---
@@ -58,6 +58,7 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 - **Home Screen Shortcuts & 16 AppWidgets**: Pin any tool or folder as a standalone Home Screen shortcut, or add AppWidgets for **Notes**, **To Do**, **Calendar Schedule**, **Calendar Month**, **Music Player**, **Record**, **Camera Modes**, **Screen Recorder**, **Recipe Suggestions**, **Planting Schedule**, **Guitar Tuner**, **D20 Roller**, **Periodic Table**, **Stars**, **Good**, and **Style**.
 - **Cross-Tool Handoffs & "Open with..."**: Seamlessly pass files and content between tools. File-handling tools register dedicated Android **"Open with..."** entries, and sharing generates rich image/video thumbnail previews via `ToolboxFileProvider`.
 - **Edge-to-Edge & Smart Orientation**: Full gesture navigation, predictive back, pinch-to-zoom grid density, horizontal pill-bar paging, and per-tool orientation policies (portrait-locked for handheld utilities, free rotation for wide-canvas tools).
+- **Resilient Background Processing**: Heavy tasks—including Gallery smart indexing, Music library & lyrics indexing, Whisper transcription, File Converter, Video/Audio exports, and Archive operations—run under a unified `dataSync` foreground service with ongoing progress notifications (when notification permission is granted) so Android does not kill them while the app is in the background.
 - **100% Offline & Private**: Zero analytics, telemetry, or external network requests—all MediaPipe vision, ML Kit OCR, Whisper transcription, DSP, and file processing run locally on-device.
 
 ---

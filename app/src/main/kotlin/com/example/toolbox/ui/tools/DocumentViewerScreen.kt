@@ -713,7 +713,7 @@ private fun DocumentViewerTopBar(
 ) {
   val subtext =
     if (fileName != null && pageCount > 0) {
-      val badge = format?.badgeLabel?.let { "[$it] " } ?: ""
+      val badge = format?.badgeLabel?.let { "$it • " } ?: ""
       "$badge$fileName • Page ${currentPageIndex + 1} of $pageCount"
     } else {
       fileName ?: "View & annotate PDF, Office & markup docs"

@@ -2113,4 +2113,66 @@ class MusicPlayerScreenTest {
     assertEquals(targetTrack.genre, session.selectedGenreName)
     composeTestRule.onNodeWithTag("genre_detail_view").assertIsDisplayed()
   }
+
+  @Test
+  fun musicPlayer_queueDragAndDrop_reordersMultiplePositionsInOneContinuousGesture() {
+    val sampleTracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS
+    assertTrue("Need at least 4 tracks to test multi-step queue drag", sampleTracks.size >= 4)
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        MusicPlayerScreen(
+          initialTracks = sampleTracks,
+          initialPlayerExpanded = true,
+          initialQueueExpanded = true,
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    val session = MusicPlayerEngine.getActivePlaybackSession()!!
+    val initialIds = session.playbackQueue.map { it.id }
+    val draggedTrackId = initialIds[0]
+
+    val item0Bounds = composeTestRule.onNodeWithTag("music_queue_item_0").fetchSemanticsNode().boundsInRoot
+    val item3Bounds = composeTestRule.onNodeWithTag("music_queue_item_3").fetchSemanticsNode().boundsInRoot
+    val totalDragDistanceY = (item3Bounds.center.y - item0Bounds.center.y) + 20f
+
+    // Drag item 0 down past items 1, 2, and 3 in a single continuous gesture
+    composeTestRule.onNodeWithTag("music_queue_drag_handle_0").performTouchInput {
+      down(center)
+      val steps = 20
+      for (step in 1..steps) {
+        moveBy(Offset(0f, totalDragDistanceY / steps))
+        advanceEventTime(16L)
+      }
+      up()
+    }
+    composeTestRule.waitForIdle()
+
+    val afterDownIds = session.playbackQueue.map { it.id }
+    val movedIndex = afterDownIds.indexOf(draggedTrackId)
+    assertTrue(
+      "Expected continuous drag to move track past index 1 (expected >= 2, got $movedIndex; queue=$afterDownIds)",
+      movedIndex >= 2,
+    )
+
+    // Drag the same track back up to index 0 in a single continuous gesture
+    val movedBounds = composeTestRule.onNodeWithTag("music_queue_item_$movedIndex").fetchSemanticsNode().boundsInRoot
+    val topBounds = composeTestRule.onNodeWithTag("music_queue_item_0").fetchSemanticsNode().boundsInRoot
+    val dragUpDistanceY = (topBounds.center.y - movedBounds.center.y) - 20f
+
+    composeTestRule.onNodeWithTag("music_queue_drag_handle_$movedIndex").performTouchInput {
+      down(center)
+      val steps = 20
+      for (step in 1..steps) {
+        moveBy(Offset(0f, dragUpDistanceY / steps))
+        advanceEventTime(16L)
+      }
+      up()
+    }
+    composeTestRule.waitForIdle()
+
+    assertEquals(draggedTrackId, session.playbackQueue.first().id)
+  }
 }

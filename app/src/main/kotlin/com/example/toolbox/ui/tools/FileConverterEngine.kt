@@ -26,6 +26,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
+import com.example.toolbox.ui.main.Tool
 import dev.ffmpegkit.whisper.Whisper
 import dev.ffmpegkit.whisper.WhisperConfig
 import dev.ffmpegkit.whisper.WhisperModel
@@ -50,6 +51,7 @@ import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1193,6 +1195,7 @@ object FileConverterEngine {
     ffmpegRunner: (suspend (List<String>, File) -> Boolean)? = null,
     ocrRunner: (suspend (File, ConvertibleFormat) -> List<CameraScannedDocument>)? = null,
     speechToTextRunner: (suspend (File, ConvertibleFormat) -> SpeechTranscriptDocument)? = null,
+    showBackgroundNotification: Boolean = true,
   ): ConversionResult = withContext(Dispatchers.IO) {
     val startTime = System.currentTimeMillis()
     val sourceFormat = sourceFormatOverride ?: detectFormat(sourceFile)
@@ -1249,6 +1252,30 @@ object FileConverterEngine {
     val primaryBackend = route.preferredBackend
     var primaryError: String? = null
 
+    val bgTaskId = if (showBackgroundNotification && context != null) {
+      "file_converter_${sourceFile.name}_${System.nanoTime()}"
+    } else {
+      null
+    }
+    if (bgTaskId != null) {
+      val currentJob = coroutineContext[Job]
+      val isSpeechToText =
+        (sourceFormat.category == ConversionMediaCategory.AUDIO || sourceFormat.category == ConversionMediaCategory.VIDEO) &&
+          targetFormat.category == ConversionMediaCategory.DOCUMENT
+      BackgroundProcessManager.startTask(
+        context = context,
+        taskId = bgTaskId,
+        tool = Tool.FILE_CONVERTER,
+        title = if (isSpeechToText) "Transcribing ${sourceFile.name}" else "Converting ${sourceFile.name}",
+        detail = "${sourceFormat.displayName} → ${targetFormat.displayName}",
+        onCancel = {
+          runCatching { FFmpegKit.cancel() }
+          currentJob?.cancel()
+        },
+      )
+    }
+
+    try {
     val primarySucceeded = try {
       executeWithBackend(
         backend = primaryBackend,
@@ -1361,6 +1388,11 @@ object FileConverterEngine {
       durationMs = elapsed,
       message = "Conversion failed via ${primaryBackend.displayName}${primaryError?.let { ": $it" } ?: ""}",
     )
+    } finally {
+      if (bgTaskId != null) {
+        BackgroundProcessManager.finishTask(context, bgTaskId)
+      }
+    }
   }
 
   private suspend fun executeWithBackend(

@@ -23,6 +23,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -46,6 +47,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -221,9 +223,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -255,6 +259,7 @@ import androidx.compose.ui.unit.Dp
 import com.example.toolbox.ui.theme.HorizontalHexagonShape
 import com.example.toolbox.ui.theme.currentHexagonIconButtons
 import com.example.toolbox.ui.theme.resolveIconButtonShape
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.toolbox.ui.theme.ToolboxTheme
@@ -1401,13 +1406,32 @@ fun MusicPlayerScreen(
         else -> "Music"
       }
       val headerSubtext = when {
-        activeAlbum != null -> "${activeAlbum.artist} • ${activeAlbum.songCount} songs • ${activeAlbum.totalDurationFormatted}"
-        activeArtist != null -> "${activeArtist.albumCount} albums • ${activeArtist.songCount} songs"
-        activeGenre != null -> "${activeGenre.songCount} songs • ${activeGenre.artistCount} artists"
+        activeAlbum != null -> {
+          val songWord = if (activeAlbum.songCount == 1) "song" else "songs"
+          "${activeAlbum.artist} • ${activeAlbum.songCount} $songWord • ${activeAlbum.totalDurationFormatted}"
+        }
+        activeArtist != null -> {
+          val albumWord = if (activeArtist.albumCount == 1) "album" else "albums"
+          val songWord = if (activeArtist.songCount == 1) "song" else "songs"
+          "${activeArtist.albumCount} $albumWord • ${activeArtist.songCount} $songWord"
+        }
+        activeGenre != null -> {
+          val songWord = if (activeGenre.songCount == 1) "song" else "songs"
+          val artistWord = if (activeGenre.artistCount == 1) "artist" else "artists"
+          "${activeGenre.songCount} $songWord • ${activeGenre.artistCount} $artistWord"
+        }
         activePlaylist != null -> activePlaylist.summaryText
-        selectedCustomFolder != null -> "${selectedCustomFolder.folderPath} • ${customFolderTracks.size} songs"
+        selectedCustomFolder != null -> {
+          val songWord = if (customFolderTracks.size == 1) "song" else "songs"
+          "${selectedCustomFolder.folderPath} • ${customFolderTracks.size} $songWord"
+        }
         !isMusicFolderGranted -> "Storage access locked • Grant access to /Music"
-        else -> "${baseArtists.size} artists • ${baseAlbums.size} albums • ${allTracks.size} songs"
+        else -> {
+          val artistWord = if (baseArtists.size == 1) "artist" else "artists"
+          val albumWord = if (baseAlbums.size == 1) "album" else "albums"
+          val songWord = if (allTracks.size == 1) "song" else "songs"
+          "${baseArtists.size} $artistWord • ${baseAlbums.size} $albumWord • ${allTracks.size} $songWord"
+        }
       }
       val searchPlaceholder = when {
         activeAlbum != null -> "Search in ${activeAlbum.name}..."
@@ -4693,7 +4717,7 @@ private fun PreferredMusicAppPickerFullScreenView(
         subtext = if (isCustomPickerMode) {
           "Choose any installed app"
         } else {
-          "Tap to add or remove apps from the Home pill bar"
+          "Choose apps shown on the Home tab"
         },
         icon = Icons.Default.Headphones,
         onNavigateBack = {
@@ -10995,6 +11019,262 @@ private fun resolveExternalCustomActionVector(
 }
 
 /**
+ * Manages smooth, continuous drag-and-drop reordering for playback queue lists.
+ *
+ * Assigns each queue slot a stable, index-independent `Long` key that moves with the item across
+ * reorders (including when duplicate tracks appear in the queue), so `LazyColumn` neither disposes
+ * the dragged row nor cancels its `pointerInput` gesture after moving 1 step. Also coordinates
+ * smooth edge auto-scrolling, overscroll clamping, and first-visible-item scroll anchoring.
+ */
+private class QueueDragReorderController(
+  private val listState: LazyListState,
+  private val haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
+  private val defaultItemHeightPx: Float,
+  private val itemSpacingPx: Float,
+  private val maxOverscrollPx: Float,
+  private val autoScrollEdgeThresholdPx: Float,
+  private val maxAutoScrollStepPx: Float,
+) {
+  private var entries: List<Pair<Long, String>> = emptyList()
+  private var nextKey: Long = 1L
+
+  var onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> }
+
+  var draggedKey by mutableStateOf<Long?>(null)
+    private set
+  var dragOffsetY by mutableFloatStateOf(0f)
+    private set
+  var isDragHandlePressed by mutableStateOf(false)
+  var listCoordinates: LayoutCoordinates? = null
+  var autoScrollSpeedPx by mutableFloatStateOf(0f)
+
+  private var dragPointerRootY: Float? = null
+  private var dragTopEdgeTriggerY: Float? = null
+  private var dragBottomEdgeTriggerY: Float? = null
+
+  val itemHeightsPx = mutableMapOf<Long, Float>()
+
+  val isDragging: Boolean
+    get() = draggedKey != null
+
+  fun sync(queue: List<MusicTrack>) {
+    val (updatedEntries, updatedNextKey) = MusicPlayerEngine.syncQueueStableKeys(
+      existingEntries = entries,
+      queue = queue,
+      nextKey = nextKey,
+    )
+    entries = updatedEntries
+    nextKey = updatedNextKey
+    val activeKey = draggedKey
+    if (activeKey != null && entries.none { it.first == activeKey }) {
+      endDrag()
+    }
+  }
+
+  fun keyForIndex(index: Int): Long {
+    return entries.getOrNull(index)?.first ?: -(index.toLong() + 1L)
+  }
+
+  fun startDrag(itemKey: Long, startRootY: Float?) {
+    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    draggedKey = itemKey
+    dragOffsetY = 0f
+    dragPointerRootY = startRootY
+    autoScrollSpeedPx = 0f
+    val bounds = listCoordinates?.takeIf { it.isAttached }?.boundsInRoot()
+    if (bounds != null && startRootY != null && bounds.bottom > bounds.top) {
+      dragTopEdgeTriggerY = minOf(startRootY, bounds.top + autoScrollEdgeThresholdPx)
+      dragBottomEdgeTriggerY = maxOf(startRootY, bounds.bottom - autoScrollEdgeThresholdPx)
+    } else {
+      dragTopEdgeTriggerY = null
+      dragBottomEdgeTriggerY = null
+    }
+  }
+
+  fun onDragDelta(itemKey: Long, deltaY: Float, pointerRootY: Float?) {
+    if (draggedKey != itemKey) return
+    if (pointerRootY != null) {
+      dragPointerRootY = pointerRootY
+    }
+    var curIdx = entries.indexOfFirst { it.first == itemKey }
+    if (curIdx !in entries.indices) return
+
+    val firstVisibleIndex = listState.firstVisibleItemIndex
+    val firstVisibleOffset = listState.firstVisibleItemScrollOffset
+
+    var offset = dragOffsetY + deltaY
+    var minMovedIdx = Int.MAX_VALUE
+    var maxMovedIdx = Int.MIN_VALUE
+    var movedAny = false
+    val mutableEntries = entries.toMutableList()
+
+    while (true) {
+      if (offset > 0f && curIdx < mutableEntries.lastIndex) {
+        val neighborKey = mutableEntries[curIdx + 1].first
+        val stepPx = (itemHeightsPx[neighborKey] ?: itemHeightsPx[itemKey] ?: defaultItemHeightPx) + itemSpacingPx
+        val threshold = stepPx * 0.5f
+        if (offset > threshold) {
+          val moved = mutableEntries.removeAt(curIdx)
+          mutableEntries.add(curIdx + 1, moved)
+          entries = mutableEntries.toList()
+          onMoveQueueItem(curIdx, curIdx + 1)
+          minMovedIdx = minOf(minMovedIdx, curIdx)
+          maxMovedIdx = maxOf(maxMovedIdx, curIdx + 1)
+          curIdx += 1
+          offset -= stepPx
+          movedAny = true
+        } else {
+          break
+        }
+      } else if (offset < 0f && curIdx > 0) {
+        val neighborKey = mutableEntries[curIdx - 1].first
+        val stepPx = (itemHeightsPx[neighborKey] ?: itemHeightsPx[itemKey] ?: defaultItemHeightPx) + itemSpacingPx
+        val threshold = stepPx * 0.5f
+        if (offset < -threshold) {
+          val moved = mutableEntries.removeAt(curIdx)
+          mutableEntries.add(curIdx - 1, moved)
+          entries = mutableEntries.toList()
+          onMoveQueueItem(curIdx, curIdx - 1)
+          minMovedIdx = minOf(minMovedIdx, curIdx - 1)
+          maxMovedIdx = maxOf(maxMovedIdx, curIdx)
+          curIdx -= 1
+          offset += stepPx
+          movedAny = true
+        } else {
+          break
+        }
+      } else {
+        break
+      }
+    }
+
+    if (curIdx == 0 && offset < -maxOverscrollPx) {
+      offset = -maxOverscrollPx
+    } else if (curIdx == mutableEntries.lastIndex && offset > maxOverscrollPx) {
+      offset = maxOverscrollPx
+    }
+
+    dragOffsetY = offset
+
+    if (movedAny && firstVisibleIndex in minMovedIdx..maxMovedIdx) {
+      listState.requestScrollToItem(firstVisibleIndex, firstVisibleOffset)
+    }
+
+    updateAutoScrollSpeed(
+      pointerRootY = pointerRootY ?: dragPointerRootY,
+      isPointerMove = pointerRootY != null,
+    )
+  }
+
+  private fun updateAutoScrollSpeed(pointerRootY: Float?, isPointerMove: Boolean) {
+    val activeKey = draggedKey
+    if (activeKey == null || pointerRootY == null) {
+      autoScrollSpeedPx = 0f
+      return
+    }
+    val bounds = listCoordinates?.takeIf { it.isAttached }?.boundsInRoot() ?: run {
+      autoScrollSpeedPx = 0f
+      return
+    }
+    if (bounds.bottom <= bounds.top) {
+      autoScrollSpeedPx = 0f
+      return
+    }
+    val currentIndex = entries.indexOfFirst { it.first == activeKey }
+    val canMoveBackward = currentIndex > 0
+    val canMoveForward = currentIndex in 0 until entries.lastIndex
+
+    val defaultTopTrigger = bounds.top + autoScrollEdgeThresholdPx
+    val defaultBottomTrigger = bounds.bottom - autoScrollEdgeThresholdPx
+    val topTrigger = dragTopEdgeTriggerY ?: defaultTopTrigger
+    val bottomTrigger = dragBottomEdgeTriggerY ?: defaultBottomTrigger
+
+    autoScrollSpeedPx = MusicPlayerEngine.calculateQueueDragAutoScrollSpeed(
+      pointerY = pointerRootY,
+      viewportTop = bounds.top,
+      viewportBottom = bounds.bottom,
+      edgeThresholdPx = autoScrollEdgeThresholdPx,
+      maxScrollStepPx = maxAutoScrollStepPx,
+      canScrollBackward = listState.canScrollBackward,
+      canScrollForward = listState.canScrollForward,
+      canMoveItemBackward = canMoveBackward,
+      canMoveItemForward = canMoveForward,
+      topEdgeTriggerY = topTrigger,
+      bottomEdgeTriggerY = bottomTrigger,
+    )
+
+    if (isPointerMove) {
+      dragTopEdgeTriggerY = minOf(defaultTopTrigger, maxOf(topTrigger, pointerRootY))
+      dragBottomEdgeTriggerY = maxOf(defaultBottomTrigger, minOf(bottomTrigger, pointerRootY))
+    }
+  }
+
+  fun endDrag() {
+    draggedKey = null
+    dragOffsetY = 0f
+    isDragHandlePressed = false
+    dragPointerRootY = null
+    dragTopEdgeTriggerY = null
+    dragBottomEdgeTriggerY = null
+    autoScrollSpeedPx = 0f
+  }
+}
+
+@Composable
+private fun rememberQueueDragReorderController(
+  queue: List<MusicTrack>,
+  listState: LazyListState,
+  defaultItemHeightDp: Dp,
+  itemSpacingDp: Dp,
+  onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit,
+): QueueDragReorderController {
+  val density = LocalDensity.current
+  val haptic = LocalHapticFeedback.current
+  val defaultItemHeightPx = with(density) { defaultItemHeightDp.toPx() }
+  val itemSpacingPx = with(density) { itemSpacingDp.toPx() }
+  val maxOverscrollPx = with(density) { 16.dp.toPx() }
+  val autoScrollEdgeThresholdPx = with(density) { 56.dp.toPx() }
+  val maxAutoScrollStepPx = with(density) { 18.dp.toPx() }
+
+  val controller = remember(listState, defaultItemHeightPx, itemSpacingPx) {
+    QueueDragReorderController(
+      listState = listState,
+      haptic = haptic,
+      defaultItemHeightPx = defaultItemHeightPx,
+      itemSpacingPx = itemSpacingPx,
+      maxOverscrollPx = maxOverscrollPx,
+      autoScrollEdgeThresholdPx = autoScrollEdgeThresholdPx,
+      maxAutoScrollStepPx = maxAutoScrollStepPx,
+    )
+  }
+  controller.onMoveQueueItem = onMoveQueueItem
+  controller.sync(queue)
+
+  LaunchedEffect(controller, controller.draggedKey, controller.autoScrollSpeedPx) {
+    val activeKey = controller.draggedKey ?: return@LaunchedEffect
+    if (controller.autoScrollSpeedPx == 0f) return@LaunchedEffect
+    while (isActive && controller.draggedKey == activeKey && controller.autoScrollSpeedPx != 0f) {
+      val speed = controller.autoScrollSpeedPx
+      val canScroll = if (speed < 0f) listState.canScrollBackward else listState.canScrollForward
+      if (!canScroll) {
+        controller.autoScrollSpeedPx = 0f
+        break
+      }
+      val consumed = listState.scrollBy(speed)
+      if (consumed != 0f) {
+        controller.onDragDelta(activeKey, consumed, pointerRootY = null)
+      } else {
+        controller.autoScrollSpeedPx = 0f
+        break
+      }
+      delay(16L)
+    }
+  }
+
+  return controller
+}
+
+/**
  * Slide-up Playback Queue Sheet Panel inside the Full Music Player.
  */
 @Composable
@@ -11024,27 +11304,26 @@ private fun PlaybackQueueSheetContent(
     initialFirstVisibleItemIndex = focusedQueueIndex.coerceAtLeast(0),
   )
 
-  val density = LocalDensity.current
-  val defaultItemHeightPx = with(density) { 64.dp.toPx() }
-  val itemSpacingPx = with(density) { 8.dp.toPx() }
-  var draggedIndex by remember { mutableStateOf<Int?>(null) }
-  var dragOffsetY by remember { mutableFloatStateOf(0f) }
-  val itemHeightsPx = remember { mutableMapOf<Int, Float>() }
-  val currentQueue by rememberUpdatedState(queue)
-  val currentOnMoveQueueItem by rememberUpdatedState(onMoveQueueItem)
+  val reorderController = rememberQueueDragReorderController(
+    queue = queue,
+    listState = queueListState,
+    defaultItemHeightDp = 64.dp,
+    itemSpacingDp = 8.dp,
+    onMoveQueueItem = onMoveQueueItem,
+  )
 
   val primaryTextColor = if (usePlayerBackground) Color.White else MaterialTheme.colorScheme.onSurface
   val secondaryTextColor = if (usePlayerBackground) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
   val activeHighlightColor = if (usePlayerBackground) accentColor else MaterialTheme.colorScheme.primary
 
   LaunchedEffect(isExpanded, isSheetSettledExpanded, queueOpenCount) {
-    if ((isExpanded || isSheetSettledExpanded) && focusedQueueIndex in queue.indices && draggedIndex == null) {
+    if ((isExpanded || isSheetSettledExpanded) && focusedQueueIndex in queue.indices && !reorderController.isDragging) {
       queueListState.scrollToItem(focusedQueueIndex)
     }
   }
 
   LaunchedEffect(focusedQueueIndex, queue.size) {
-    if (focusedQueueIndex in queue.indices && draggedIndex == null) {
+    if (focusedQueueIndex in queue.indices && !reorderController.isDragging) {
       if (!isExpanded || !queueListState.isItemFullyVisible(focusedQueueIndex)) {
         queueListState.scrollToItem(focusedQueueIndex)
       }
@@ -11121,17 +11400,28 @@ private fun PlaybackQueueSheetContent(
     } else {
       LazyColumn(
         state = queueListState,
-        userScrollEnabled = draggedIndex == null,
+        userScrollEnabled = !reorderController.isDragging && !reorderController.isDragHandlePressed,
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f)
+          .onGloballyPositioned { reorderController.listCoordinates = it }
           .testTag("music_queue_list"),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        itemsIndexed(queue, key = { idx, t -> "${idx}_${t.id}" }) { index, item ->
+        itemsIndexed(queue, key = { idx, _ -> reorderController.keyForIndex(idx) }) { index, item ->
+          val itemKey = reorderController.keyForIndex(index)
           val isCurrent = index == focusedQueueIndex
-          val isDragging = draggedIndex == index
+          val isDragging = reorderController.draggedKey == itemKey
+          val dragScale by animateFloatAsState(
+            targetValue = if (isDragging) 1.02f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "queueSheetItemDragScale",
+          )
+          val currentDragScale by rememberUpdatedState(dragScale)
+          var dragHandleCoords by remember(itemKey) { mutableStateOf<LayoutCoordinates?>(null) }
+          var lastDownLocalOffset by remember(itemKey) { mutableStateOf<Offset?>(null) }
+
           Surface(
             shape = RoundedCornerShape(14.dp),
             color = if (usePlayerBackground) {
@@ -11153,19 +11443,31 @@ private fun PlaybackQueueSheetContent(
             },
             modifier = Modifier
               .fillMaxWidth()
+              .animateItem(
+                fadeInSpec = null,
+                fadeOutSpec = null,
+                placementSpec = if (isDragging) {
+                  null
+                } else {
+                  spring(
+                    stiffness = Spring.StiffnessMediumLow,
+                    visibilityThreshold = IntOffset.VisibilityThreshold,
+                  )
+                },
+              )
               .zIndex(if (isDragging) 1f else 0f)
               .onSizeChanged { size ->
                 if (size.height > 0) {
-                  itemHeightsPx[index] = size.height.toFloat()
+                  reorderController.itemHeightsPx[itemKey] = size.height.toFloat()
                 }
               }
               .graphicsLayer {
-                translationY = if (isDragging) dragOffsetY else 0f
-                scaleX = if (isDragging) 1.02f else 1f
-                scaleY = if (isDragging) 1.02f else 1f
+                translationY = if (isDragging) reorderController.dragOffsetY else 0f
+                scaleX = dragScale
+                scaleY = dragScale
               }
               .clip(RoundedCornerShape(14.dp))
-              .clickable(enabled = draggedIndex == null) { onSelectQueueIndex(index) }
+              .clickable(enabled = !reorderController.isDragging) { onSelectQueueIndex(index) }
               .semantics { selected = isCurrent }
               .testTag("music_queue_item_$index"),
           ) {
@@ -11183,49 +11485,64 @@ private fun PlaybackQueueSheetContent(
               ) {
                 Box(
                   modifier = Modifier
-                    .size(32.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .semantics(mergeDescendants = true) {}
-                    .pointerInput(index, queue.size) {
-                      detectDragGestures(
-                        onDragStart = {
-                          draggedIndex = index
-                          dragOffsetY = 0f
-                        },
-                        onDrag = { change, dragAmount ->
-                          change.consume()
-                          val activeIdx = draggedIndex ?: return@detectDragGestures
-                          var offset = dragOffsetY + dragAmount.y
-                          var curIdx = activeIdx
-                          val size = currentQueue.size
-                          while (true) {
-                            val stepPx = (itemHeightsPx[curIdx] ?: defaultItemHeightPx) + itemSpacingPx
-                            val threshold = stepPx * 0.55f
-                            if (offset > threshold && curIdx < size - 1) {
-                              currentOnMoveQueueItem(curIdx, curIdx + 1)
-                              curIdx += 1
-                              draggedIndex = curIdx
-                              offset -= stepPx
-                            } else if (offset < -threshold && curIdx > 0) {
-                              currentOnMoveQueueItem(curIdx, curIdx - 1)
-                              curIdx -= 1
-                              draggedIndex = curIdx
-                              offset += stepPx
-                            } else {
-                              break
-                            }
+                    .onGloballyPositioned { dragHandleCoords = it }
+                    .pointerInput(itemKey) {
+                      awaitPointerEventScope {
+                        while (true) {
+                          val event = awaitPointerEvent(PointerEventPass.Initial)
+                          val firstNewDown = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                          if (firstNewDown != null) {
+                            lastDownLocalOffset = firstNewDown.position
                           }
-                          dragOffsetY = offset
-                        },
-                        onDragEnd = {
-                          draggedIndex = null
-                          dragOffsetY = 0f
-                        },
-                        onDragCancel = {
-                          draggedIndex = null
-                          dragOffsetY = 0f
-                        },
-                      )
+                          reorderController.isDragHandlePressed = event.changes.any { it.pressed }
+                        }
+                      }
+                    }
+                    .pointerInput(itemKey) {
+                      var draggingThis = false
+                      try {
+                        detectDragGestures(
+                          onDragStart = { startOffset ->
+                            draggingThis = true
+                            val initialLocalOffset = lastDownLocalOffset ?: startOffset
+                            val startRootY = dragHandleCoords
+                              ?.takeIf { it.isAttached }
+                              ?.localToRoot(initialLocalOffset)
+                              ?.y
+                            reorderController.startDrag(itemKey, startRootY)
+                          },
+                          onDrag = { change, dragAmount ->
+                            change.consume()
+                            val pointerRootY = dragHandleCoords
+                              ?.takeIf { it.isAttached }
+                              ?.localToRoot(change.position)
+                              ?.y
+                            reorderController.onDragDelta(
+                              itemKey = itemKey,
+                              deltaY = dragAmount.y * currentDragScale,
+                              pointerRootY = pointerRootY,
+                            )
+                          },
+                          onDragEnd = {
+                            draggingThis = false
+                            lastDownLocalOffset = null
+                            reorderController.endDrag()
+                          },
+                          onDragCancel = {
+                            draggingThis = false
+                            lastDownLocalOffset = null
+                            reorderController.endDrag()
+                          },
+                        )
+                      } finally {
+                        if (draggingThis) {
+                          lastDownLocalOffset = null
+                          reorderController.endDrag()
+                        }
+                      }
                     }
                     .testTag("music_queue_drag_handle_$index"),
                   contentAlignment = Alignment.Center,
@@ -11233,7 +11550,7 @@ private fun PlaybackQueueSheetContent(
                   Icon(
                     imageVector = Icons.Default.DragHandle,
                     contentDescription = "Drag to reorder",
-                    tint = secondaryTextColor,
+                    tint = if (isDragging) activeHighlightColor else secondaryTextColor,
                     modifier = Modifier.size(20.dp),
                   )
                 }
@@ -11499,14 +11816,13 @@ private fun PlaybackQueueDialog(
     initialFirstVisibleItemIndex = focusedQueueIndex.coerceAtLeast(0),
   )
 
-  val density = LocalDensity.current
-  val defaultItemHeightPx = with(density) { 56.dp.toPx() }
-  val itemSpacingPx = with(density) { 6.dp.toPx() }
-  var draggedIndex by remember { mutableStateOf<Int?>(null) }
-  var dragOffsetY by remember { mutableFloatStateOf(0f) }
-  val itemHeightsPx = remember { mutableMapOf<Int, Float>() }
-  val currentQueue by rememberUpdatedState(queue)
-  val currentOnMoveQueueItem by rememberUpdatedState(onMoveQueueItem)
+  val reorderController = rememberQueueDragReorderController(
+    queue = queue,
+    listState = queueListState,
+    defaultItemHeightDp = 56.dp,
+    itemSpacingDp = 6.dp,
+    onMoveQueueItem = onMoveQueueItem,
+  )
 
   LaunchedEffect(Unit) {
     if (focusedQueueIndex in queue.indices) {
@@ -11515,7 +11831,7 @@ private fun PlaybackQueueDialog(
   }
 
   LaunchedEffect(focusedQueueIndex, queue.size) {
-    if (focusedQueueIndex in queue.indices && draggedIndex == null && !queueListState.isItemFullyVisible(focusedQueueIndex)) {
+    if (focusedQueueIndex in queue.indices && !reorderController.isDragging && !queueListState.isItemFullyVisible(focusedQueueIndex)) {
       queueListState.scrollToItem(focusedQueueIndex)
     }
   }
@@ -11586,16 +11902,27 @@ private fun PlaybackQueueDialog(
 
         LazyColumn(
           state = queueListState,
-          userScrollEnabled = draggedIndex == null,
+          userScrollEnabled = !reorderController.isDragging && !reorderController.isDragHandlePressed,
           modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 320.dp)
+            .onGloballyPositioned { reorderController.listCoordinates = it }
             .testTag("music_queue_list"),
           verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          itemsIndexed(queue, key = { idx, t -> "${idx}_${t.id}" }) { index, item ->
+          itemsIndexed(queue, key = { idx, _ -> reorderController.keyForIndex(idx) }) { index, item ->
+            val itemKey = reorderController.keyForIndex(index)
             val isCurrent = index == focusedQueueIndex
-            val isDragging = draggedIndex == index
+            val isDragging = reorderController.draggedKey == itemKey
+            val dragScale by animateFloatAsState(
+              targetValue = if (isDragging) 1.02f else 1f,
+              animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+              label = "queueDialogItemDragScale",
+            )
+            val currentDragScale by rememberUpdatedState(dragScale)
+            var dragHandleCoords by remember(itemKey) { mutableStateOf<LayoutCoordinates?>(null) }
+            var lastDownLocalOffset by remember(itemKey) { mutableStateOf<Offset?>(null) }
+
             Card(
               shape = RoundedCornerShape(12.dp),
               colors = CardDefaults.cardColors(
@@ -11612,18 +11939,30 @@ private fun PlaybackQueueDialog(
               },
               modifier = Modifier
                 .fillMaxWidth()
+                .animateItem(
+                  fadeInSpec = null,
+                  fadeOutSpec = null,
+                  placementSpec = if (isDragging) {
+                    null
+                  } else {
+                    spring(
+                      stiffness = Spring.StiffnessMediumLow,
+                      visibilityThreshold = IntOffset.VisibilityThreshold,
+                    )
+                  },
+                )
                 .zIndex(if (isDragging) 1f else 0f)
                 .onSizeChanged { size ->
                   if (size.height > 0) {
-                    itemHeightsPx[index] = size.height.toFloat()
+                    reorderController.itemHeightsPx[itemKey] = size.height.toFloat()
                   }
                 }
                 .graphicsLayer {
-                  translationY = if (isDragging) dragOffsetY else 0f
-                  scaleX = if (isDragging) 1.02f else 1f
-                  scaleY = if (isDragging) 1.02f else 1f
+                  translationY = if (isDragging) reorderController.dragOffsetY else 0f
+                  scaleX = dragScale
+                  scaleY = dragScale
                 }
-                .clickable(enabled = draggedIndex == null) { onSelectQueueIndex(index) }
+                .clickable(enabled = !reorderController.isDragging) { onSelectQueueIndex(index) }
                 .semantics { selected = isCurrent }
                 .testTag("music_queue_item_$index"),
             ) {
@@ -11636,49 +11975,64 @@ private fun PlaybackQueueDialog(
               ) {
                 Box(
                   modifier = Modifier
-                    .size(28.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
                     .semantics(mergeDescendants = true) {}
-                    .pointerInput(index, queue.size) {
-                      detectDragGestures(
-                        onDragStart = {
-                          draggedIndex = index
-                          dragOffsetY = 0f
-                        },
-                        onDrag = { change, dragAmount ->
-                          change.consume()
-                          val activeIdx = draggedIndex ?: return@detectDragGestures
-                          var offset = dragOffsetY + dragAmount.y
-                          var curIdx = activeIdx
-                          val size = currentQueue.size
-                          while (true) {
-                            val stepPx = (itemHeightsPx[curIdx] ?: defaultItemHeightPx) + itemSpacingPx
-                            val threshold = stepPx * 0.55f
-                            if (offset > threshold && curIdx < size - 1) {
-                              currentOnMoveQueueItem(curIdx, curIdx + 1)
-                              curIdx += 1
-                              draggedIndex = curIdx
-                              offset -= stepPx
-                            } else if (offset < -threshold && curIdx > 0) {
-                              currentOnMoveQueueItem(curIdx, curIdx - 1)
-                              curIdx -= 1
-                              draggedIndex = curIdx
-                              offset += stepPx
-                            } else {
-                              break
-                            }
+                    .onGloballyPositioned { dragHandleCoords = it }
+                    .pointerInput(itemKey) {
+                      awaitPointerEventScope {
+                        while (true) {
+                          val event = awaitPointerEvent(PointerEventPass.Initial)
+                          val firstNewDown = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                          if (firstNewDown != null) {
+                            lastDownLocalOffset = firstNewDown.position
                           }
-                          dragOffsetY = offset
-                        },
-                        onDragEnd = {
-                          draggedIndex = null
-                          dragOffsetY = 0f
-                        },
-                        onDragCancel = {
-                          draggedIndex = null
-                          dragOffsetY = 0f
-                        },
-                      )
+                          reorderController.isDragHandlePressed = event.changes.any { it.pressed }
+                        }
+                      }
+                    }
+                    .pointerInput(itemKey) {
+                      var draggingThis = false
+                      try {
+                        detectDragGestures(
+                          onDragStart = { startOffset ->
+                            draggingThis = true
+                            val initialLocalOffset = lastDownLocalOffset ?: startOffset
+                            val startRootY = dragHandleCoords
+                              ?.takeIf { it.isAttached }
+                              ?.localToRoot(initialLocalOffset)
+                              ?.y
+                            reorderController.startDrag(itemKey, startRootY)
+                          },
+                          onDrag = { change, dragAmount ->
+                            change.consume()
+                            val pointerRootY = dragHandleCoords
+                              ?.takeIf { it.isAttached }
+                              ?.localToRoot(change.position)
+                              ?.y
+                            reorderController.onDragDelta(
+                              itemKey = itemKey,
+                              deltaY = dragAmount.y * currentDragScale,
+                              pointerRootY = pointerRootY,
+                            )
+                          },
+                          onDragEnd = {
+                            draggingThis = false
+                            lastDownLocalOffset = null
+                            reorderController.endDrag()
+                          },
+                          onDragCancel = {
+                            draggingThis = false
+                            lastDownLocalOffset = null
+                            reorderController.endDrag()
+                          },
+                        )
+                      } finally {
+                        if (draggingThis) {
+                          lastDownLocalOffset = null
+                          reorderController.endDrag()
+                        }
+                      }
                     }
                     .testTag("music_queue_dialog_drag_handle_$index"),
                   contentAlignment = Alignment.Center,
@@ -11686,7 +12040,7 @@ private fun PlaybackQueueDialog(
                   Icon(
                     imageVector = Icons.Default.DragHandle,
                     contentDescription = "Drag to reorder",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                   )
                 }

@@ -844,20 +844,23 @@ fun VideoEditorScreen(
         exportProgress = 0.02f
 
         val job = coroutineScope.launch {
-          val result = VideoEditorEngine.exportVideo(
-            context = context,
-            sourceFile = currentMetadata.file,
-            outputDir = resolvedOutputDir,
-            desiredStem = chosenStem,
-            metadata = currentMetadata,
-            editState = editState,
-            options = chosenOptions,
-            onProgress = { pct ->
-              exportProgress = pct
-            },
-          )
-          isExporting = false
-          exportJob = null
+          val result = try {
+            VideoEditorEngine.exportVideo(
+              context = context,
+              sourceFile = currentMetadata.file,
+              outputDir = resolvedOutputDir,
+              desiredStem = chosenStem,
+              metadata = currentMetadata,
+              editState = editState,
+              options = chosenOptions,
+              onProgress = { pct ->
+                exportProgress = pct
+              },
+            )
+          } finally {
+            isExporting = false
+            exportJob = null
+          }
 
           if (result.success) {
             lastExportResult = result
@@ -980,7 +983,7 @@ private fun VideoEditorTopBar(
     subtext = if (metadata != null) {
       "${metadata.file.name} • ${metadata.resolutionLabel} • ${metadata.durationFormatted}"
     } else {
-      "Fast FFmpeg video trimmer & editor"
+      "Trim, crop, adjust & export videos"
     },
     icon = Icons.Default.Movie,
     onNavigateBack = onNavigateBack,

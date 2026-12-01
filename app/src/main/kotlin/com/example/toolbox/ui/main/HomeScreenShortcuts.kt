@@ -74,6 +74,7 @@ const val EXTRA_RECIPE_OPEN_ID = "extra_recipe_open_id"
 const val EXTRA_RECIPE_OPEN_SEARCH = "extra_recipe_open_search"
 const val EXTRA_CALENDAR_VIEW_MODE = "extra_calendar_view_mode"
 const val EXTRA_INITIAL_FILE_PATH = "extra_initial_file_path"
+const val EXTRA_COLOR_PICKER_HEX = "extra_color_picker_hex"
 
 const val STANDALONE_SHORTCUT_INTENT_FLAGS =
   Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -1056,6 +1057,33 @@ fun createStandaloneToolIntent(context: Context, tool: Tool): Intent {
     data = resolveStandaloneDocumentUri(tool)
     putExtra(EXTRA_STANDALONE_TOOL, tool.name)
     addFlags(STANDALONE_SHORTCUT_INTENT_FLAGS)
+  }
+}
+
+/**
+ * Parses an optional initial hex color (e.g. `#FF6B57`) requested for [Tool.COLOR_PICKER]
+ * from an incoming [Intent], or `null` if none was provided.
+ */
+fun parseColorPickerHex(intent: Intent?): String? {
+  val raw = intent?.getStringExtra(EXTRA_COLOR_PICKER_HEX)
+    ?: intent?.data?.getQueryParameter("color_hex")
+    ?: return null
+  return raw.trim().takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Creates an [Intent] that launches [Tool.COLOR_PICKER] in standalone mode, optionally
+ * pre-selecting [hexColor].
+ */
+fun createColorPickerIntent(
+  context: Context,
+  hexColor: String? = null,
+): Intent {
+  return createStandaloneToolIntent(context, Tool.COLOR_PICKER).apply {
+    val normalized = hexColor?.trim()?.takeIf { it.isNotEmpty() }
+    if (normalized != null) {
+      putExtra(EXTRA_COLOR_PICKER_HEX, normalized)
+    }
   }
 }
 

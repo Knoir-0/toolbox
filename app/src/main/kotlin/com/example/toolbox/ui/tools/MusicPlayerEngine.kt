@@ -3971,20 +3971,24 @@ object MusicPlayerEngine {
   suspend fun prefetchAlbumArt(
     tracks: List<MusicTrack>,
     sizePx: Int = 240,
+    onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
   ) = withContext(artworkDispatcher) {
     val seenIdentities = HashSet<String>()
-    for (track in tracks) {
+    val total = tracks.size
+    tracks.forEachIndexed { idx, track ->
       ensureActive()
       val identity = albumArtIdentityKey(track)
       if (!seenIdentities.add(identity)) {
         lookupCachedExtractedPalette(track)?.let { palette ->
           recordExtractedPaletteForTrack(track, palette)
         }
-        continue
+        onProgress(idx + 1, total)
+        return@forEachIndexed
       }
       if (getCachedAlbumArtBitmap(track, sizePx) == null || lookupCachedExtractedPalette(track) == null) {
         generateOrDecodeAlbumArtBitmap(track, sizePx)
       }
+      onProgress(idx + 1, total)
     }
   }
 
@@ -6958,6 +6962,73 @@ object MusicPlayerEngine {
       else -> safeCur
     }
     return mutable.toList() to newCurrentIndex
+  }
+
+  /**
+   * Reconciles a list of `(stableKey, trackId)` entries against [queue] so every queue slot has a
+   * unique, index-independent `Long` key that survives reordering (including when duplicate tracks
+   * share the same `MusicTrack.id`). Returns the updated entries and the next unused key counter.
+   */
+  fun syncQueueStableKeys(
+    existingEntries: List<Pair<Long, String>>,
+    queue: List<MusicTrack>,
+    nextKey: Long,
+  ): Pair<List<Pair<Long, String>>, Long> {
+    if (
+      existingEntries.size == queue.size &&
+      existingEntries.indices.all { i -> existingEntries[i].second == queue[i].id }
+    ) {
+      return existingEntries to nextKey
+    }
+    val poolsByTrackId = HashMap<String, ArrayDeque<Long>>(existingEntries.size)
+    for ((key, trackId) in existingEntries) {
+      poolsByTrackId.getOrPut(trackId) { ArrayDeque() }.addLast(key)
+    }
+    var counter = nextKey
+    val updated = ArrayList<Pair<Long, String>>(queue.size)
+    for (track in queue) {
+      val reused = poolsByTrackId[track.id]?.removeFirstOrNull()
+      val resolvedKey = reused ?: counter++
+      updated.add(resolvedKey to track.id)
+    }
+    return updated to counter
+  }
+
+  /**
+   * Computes the vertical auto-scroll step (in pixels per frame) when dragging a queue item near
+   * the top or bottom edge of the queue viewport. Returns `0f` when outside both trigger zones or
+   * when scrolling/moving in that direction is not possible.
+   */
+  fun calculateQueueDragAutoScrollSpeed(
+    pointerY: Float,
+    viewportTop: Float,
+    viewportBottom: Float,
+    edgeThresholdPx: Float,
+    maxScrollStepPx: Float,
+    canScrollBackward: Boolean,
+    canScrollForward: Boolean,
+    canMoveItemBackward: Boolean,
+    canMoveItemForward: Boolean,
+    topEdgeTriggerY: Float = viewportTop + edgeThresholdPx,
+    bottomEdgeTriggerY: Float = viewportBottom - edgeThresholdPx,
+  ): Float {
+    if (edgeThresholdPx <= 0f || maxScrollStepPx <= 0f || viewportBottom <= viewportTop) {
+      return 0f
+    }
+    val minScrollStepPx = maxScrollStepPx * 0.18f
+    if (canScrollBackward && canMoveItemBackward && pointerY < topEdgeTriggerY) {
+      val zoneHeight = (topEdgeTriggerY - viewportTop).coerceAtLeast(1f)
+      val fraction = ((topEdgeTriggerY - pointerY) / zoneHeight).coerceIn(0f, 1f)
+      val eased = fraction * fraction
+      return -(minScrollStepPx + (maxScrollStepPx - minScrollStepPx) * eased)
+    }
+    if (canScrollForward && canMoveItemForward && pointerY > bottomEdgeTriggerY) {
+      val zoneHeight = (viewportBottom - bottomEdgeTriggerY).coerceAtLeast(1f)
+      val fraction = ((pointerY - bottomEdgeTriggerY) / zoneHeight).coerceIn(0f, 1f)
+      val eased = fraction * fraction
+      return minScrollStepPx + (maxScrollStepPx - minScrollStepPx) * eased
+    }
+    return 0f
   }
 
   /**
@@ -12965,9 +13036,24 @@ class MusicPlaybackSession(
     isIndexingLyrics = true
     lyricsIndexJob = scope.launch {
       try {
-        val indexed = MusicPlayerEngine.indexTrackLyricsInBackground(
-          tracks = localTracks,
-        )
+        val indexed = if (appContext != null && localTracks.size >= 15) {
+          BackgroundProcessManager.runTask(
+            context = appContext,
+            taskId = "music_lyrics_indexing",
+            tool = Tool.MUSIC,
+            title = "Indexing song lyrics",
+            detail = "Scanning ${localTracks.size} tracks...",
+            onCancel = { lyricsIndexJob?.cancel() },
+          ) {
+            MusicPlayerEngine.indexTrackLyricsInBackground(
+              tracks = localTracks,
+            )
+          }
+        } else {
+          MusicPlayerEngine.indexTrackLyricsInBackground(
+            tracks = localTracks,
+          )
+        }
         if (!isReleased) {
           Snapshot.withMutableSnapshot {
             if (indexed.isNotEmpty() || trackLyricsMap.isNotEmpty()) {
@@ -13003,11 +13089,20 @@ class MusicPlaybackSession(
     transcribingTrackIds = transcribingTrackIds + track.id
     val job = scope.launch {
       try {
-        val doc = MusicPlayerEngine.generateSidecarLyricsForTrack(
-          track = track,
+        val doc = BackgroundProcessManager.runTask(
           context = appContext,
-          overwriteExisting = overwriteExisting,
-        )
+          taskId = "music_lyrics_gen_${track.id}",
+          tool = Tool.MUSIC,
+          title = "Transcribing lyrics",
+          detail = if (track.artist.isNotBlank()) "${track.title} — ${track.artist}" else track.title,
+          onCancel = { lyricsGenerationJobs[track.id]?.cancel() },
+        ) {
+          MusicPlayerEngine.generateSidecarLyricsForTrack(
+            track = track,
+            context = appContext,
+            overwriteExisting = overwriteExisting,
+          )
+        }
         if (doc != null && !isReleased) {
           trackLyricsMap = trackLyricsMap + (track.id to doc)
         }
@@ -13300,76 +13395,96 @@ class MusicPlaybackSession(
     hasFullFilesPermission = fullFilesGranted
     libraryLoadJob?.cancel()
     libraryLoadJob = scope.launch {
-      val explicitTracks = configuredInitialTracks
-      val additionalDirs = resolveAdditionalCustomFolderDirectories()
-      if (explicitTracks == null) {
-        isLoadingLibrary = allTracks.isEmpty()
-        try {
-          val includeSamples = prefs?.getBoolean(PREF_KEY_MUSIC_INCLUDE_SAMPLES, false) ?: false
-          val indexFile = MusicPlayerEngine.getDefaultIndexCacheFile(appContext)
-          withContext(Dispatchers.IO) {
-            MusicPlayerEngine.loadTrackIndexCacheFromDisk(indexFile)
-          }
-          // Fast pass: uses persisted disk index cache entries for unchanged files without blocking on MediaMetadataRetriever
-          if (allTracks.isEmpty()) {
-            val fastLoaded = MusicPlayerEngine.loadLibraryTracksAsync(
+      BackgroundProcessManager.runTask(
+        context = appContext,
+        taskId = "music_library_indexing",
+        tool = Tool.MUSIC,
+        title = "Indexing music library",
+        detail = "Scanning audio files & metadata...",
+        onCancel = { libraryLoadJob?.cancel() },
+      ) { taskHandle ->
+        val explicitTracks = configuredInitialTracks
+        val additionalDirs = resolveAdditionalCustomFolderDirectories()
+        if (explicitTracks == null) {
+          isLoadingLibrary = allTracks.isEmpty()
+          try {
+            val includeSamples = prefs?.getBoolean(PREF_KEY_MUSIC_INCLUDE_SAMPLES, false) ?: false
+            val indexFile = MusicPlayerEngine.getDefaultIndexCacheFile(appContext)
+            withContext(Dispatchers.IO) {
+              MusicPlayerEngine.loadTrackIndexCacheFromDisk(indexFile)
+            }
+            // Fast pass: uses persisted disk index cache entries for unchanged files without blocking on MediaMetadataRetriever
+            if (allTracks.isEmpty()) {
+              val fastLoaded = MusicPlayerEngine.loadLibraryTracksAsync(
+                initialDirectory = configuredInitialDirectory,
+                includeSamples = includeSamples,
+                inspectMetadataRetriever = false,
+                deferAlbumArt = true,
+                additionalDirectories = additionalDirs,
+                hasFullFilesPermission = fullFilesGranted,
+              )
+              if (fastLoaded.isNotEmpty()) {
+                val fastComputed = withContext(backgroundCoroutineContext) {
+                  computeFullLibraryState(fastLoaded)
+                }
+                applyLoadedLibraryTracks(fastLoaded, fastComputed)
+                isLoadingLibrary = false
+              }
+            }
+            // Full background pass: inspects only new/modified files and saves updated index to disk
+            val loaded = MusicPlayerEngine.loadLibraryTracksAsync(
               initialDirectory = configuredInitialDirectory,
               includeSamples = includeSamples,
-              inspectMetadataRetriever = false,
+              inspectMetadataRetriever = true,
               deferAlbumArt = true,
               additionalDirectories = additionalDirs,
               hasFullFilesPermission = fullFilesGranted,
             )
-            if (fastLoaded.isNotEmpty()) {
-              val fastComputed = withContext(backgroundCoroutineContext) {
-                computeFullLibraryState(fastLoaded)
-              }
-              applyLoadedLibraryTracks(fastLoaded, fastComputed)
-              isLoadingLibrary = false
+            val fullComputed = withContext(backgroundCoroutineContext) {
+              computeFullLibraryState(loaded)
             }
+            applyLoadedLibraryTracks(loaded, fullComputed)
+          } finally {
+            isLoadingLibrary = false
           }
-          // Full background pass: inspects only new/modified files and saves updated index to disk
-          val loaded = MusicPlayerEngine.loadLibraryTracksAsync(
-            initialDirectory = configuredInitialDirectory,
-            includeSamples = includeSamples,
-            inspectMetadataRetriever = true,
-            deferAlbumArt = true,
-            additionalDirectories = additionalDirs,
-            hasFullFilesPermission = fullFilesGranted,
-          )
-          val fullComputed = withContext(backgroundCoroutineContext) {
-            computeFullLibraryState(loaded)
-          }
-          applyLoadedLibraryTracks(loaded, fullComputed)
-        } finally {
-          isLoadingLibrary = false
         }
-      }
-      val tracksToPrefetch = allTracks
-      if (tracksToPrefetch.isNotEmpty()) {
-        try {
-          MusicPlayerEngine.prefetchAlbumArt(tracksToPrefetch, sizePx = 240)
-          val syncedTracks = MusicPlayerEngine.syncTracksWithExtractedPalettes(allTracks)
-          if (syncedTracks !== allTracks) {
-            val syncedComputed = withContext(backgroundCoroutineContext) {
-              computeFullLibraryState(syncedTracks)
-            }
-            applyLoadedLibraryTracks(syncedTracks, syncedComputed)
-            withContext(Dispatchers.IO) {
-              val indexFile = MusicPlayerEngine.getDefaultIndexCacheFile(appContext)
-              MusicPlayerEngine.saveTrackIndexCacheToDisk(
-                cacheFile = indexFile,
-                tracks = syncedTracks.filter { !it.isSampleTrack && it.file != null },
+        val tracksToPrefetch = allTracks
+        if (tracksToPrefetch.isNotEmpty()) {
+          try {
+            taskHandle.update(
+              detail = "Caching album artwork (0 / ${tracksToPrefetch.size})",
+              progress = 0,
+              maxProgress = tracksToPrefetch.size,
+            )
+            MusicPlayerEngine.prefetchAlbumArt(tracksToPrefetch, sizePx = 240) { done, total ->
+              taskHandle.update(
+                detail = "Caching album artwork ($done / $total)",
+                progress = done,
+                maxProgress = total,
               )
             }
-          }
-          if (currentTrack != null) {
-            syncActiveTrackPalette(force = true)
-          }
-        } catch (_: kotlinx.coroutines.CancellationException) {
-          throw kotlinx.coroutines.CancellationException()
-        } catch (_: Throwable) {}
-        startBackgroundLyricsIndexing(allTracks)
+            val syncedTracks = MusicPlayerEngine.syncTracksWithExtractedPalettes(allTracks)
+            if (syncedTracks !== allTracks) {
+              val syncedComputed = withContext(backgroundCoroutineContext) {
+                computeFullLibraryState(syncedTracks)
+              }
+              applyLoadedLibraryTracks(syncedTracks, syncedComputed)
+              withContext(Dispatchers.IO) {
+                val indexFile = MusicPlayerEngine.getDefaultIndexCacheFile(appContext)
+                MusicPlayerEngine.saveTrackIndexCacheToDisk(
+                  cacheFile = indexFile,
+                  tracks = syncedTracks.filter { !it.isSampleTrack && it.file != null },
+                )
+              }
+            }
+            if (currentTrack != null) {
+              syncActiveTrackPalette(force = true)
+            }
+          } catch (_: kotlinx.coroutines.CancellationException) {
+            throw kotlinx.coroutines.CancellationException()
+          } catch (_: Throwable) {}
+          startBackgroundLyricsIndexing(allTracks)
+        }
       }
     }
   }

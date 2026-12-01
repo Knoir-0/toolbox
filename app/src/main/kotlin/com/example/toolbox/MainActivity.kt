@@ -38,6 +38,7 @@ import com.example.toolbox.ui.main.EXTRA_RECIPE_MEAL_TIME
 import com.example.toolbox.ui.main.EXTRA_RECIPE_OPEN_ID
 import com.example.toolbox.ui.main.EXTRA_RECIPE_OPEN_SEARCH
 import com.example.toolbox.ui.main.EXTRA_EXPAND_MUSIC_PLAYER
+import com.example.toolbox.ui.main.EXTRA_COLOR_PICKER_HEX
 import com.example.toolbox.ui.main.EXTRA_INITIAL_FILE_PATH
 import com.example.toolbox.ui.main.EXTRA_NOTES_INITIAL_FILTER_LABEL
 import com.example.toolbox.ui.main.EXTRA_NOTES_INITIAL_FILTER_MODE
@@ -77,6 +78,7 @@ import com.example.toolbox.ui.main.parseRecipeMealTimeName
 import com.example.toolbox.ui.main.parseRecipeOpenId
 import com.example.toolbox.ui.main.parseRecipeOpenSearch
 import com.example.toolbox.ui.main.parseExpandMusicPlayer
+import com.example.toolbox.ui.main.parseColorPickerHex
 import com.example.toolbox.ui.main.parseFolderShortcut
 import com.example.toolbox.ui.main.parseNotesQuickCaptureMode
 import com.example.toolbox.ui.main.parsePlantScheduleMonth
@@ -99,6 +101,7 @@ import com.example.toolbox.ui.tools.CalendarViewMode
 import com.example.toolbox.ui.tools.CameraCaptureMode
 import com.example.toolbox.ui.tools.CameraEngine
 import com.example.toolbox.ui.tools.CameraWidgets
+import com.example.toolbox.ui.tools.ColorPickerEngine
 import com.example.toolbox.ui.tools.CrossToolActions
 import com.example.toolbox.ui.tools.GuitarTunerEngine
 import com.example.toolbox.ui.tools.GuitarTuningPreset
@@ -119,6 +122,7 @@ class MainActivity : ComponentActivity() {
   private val initialFileState = mutableStateOf<File?>(null)
   private val initialFolderState = mutableStateOf<String?>(null)
   private val expandMusicPlayerState = mutableStateOf(false)
+  private val initialColorPickerHexState = mutableStateOf<String?>(null)
 
   private fun parseNotesFilterFromIntent(intent: Intent?): NotesFilter? {
     val mode = intent?.getStringExtra(EXTRA_NOTES_INITIAL_FILTER_MODE)?.trim() ?: return null
@@ -158,6 +162,7 @@ class MainActivity : ComponentActivity() {
     recipeMealTimeName: String? = parseRecipeMealTimeName(intent),
     recipeOpenId: String? = parseRecipeOpenId(intent),
     recipeOpenSearch: Boolean = parseRecipeOpenSearch(intent),
+    colorPickerHex: String? = parseColorPickerHex(intent),
   ) {
     if (expandMusicPlayer) {
       MusicPlayerEngine.requestExpandFullPlayer()
@@ -259,6 +264,9 @@ class MainActivity : ComponentActivity() {
         openCatalogSearch = recipeOpenSearch,
       )
     }
+    if (!colorPickerHex.isNullOrBlank()) {
+      ColorPickerEngine.requestColor(colorPickerHex)
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -310,6 +318,7 @@ class MainActivity : ComponentActivity() {
       recipeOpenSearch
     val hasNotesNavigationExtras = parseNotesFilterFromIntent(intent) != null ||
       !intent?.getStringExtra(EXTRA_NOTES_OPEN_NOTE_ID).isNullOrBlank()
+    val colorPickerHex = parseColorPickerHex(intent)
     val resolvedTool = when {
       parsedFolder != null -> parsedTool ?: Tool.FILES
       expandMusicPlayer -> parsedTool ?: Tool.MUSIC
@@ -323,6 +332,7 @@ class MainActivity : ComponentActivity() {
       hasElementsNavigationExtras -> parsedTool ?: Tool.ELEMENTS
       hasGuitarTunerNavigationExtras -> parsedTool ?: Tool.GUITAR_TUNER
       hasRecipeNavigationExtras -> parsedTool ?: Tool.RECIPES
+      colorPickerHex != null -> parsedTool ?: Tool.COLOR_PICKER
       else -> parsedTool
     }
     if (savedInstanceState == null &&
@@ -357,6 +367,7 @@ class MainActivity : ComponentActivity() {
     initialFileState.value = incomingFile?.takeIf { it.isFile }
     initialFolderState.value = parsedFolder
     expandMusicPlayerState.value = if (savedInstanceState == null) expandMusicPlayer else false
+    initialColorPickerHexState.value = colorPickerHex
     if (savedInstanceState == null) {
       applyIncomingToolActions(
         intent = intent,
@@ -396,6 +407,7 @@ class MainActivity : ComponentActivity() {
       val initialFile by initialFileState
       val initialFolder by initialFolderState
       val expandMusicPlayerInitial by expandMusicPlayerState
+      val initialColorPickerHex by initialColorPickerHexState
 
       LaunchedEffect(standaloneTool, initialFolder) {
         syncStandaloneTaskDescription(
@@ -412,6 +424,7 @@ class MainActivity : ComponentActivity() {
             initialFile = initialFile,
             initialDirectory = initialFolder?.let { File(it) },
             initialExpandMusicPlayer = expandMusicPlayerInitial,
+            initialColorPickerHex = initialColorPickerHex,
             preferencesRepository = preferencesRepository,
           )
         }
@@ -464,6 +477,7 @@ class MainActivity : ComponentActivity() {
       recipeOpenSearch
     val hasNotesNavigationExtras = parseNotesFilterFromIntent(intent) != null ||
       !intent.getStringExtra(EXTRA_NOTES_OPEN_NOTE_ID).isNullOrBlank()
+    val colorPickerHex = parseColorPickerHex(intent)
     val incomingTool = when {
       parsedFolder != null -> parsedTool ?: Tool.FILES
       expandMusicPlayer -> parsedTool ?: Tool.MUSIC
@@ -477,6 +491,7 @@ class MainActivity : ComponentActivity() {
       hasElementsNavigationExtras -> parsedTool ?: Tool.ELEMENTS
       hasGuitarTunerNavigationExtras -> parsedTool ?: Tool.GUITAR_TUNER
       hasRecipeNavigationExtras -> parsedTool ?: Tool.RECIPES
+      colorPickerHex != null -> parsedTool ?: Tool.COLOR_PICKER
       else -> parsedTool
     }
     if ((incomingTool != null || parsedFolder != null) &&
@@ -600,6 +615,9 @@ class MainActivity : ComponentActivity() {
             if (recipeOpenSearch) {
               putExtra(EXTRA_RECIPE_OPEN_SEARCH, true)
             }
+            if (colorPickerHex != null) {
+              putExtra(EXTRA_COLOR_PICKER_HEX, colorPickerHex)
+            }
           }
         }
         startActivity(launchIntent)
@@ -611,6 +629,9 @@ class MainActivity : ComponentActivity() {
     setIntent(intent)
     initialFileState.value = incomingFile?.takeIf { it.isFile }
     expandMusicPlayerState.value = expandMusicPlayer
+    if (colorPickerHex != null) {
+      initialColorPickerHexState.value = colorPickerHex
+    }
     if (parsedFolder != null) {
       initialFolderState.value = parsedFolder
       standaloneToolState.value = parsedTool ?: Tool.FILES
@@ -647,6 +668,9 @@ class MainActivity : ComponentActivity() {
     } else if (hasRecipeNavigationExtras) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool ?: Tool.RECIPES
+    } else if (colorPickerHex != null) {
+      initialFolderState.value = null
+      standaloneToolState.value = parsedTool ?: Tool.COLOR_PICKER
     } else if (parsedTool != null) {
       initialFolderState.value = null
       standaloneToolState.value = parsedTool

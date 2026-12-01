@@ -1913,47 +1913,16 @@ fun CustomRecurrenceDialog(
           .fillMaxSize()
           .statusBarsPadding(),
       ) {
-        // Fixed 68.dp Top Bar matching DESIGN_LANGUAGE.md
-        Surface(
-          color = MaterialTheme.colorScheme.surface,
-          tonalElevation = 1.dp,
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(68.dp),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxSize()
-              .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              modifier = Modifier.weight(1f),
-            ) {
-              IconButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                  .size(36.dp)
-                  .testTag("custom_recurrence_back_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                  contentDescription = "Back",
-                  tint = MaterialTheme.colorScheme.onSurface,
-                )
-              }
-              Text(
-                text = "Custom recurrence",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-
-            TextButton(
+        // Fixed 68.dp Top Bar matching DESIGN_LANGUAGE.md Section 5.1 & 5.2
+        ToolboxTopBar(
+          title = "Custom Recurrence",
+          subtext = editorState.livePreviewLabel,
+          icon = Icons.Default.Repeat,
+          onNavigateBack = onDismiss,
+          backContentDescription = "Back",
+          backButtonTestTag = "custom_recurrence_back_button",
+          actions = {
+            IconButton(
               onClick = {
                 editorState.buildResultRule()?.let { rule ->
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1961,22 +1930,23 @@ fun CustomRecurrenceDialog(
                 }
               },
               enabled = editorState.canConfirm,
-              shape = CircleShape,
-              modifier = Modifier.testTag(confirmButtonTestTag),
+              modifier = Modifier
+                .size(36.dp)
+                .testTag(confirmButtonTestTag),
             ) {
-              Text(
-                text = "Done",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = if (editorState.canConfirm) {
+              Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Done",
+                tint = if (editorState.canConfirm) {
                   MaterialTheme.colorScheme.primary
                 } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                  MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                 },
+                modifier = Modifier.size(20.dp),
               )
             }
-          }
-        }
+          },
+        )
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 

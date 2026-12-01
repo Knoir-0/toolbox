@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.Manifest
@@ -332,10 +334,10 @@ fun Obd2ScannerScreen(
     val subtitleText = if (isConnected) {
       statusMessage
     } else {
-      "Select a paired adapter or tap + to add one"
+      "Select a paired adapter or tap + to add"
     }
     ToolboxTopBar(
-      title = "OBD2 Scanner",
+      title = Tool.OBD2_SCANNER.title,
       subtext = subtitleText,
       icon = Icons.Default.DirectionsCar,
       actions = {
@@ -389,7 +391,7 @@ fun Obd2ScannerScreen(
           isSearchActive = true
         },
         onCloseSearch = { closeSearch() },
-        placeholder = "Search DTC codes (e.g. P0420, P0300) or symptoms...",
+        placeholder = "Search DTC codes or symptoms...",
         searchContentDescription = "Search DTC codes",
         toggleButtonTestTag = "toggle_search_bar_button",
         searchBarTestTag = "toolbar_search_bar",

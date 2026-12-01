@@ -313,6 +313,12 @@ object ColorMath {
         val b = cleaned.substring(4, 6).toIntOrNull(16) ?: return null
         Triple(r, g, b)
       }
+      8 -> {
+        val r = cleaned.substring(2, 4).toIntOrNull(16) ?: return null
+        val g = cleaned.substring(4, 6).toIntOrNull(16) ?: return null
+        val b = cleaned.substring(6, 8).toIntOrNull(16) ?: return null
+        Triple(r, g, b)
+      }
       else -> null
     }
   }
@@ -380,6 +386,39 @@ object ColorMath {
   }
 }
 
+data class ColorPickerNavigationRequest(
+  val sequence: Long,
+  val hexColor: String,
+)
+
+object ColorPickerEngine {
+  private var navigationSequence: Long = 0L
+
+  var pendingNavigation by mutableStateOf<ColorPickerNavigationRequest?>(null)
+    private set
+
+  fun requestColor(hexColor: String) {
+    val parsed = ColorMath.parseHex(hexColor) ?: return
+    val normalized = ColorMath.toHex(parsed.first, parsed.second, parsed.third)
+    navigationSequence += 1L
+    pendingNavigation = ColorPickerNavigationRequest(
+      sequence = navigationSequence,
+      hexColor = normalized,
+    )
+  }
+
+  fun consumeNavigation(sequence: Long) {
+    if (pendingNavigation?.sequence == sequence) {
+      pendingNavigation = null
+    }
+  }
+
+  fun clearNavigationForTesting() {
+    navigationSequence = 0L
+    pendingNavigation = null
+  }
+}
+
 /**
  * The accent color the user picked in system settings (Wallpaper & style).
  *
@@ -416,6 +455,7 @@ fun ColorPickerScreen(
     }
   }
 
+  val pendingNav = ColorPickerEngine.pendingNavigation
   val systemAccentColor = rememberSystemAccentColor()
   val initialRgb = remember(systemAccentColor, initialHexColor) {
     val parsed = initialHexColor?.let { ColorMath.parseHex(it) }
@@ -496,6 +536,18 @@ fun ColorPickerScreen(
         }
       }
     }
+  }
+
+  LaunchedEffect(pendingNav?.sequence) {
+    val nav = pendingNav ?: return@LaunchedEffect
+    ColorMath.parseHex(nav.hexColor)?.let { (pr, pg, pb) ->
+      updateFromRgb(pr, pg, pb)
+      val normalized = ColorMath.toHex(pr, pg, pb)
+      if (!savedPalette.contains(normalized)) {
+        savedPalette.add(0, normalized)
+      }
+    }
+    ColorPickerEngine.consumeNavigation(nav.sequence)
   }
 
   fun copyToClipboard(label: String, text: String) {

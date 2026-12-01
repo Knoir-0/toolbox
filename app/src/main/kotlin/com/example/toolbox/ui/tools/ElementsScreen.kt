@@ -623,7 +623,7 @@ fun ElementsScreen(
               isSearchActive = true
             },
             onCloseSearch = { closeSearch() },
-            placeholder = "Search element name, symbol (Fe, Au), # or scientist...",
+            placeholder = "Search name, symbol, or number...",
             searchContentDescription = "Search elements",
             toggleButtonTestTag = "elements_toggle_search_button",
             searchBarTestTag = "elements_toolbar_search_bar",

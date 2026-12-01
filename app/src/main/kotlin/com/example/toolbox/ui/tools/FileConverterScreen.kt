@@ -207,32 +207,35 @@ fun FileConverterScreen(
         isConverting = true
         lastResult = null
         coroutineScope.launch {
-          val result = convertFileToDocumentUri(
-            context = context,
-            sourceFile = request.sourceFile,
-            sourceFormat = request.sourceFormat,
-            targetFormat = request.targetFormat,
-            defaultStem = request.desiredStem,
-            destinationUri = destinationUri,
-          )
-          isConverting = false
-          lastResult = result
-          val outFile = result.outputFile
-          if (result.success && outFile != null && outFile.exists()) {
-            recentConversions.add(
-              0,
-              ConvertedFileHistoryItem(
-                sourceName = request.sourceFile.name,
-                outputFile = outFile,
-                sourceFormat = result.sourceFormat,
-                targetFormat = result.targetFormat,
-                backendUsed = result.backendUsed,
-                usedFallback = result.usedFallback,
-                sizeBytes = outFile.length(),
-                durationMs = result.durationMs,
-                timestampMs = System.currentTimeMillis(),
-              )
+          try {
+            val result = convertFileToDocumentUri(
+              context = context,
+              sourceFile = request.sourceFile,
+              sourceFormat = request.sourceFormat,
+              targetFormat = request.targetFormat,
+              defaultStem = request.desiredStem,
+              destinationUri = destinationUri,
             )
+            lastResult = result
+            val outFile = result.outputFile
+            if (result.success && outFile != null && outFile.exists()) {
+              recentConversions.add(
+                0,
+                ConvertedFileHistoryItem(
+                  sourceName = request.sourceFile.name,
+                  outputFile = outFile,
+                  sourceFormat = result.sourceFormat,
+                  targetFormat = result.targetFormat,
+                  backendUsed = result.backendUsed,
+                  usedFallback = result.usedFallback,
+                  sizeBytes = outFile.length(),
+                  durationMs = result.durationMs,
+                  timestampMs = System.currentTimeMillis(),
+                )
+              )
+            }
+          } finally {
+            isConverting = false
           }
         }
       }
@@ -272,9 +275,10 @@ fun FileConverterScreen(
     ToolboxTopBar(
       title = "Convert",
       subtext = if (selectedFile != null && sourceFormat != null) {
-        "${sourceFormat!!.displayName} • ${availableRoutes.size} target formats"
+        val formatWord = if (availableRoutes.size == 1) "target format" else "target formats"
+        "${sourceFormat!!.displayName} • ${availableRoutes.size} $formatWord"
       } else {
-        "Offline Native & FFmpeg converter"
+        "Convert images, audio, video & docs"
       },
       icon = Icons.Default.SwapHoriz,
       onNavigateBack = onNavigateBack,
@@ -653,32 +657,35 @@ fun FileConverterScreen(
                     isConverting = true
                     lastResult = null
                     coroutineScope.launch {
-                      val result = FileConverterEngine.convertFile(
-                        context = context,
-                        sourceFile = currentFile,
-                        targetFormat = targetFmt,
-                        outputDir = outputDir,
-                        desiredStem = stem,
-                        sourceFormatOverride = sourceFormat,
-                      )
-                      isConverting = false
-                      lastResult = result
-                      val outFile = result.outputFile
-                      if (result.success && outFile != null && outFile.exists()) {
-                        recentConversions.add(
-                          0,
-                          ConvertedFileHistoryItem(
-                            sourceName = currentFile.name,
-                            outputFile = outFile,
-                            sourceFormat = result.sourceFormat,
-                            targetFormat = result.targetFormat,
-                            backendUsed = result.backendUsed,
-                            usedFallback = result.usedFallback,
-                            sizeBytes = outFile.length(),
-                            durationMs = result.durationMs,
-                            timestampMs = System.currentTimeMillis(),
-                          )
+                      try {
+                        val result = FileConverterEngine.convertFile(
+                          context = context,
+                          sourceFile = currentFile,
+                          targetFormat = targetFmt,
+                          outputDir = outputDir,
+                          desiredStem = stem,
+                          sourceFormatOverride = sourceFormat,
                         )
+                        lastResult = result
+                        val outFile = result.outputFile
+                        if (result.success && outFile != null && outFile.exists()) {
+                          recentConversions.add(
+                            0,
+                            ConvertedFileHistoryItem(
+                              sourceName = currentFile.name,
+                              outputFile = outFile,
+                              sourceFormat = result.sourceFormat,
+                              targetFormat = result.targetFormat,
+                              backendUsed = result.backendUsed,
+                              usedFallback = result.usedFallback,
+                              sizeBytes = outFile.length(),
+                              durationMs = result.durationMs,
+                              timestampMs = System.currentTimeMillis(),
+                            )
+                          )
+                        }
+                      } finally {
+                        isConverting = false
                       }
                     }
                   } else {
@@ -995,7 +1002,7 @@ private fun ConversionCapabilityMapFullScreenView(
   ) {
     ToolboxTopBar(
       title = "Supported Conversions",
-      subtext = "${formats.size} formats across Native, FFmpeg, OCR & Whisper",
+      subtext = "${formats.size} ${if (formats.size == 1) "format" else "formats"} supported offline",
       icon = Icons.Default.Hub,
       onNavigateBack = {
         isSearchActive = false

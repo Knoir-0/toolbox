@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.Manifest
@@ -310,11 +312,11 @@ fun BluetoothRemoteScreen(modifier: Modifier = Modifier) {
         .testTag("bt_remote_screen"),
     ) {
       BluetoothToolToolbar(
-        title = "Bluetooth Remote",
+        title = Tool.BLUETOOTH_REMOTE.title,
         subtitle = if (previewDemoConnected) {
           "Connected • Demo Remote (HID Simulator)"
         } else {
-          "Select a paired device or tap + to add a new one"
+          "Select a paired device or tap + to add"
         },
         icon = Icons.Default.SettingsRemote,
         actions = {
@@ -399,11 +401,11 @@ fun BluetoothRemoteScreen(modifier: Modifier = Modifier) {
       .testTag("bt_remote_screen"),
   ) {
     BluetoothToolToolbar(
-      title = "Bluetooth Remote",
+      title = Tool.BLUETOOTH_REMOTE.title,
       subtitle = if (connectedState != null) {
         "Connected • ${connectedState.device.name}"
       } else {
-        "Select a paired device or tap + to add a new one"
+        "Select a paired device or tap + to add"
       },
       icon = Icons.Default.SettingsRemote,
       actions = {
@@ -521,7 +523,7 @@ internal fun DeviceListContent(
     if (showToolbar) {
       BluetoothToolToolbar(
         title = title,
-        subtitle = "Select a paired device or tap + to add a new one",
+        subtitle = "Select a paired device or tap + to add",
         icon = icon,
       )
     }
@@ -1253,7 +1255,7 @@ internal fun RemoteControlContent(
   ) {
     if (showToolbar) {
       BluetoothToolToolbar(
-        title = "Bluetooth Remote",
+        title = Tool.BLUETOOTH_REMOTE.title,
         subtitle = "Connected • $deviceName",
         icon = Icons.Default.SettingsRemote,
         actions = {

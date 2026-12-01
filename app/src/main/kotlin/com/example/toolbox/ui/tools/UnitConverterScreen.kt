@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.content.res.Configuration
@@ -438,7 +440,7 @@ fun UnitConverterScreen(
       .testTag("unit_converter_screen"),
   ) {
     ToolboxTopBar(
-      title = "Unit Converter",
+      title = Tool.UNIT_CONVERTER.title,
       subtext = "${selectedCategory.label} • ${fromUnit.name} → ${toUnit.name}",
       icon = Icons.Default.Straighten,
       onNavigateBack = onNavigateBack,

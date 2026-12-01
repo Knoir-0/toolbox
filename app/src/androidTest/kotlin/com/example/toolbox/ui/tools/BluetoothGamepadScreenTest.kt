@@ -50,7 +50,7 @@ class BluetoothGamepadScreenTest {
             onConnect = {},
             onCancelConnect = {},
             onDismissMessage = {},
-            title = "Bluetooth Gamepad",
+            title = "Gamepad",
             icon = Icons.Default.SportsEsports,
           )
         }
@@ -58,7 +58,7 @@ class BluetoothGamepadScreenTest {
     }
 
     composeTestRule.onNodeWithTag("bt_device_list").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Bluetooth Gamepad").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Gamepad").assertIsDisplayed()
     composeTestRule.onNodeWithText("Living Room TV").assertIsDisplayed()
     composeTestRule.onNodeWithTag("bt_add_device_fab").assertIsDisplayed()
 
@@ -254,7 +254,7 @@ class BluetoothGamepadScreenTest {
             onConnect = {},
             onCancelConnect = {},
             onDismissMessage = {},
-            title = "Bluetooth Gamepad",
+            title = "Gamepad",
             icon = Icons.Default.SportsEsports,
             onStartDemo = { demoStarted = true },
           )
@@ -262,7 +262,7 @@ class BluetoothGamepadScreenTest {
       }
     }
 
-    composeTestRule.onNodeWithText("Bluetooth Gamepad").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Gamepad").assertIsDisplayed()
     composeTestRule.onNodeWithText("Offline simulator").assertIsDisplayed()
     composeTestRule.onNodeWithText("Demo Gamepad (HID Simulator)").assertIsDisplayed()
     composeTestRule.onNodeWithTag("bt_gamepad_start_demo_button").assertIsDisplayed().performClick()

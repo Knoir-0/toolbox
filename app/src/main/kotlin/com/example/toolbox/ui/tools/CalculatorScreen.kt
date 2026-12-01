@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.graphics.Paint
@@ -579,7 +581,7 @@ fun CalculatorScreen(
     ) {
       // 1. Standard 68.dp Top Toolbar
       ToolboxTopBar(
-        title = "Calculator",
+        title = Tool.CALCULATOR.title,
         subtext = headerSubtext,
         icon = Icons.Default.Calculate,
         onNavigateBack = onNavigateBack,

@@ -151,6 +151,7 @@ class ToolsUnitTest {
   fun colorMath_convertsHexAndRgbAndHsvCorrectly() {
     val parsed = ColorMath.parseHex("#23759B")
     assertEquals(Triple(35, 117, 155), parsed)
+    assertEquals(Triple(35, 117, 155), ColorMath.parseHex("#FF23759B"))
     assertEquals("#23759B", ColorMath.toHex(35, 117, 155))
 
     val hsv = ColorMath.rgbToHsv(255, 0, 0)
@@ -174,6 +175,33 @@ class ToolsUnitTest {
     val complementary = ColorMath.generateHarmony(base, HarmonyMode.COMPLEMENTARY)
     assertEquals(2, complementary.size)
     assertEquals(210f, complementary[1].hue, 0.01f)
+  }
+
+  @Test
+  fun colorPickerEngine_requestsAndConsumesNormalizedColor() {
+    ColorPickerEngine.clearNavigationForTesting()
+    assertEquals(null, ColorPickerEngine.pendingNavigation)
+
+    ColorPickerEngine.requestColor("not-a-color")
+    assertEquals(null, ColorPickerEngine.pendingNavigation)
+
+    ColorPickerEngine.requestColor("ff6b57")
+    val first = ColorPickerEngine.pendingNavigation
+    assertTrue(first != null)
+    assertEquals("#FF6B57", first!!.hexColor)
+
+    ColorPickerEngine.requestColor("#FF10B981")
+    val second = ColorPickerEngine.pendingNavigation
+    assertTrue(second != null)
+    assertEquals("#10B981", second!!.hexColor)
+    assertTrue(second.sequence > first.sequence)
+
+    // Consuming a stale sequence does not clear the newer request
+    ColorPickerEngine.consumeNavigation(first.sequence)
+    assertEquals(second, ColorPickerEngine.pendingNavigation)
+
+    ColorPickerEngine.consumeNavigation(second.sequence)
+    assertEquals(null, ColorPickerEngine.pendingNavigation)
   }
 
   @Test

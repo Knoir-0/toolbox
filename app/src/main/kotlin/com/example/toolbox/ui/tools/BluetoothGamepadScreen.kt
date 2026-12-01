@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.app.Application
@@ -192,11 +194,11 @@ fun BluetoothGamepadScreen(modifier: Modifier = Modifier) {
         .testTag("bt_gamepad_screen"),
     ) {
       BluetoothToolToolbar(
-        title = "Bluetooth Gamepad",
+        title = Tool.BLUETOOTH_GAMEPAD.title,
         subtitle = if (previewDemoConnected) {
           "Connected • Demo Gamepad (HID Simulator)"
         } else {
-          "Select a paired device or tap + to add a new one"
+          "Select a paired device or tap + to add"
         },
         icon = Icons.Default.SportsEsports,
         actions = {
@@ -301,11 +303,11 @@ fun BluetoothGamepadScreen(modifier: Modifier = Modifier) {
       .testTag("bt_gamepad_screen"),
   ) {
     BluetoothToolToolbar(
-      title = "Bluetooth Gamepad",
+      title = Tool.BLUETOOTH_GAMEPAD.title,
       subtitle = if (connectedState != null) {
         "Connected • ${connectedState.device.name}"
       } else {
-        "Select a paired device or tap + to add a new one"
+        "Select a paired device or tap + to add"
       },
       icon = Icons.Default.SportsEsports,
       actions = {
@@ -421,7 +423,7 @@ internal fun GamepadControlContent(
   ) {
     if (showToolbar) {
       BluetoothToolToolbar(
-        title = "Bluetooth Gamepad",
+        title = Tool.BLUETOOTH_GAMEPAD.title,
         subtitle = "Connected • $deviceName",
         icon = Icons.Default.SportsEsports,
         actions = {

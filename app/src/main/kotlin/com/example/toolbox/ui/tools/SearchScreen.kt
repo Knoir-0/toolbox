@@ -217,7 +217,7 @@ fun SearchScreen(
 
   val statusSubtitle = remember(searchQuery, results.size, perToolCounts.size) {
     if (searchQuery.isBlank()) {
-      "Search across all ${Tool.entries.size} tools, live calculators & catalogs"
+      "Search all ${Tool.entries.size} tools, calculators & catalogs"
     } else {
       val toolWord = if (perToolCounts.size == 1) "tool" else "tools"
       val resultWord = if (results.size == 1) "result" else "results"
@@ -295,7 +295,7 @@ fun SearchScreen(
           searchQuery = ""
           selectedToolFilterName = null
         },
-        placeholder = "Search tools, math, units, notes, recipes, DTCs...",
+        placeholder = "Search tools, notes, units, math...",
         searchContentDescription = "Search",
         closeContentDescription = "Close search",
         clearContentDescription = "Clear search query",

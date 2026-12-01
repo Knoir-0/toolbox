@@ -157,6 +157,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import com.example.toolbox.ui.main.Tool
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -685,17 +686,30 @@ fun ArchiveScreen(
           preselectedFilesForZip = emptyList()
           coroutineScope.launch {
             isBusy = true
-            val result = withContext(Dispatchers.IO) {
-              ArchiveEngine.createArchive(
-                sourceFiles = sourceFiles,
-                outputFile = outputFile,
-                format = format,
-                compressionLevel = compressionLevel,
-                password = password,
-                encryptionMethod = encryptionMethod,
-              )
+            val currentJob = coroutineContext[kotlinx.coroutines.Job]
+            val result = try {
+              BackgroundProcessManager.runTask(
+                context = context,
+                taskId = "archive_create_${outputFile.name}_${System.nanoTime()}",
+                tool = Tool.ARCHIVE,
+                title = "Creating archive",
+                detail = "${outputFile.name} (${sourceFiles.size} ${if (sourceFiles.size == 1) "item" else "items"})",
+                onCancel = currentJob?.let { job -> { job.cancel() } },
+              ) {
+                withContext(Dispatchers.IO) {
+                  ArchiveEngine.createArchive(
+                    sourceFiles = sourceFiles,
+                    outputFile = outputFile,
+                    format = format,
+                    compressionLevel = compressionLevel,
+                    password = password,
+                    encryptionMethod = encryptionMethod,
+                  )
+                }
+              }
+            } finally {
+              isBusy = false
             }
-            isBusy = false
             lastOperationBanner = result
             if (result.success && result.outputFile != null) {
               if (!password.isNullOrEmpty()) {
@@ -1471,30 +1485,43 @@ fun ArchiveScreen(
         extractPathsTarget = null
         coroutineScope.launch {
           isBusy = true
-          val result = withContext(Dispatchers.IO) {
-            if (currentExtractTarget.isEmpty()) {
-              ArchiveEngine.extractEntries(
-                archiveFile = archiveInfo.file,
-                selectedArchivePaths = emptySet(),
-                destinationDir = destinationDir,
-                preservePaths = preserveStructure,
-                overwrite = overwriteExisting,
-                extractEntireArchive = true,
-                password = pw,
-              )
-            } else {
-              ArchiveEngine.extractEntries(
-                archiveFile = archiveInfo.file,
-                selectedArchivePaths = currentExtractTarget,
-                destinationDir = destinationDir,
-                preservePaths = preserveStructure,
-                overwrite = overwriteExisting,
-                extractEntireArchive = false,
-                password = pw,
-              )
+          val currentJob = coroutineContext[kotlinx.coroutines.Job]
+          val result = try {
+            BackgroundProcessManager.runTask(
+              context = context,
+              taskId = "archive_extract_${archiveInfo.file.name}_${System.nanoTime()}",
+              tool = Tool.ARCHIVE,
+              title = "Extracting archive",
+              detail = archiveInfo.file.name,
+              onCancel = currentJob?.let { job -> { job.cancel() } },
+            ) {
+              withContext(Dispatchers.IO) {
+                if (currentExtractTarget.isEmpty()) {
+                  ArchiveEngine.extractEntries(
+                    archiveFile = archiveInfo.file,
+                    selectedArchivePaths = emptySet(),
+                    destinationDir = destinationDir,
+                    preservePaths = preserveStructure,
+                    overwrite = overwriteExisting,
+                    extractEntireArchive = true,
+                    password = pw,
+                  )
+                } else {
+                  ArchiveEngine.extractEntries(
+                    archiveFile = archiveInfo.file,
+                    selectedArchivePaths = currentExtractTarget,
+                    destinationDir = destinationDir,
+                    preservePaths = preserveStructure,
+                    overwrite = overwriteExisting,
+                    extractEntireArchive = false,
+                    password = pw,
+                  )
+                }
+              }
             }
+          } finally {
+            isBusy = false
           }
-          isBusy = false
           lastOperationBanner = result
           if (result.passwordRequired || result.invalidPassword) {
             unlockedPasswords = unlockedPasswords - archiveInfo.file.absolutePath
@@ -1707,7 +1734,7 @@ private fun ArchiveInitialTopBar(
 ) {
   ToolboxTopBar(
     title = "Archive",
-    subtext = "Tap + to open or zip files",
+    subtext = "Open an archive or create a new zip",
     icon = Icons.Default.FolderZip,
     onNavigateBack = onNavigateBack,
     backContentDescription = "Back",
@@ -5223,7 +5250,7 @@ private fun ArchiveImagePreviewFullScreenView(
 
   val dimensionsAndSizeSubtext = buildString {
     if (bitmap != null) {
-      append("${bitmap.width} × ${bitmap.height} px • ")
+      append("${bitmap.width}×${bitmap.height} px • ")
     }
     append(FileManagerEngine.formatFileSize(entry.sizeBytes))
   }

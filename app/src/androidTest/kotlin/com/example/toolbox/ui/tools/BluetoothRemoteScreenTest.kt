@@ -518,7 +518,7 @@ class BluetoothRemoteScreenTest {
       }
     }
 
-    composeTestRule.onNodeWithText("Bluetooth Remote").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Remote").assertIsDisplayed()
     composeTestRule.onNodeWithText("Offline simulator").assertIsDisplayed()
     composeTestRule.onNodeWithText("Demo Remote (HID Simulator)").assertIsDisplayed()
     composeTestRule.onNodeWithTag("bt_remote_start_demo_button").assertIsDisplayed().performClick()

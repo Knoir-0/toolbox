@@ -3,55 +3,20 @@ package com.example.toolbox.ui.tools
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import android.net.ssl.SSLSockets
 import android.os.Build
 import android.os.Environment
 import androidx.compose.runtime.Immutable
 import java.io.BufferedReader
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
-import java.math.BigInteger
 import java.net.Inet4Address
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
-import java.security.KeyFactory
-import java.security.KeyPair
-import java.security.KeyPairGenerator
-import java.security.MessageDigest
-import java.security.PrivateKey
-import java.security.SecureRandom
-import java.security.Signature
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
-import java.security.interfaces.RSAPublicKey
-import java.security.spec.PKCS8EncodedKeySpec
-import java.security.spec.X509EncodedKeySpec
 import java.text.SimpleDateFormat
-import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import javax.crypto.AEADBadTagException
-import javax.crypto.Cipher
-import javax.crypto.Mac
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
-import javax.net.ssl.KeyManager
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLEngine
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.X509ExtendedKeyManager
-import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resume
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
@@ -80,8 +45,6 @@ const val PREF_KEY_TERMINAL_ADB_HOST = "terminal_adb_host"
 const val PREF_KEY_TERMINAL_ADB_CONNECT_PORT = "terminal_adb_connect_port"
 const val PREF_KEY_TERMINAL_ADB_PAIR_PORT = "terminal_adb_pair_port"
 const val PREF_KEY_TERMINAL_ADB_PAIRED = "terminal_adb_paired"
-const val PREF_KEY_TERMINAL_RSA_PUBLIC_KEY = "terminal_adb_rsa_pub"
-const val PREF_KEY_TERMINAL_RSA_PRIVATE_KEY = "terminal_adb_rsa_priv"
 const val PREF_KEY_TERMINAL_FONT_SIZE_SP = "terminal_font_size_sp"
 
 const val DEFAULT_TERMINAL_ADB_HOST = "127.0.0.1"
@@ -755,199 +718,8 @@ Choo choo! (You meant 'ls', didn't you?)"""
 }
 
 /**
- * ADB protocol packet framing and 2048-bit RSA Android Public Key encoder for
- * Option 3 ([TerminalBackendMode.WIRELESS_ADB]) loopback connections.
- *
- * Implements the ADB wire protocol (`CNXN`, `AUTH`, `OPEN`, `WRTE`, `OKAY`, `CLSE`, `STLS`)
- * so Toolbox can talk directly to the on-device `adbd` daemon on `127.0.0.1:<port>` without
- * requiring an external PC or third-party app.
- */
-object AdbProtocol {
-  const val CMD_SYNC = 0x434e5953 // "SYNC"
-  const val CMD_CNXN = 0x4e584e43 // "CNXN"
-  const val CMD_AUTH = 0x48545541 // "AUTH"
-  const val CMD_OPEN = 0x4e45504f // "OPEN"
-  const val CMD_OKAY = 0x59414b4f // "OKAY"
-  const val CMD_CLSE = 0x45534c43 // "CLSE"
-  const val CMD_WRTE = 0x45545257 // "WRTE"
-  const val CMD_STLS = 0x534c5453 // "STLS"
-
-  const val VERSION_A_VERSION = 0x01000001
-  const val MAX_PAYLOAD = 1024 * 1024
-  const val STLS_VERSION = 0x01000000
-
-  const val AUTH_TOKEN = 1
-  const val AUTH_SIGNATURE = 2
-  const val AUTH_RSAPUBLICKEY = 3
-
-  private const val ANDROID_PUBKEY_MODULUS_SIZE = 2048 / 8 // 256 bytes
-  private const val ANDROID_PUBKEY_MODULUS_WORDS = ANDROID_PUBKEY_MODULUS_SIZE / 4 // 64 uint32 words
-
-  // Standard PKCS#1 v1.5 SHA-1 DigestInfo prefix used by adbd AUTH_SIGNATURE verification
-  private val SHA1_DIGEST_INFO_PREFIX = byteArrayOf(
-    0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
-    0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
-  )
-
-  /**
-   * Represents a 24-byte ADB message header plus optional payload.
-   */
-  @Immutable
-  data class AdbPacket(
-    val command: Int,
-    val arg0: Int,
-    val arg1: Int,
-    val payload: ByteArray = ByteArray(0),
-  ) {
-    val commandName: String
-      get() = when (command) {
-        CMD_CNXN -> "CNXN"
-        CMD_AUTH -> "AUTH"
-        CMD_OPEN -> "OPEN"
-        CMD_OKAY -> "OKAY"
-        CMD_CLSE -> "CLSE"
-        CMD_WRTE -> "WRTE"
-        CMD_STLS -> "STLS"
-        else -> String(
-          byteArrayOf(
-            (command and 0xFF).toByte(),
-            ((command shr 8) and 0xFF).toByte(),
-            ((command shr 16) and 0xFF).toByte(),
-            ((command shr 24) and 0xFF).toByte(),
-          ),
-          StandardCharsets.US_ASCII,
-        )
-      }
-
-    fun encode(): ByteArray {
-      val checksum = payload.fold(0) { acc, b -> acc + (b.toInt() and 0xFF) }
-      val magic = command xor -1
-      val buffer = ByteBuffer.allocate(24 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
-      buffer.putInt(command)
-      buffer.putInt(arg0)
-      buffer.putInt(arg1)
-      buffer.putInt(payload.size)
-      buffer.putInt(checksum)
-      buffer.putInt(magic)
-      if (payload.isNotEmpty()) {
-        buffer.put(payload)
-      }
-      return buffer.array()
-    }
-
-    companion object {
-      fun decode(headerBytes: ByteArray, payloadBytes: ByteArray): AdbPacket {
-        require(headerBytes.size == 24) { "ADB header must be 24 bytes" }
-        val buf = ByteBuffer.wrap(headerBytes).order(ByteOrder.LITTLE_ENDIAN)
-        val cmd = buf.int
-        val arg0 = buf.int
-        val arg1 = buf.int
-        return AdbPacket(
-          command = cmd,
-          arg0 = arg0,
-          arg1 = arg1,
-          payload = payloadBytes,
-        )
-      }
-    }
-  }
-
-  /**
-   * Reads one ADB packet (24-byte header + payload) from [input], validating that the header
-   * `magic` equals `command xor -1` and that the declared payload length is within
-   * `0..MAX_PAYLOAD`. Throws [java.io.IOException] on a malformed/desynchronized stream instead of
-   * silently clamping and misreading subsequent bytes.
-   */
-  fun readPacket(input: java.io.DataInputStream): AdbPacket {
-    val header = ByteArray(24)
-    input.readFully(header)
-    val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-    val command = buf.int
-    buf.int // arg0
-    buf.int // arg1
-    val payloadLength = buf.int
-    buf.int // checksum (ignored by adbd since protocol version 0x01000001)
-    val magic = buf.int
-    if (magic != (command xor -1)) {
-      throw java.io.IOException(
-        "Invalid ADB packet: magic 0x%08x does not match command 0x%08x".format(magic, command),
-      )
-    }
-    if (payloadLength < 0 || payloadLength > MAX_PAYLOAD) {
-      throw java.io.IOException("Invalid ADB packet payload length: $payloadLength")
-    }
-    val payload = ByteArray(payloadLength)
-    if (payloadLength > 0) {
-      input.readFully(payload)
-    }
-    return AdbPacket.decode(header, payload)
-  }
-
-  /**
-   * Encodes an [RSAPublicKey] into Android's `RSAPublicKey` binary struct format
-   * (`modulus_size_words`, `n0inv`, `modulus[256]`, `rr[256]`, `exponent`) followed by
-   * Base64 encoding and `" toolbox@android\u0000"`.
-   */
-  fun encodeAndroidRsaPublicKey(
-    publicKey: RSAPublicKey,
-    comment: String = "toolbox@android",
-  ): ByteArray {
-    val r32 = BigInteger.ONE.shiftLeft(32)
-    val n = publicKey.modulus
-    val r = BigInteger.ONE.shiftLeft(ANDROID_PUBKEY_MODULUS_SIZE * 8)
-    val rr = r.multiply(r).mod(n)
-    val rem = n.remainder(r32)
-    val n0inv = rem.modInverse(r32).negate().add(r32)
-
-    val modulusWords = IntArray(ANDROID_PUBKEY_MODULUS_WORDS)
-    val rrWords = IntArray(ANDROID_PUBKEY_MODULUS_WORDS)
-    var tempN = n
-    var tempRr = rr
-    for (i in 0 until ANDROID_PUBKEY_MODULUS_WORDS) {
-      val nDivRem = tempN.divideAndRemainder(r32)
-      tempN = nDivRem[0]
-      modulusWords[i] = nDivRem[1].toInt()
-
-      val rrDivRem = tempRr.divideAndRemainder(r32)
-      tempRr = rrDivRem[0]
-      rrWords[i] = rrDivRem[1].toInt()
-    }
-
-    val structBuf = ByteBuffer.allocate(4 + 4 + ANDROID_PUBKEY_MODULUS_SIZE + ANDROID_PUBKEY_MODULUS_SIZE + 4)
-      .order(ByteOrder.LITTLE_ENDIAN)
-    structBuf.putInt(ANDROID_PUBKEY_MODULUS_WORDS)
-    structBuf.putInt(n0inv.toInt())
-    modulusWords.forEach { structBuf.putInt(it) }
-    rrWords.forEach { structBuf.putInt(it) }
-    structBuf.putInt(publicKey.publicExponent.toInt())
-
-    val b64 = Base64.getEncoder().encodeToString(structBuf.array())
-    return "$b64 $comment\u0000".toByteArray(StandardCharsets.UTF_8)
-  }
-
-  /**
-   * Signs the 20-byte SHA-1 token sent by `adbd` during `AUTH_TOKEN` using raw RSA PKCS#1 v1.5.
-   */
-  fun signAdbToken(privateKey: PrivateKey, token: ByteArray): ByteArray {
-    return try {
-      val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
-      cipher.init(Cipher.ENCRYPT_MODE, privateKey)
-      val payload = ByteArray(SHA1_DIGEST_INFO_PREFIX.size + token.size)
-      System.arraycopy(SHA1_DIGEST_INFO_PREFIX, 0, payload, 0, SHA1_DIGEST_INFO_PREFIX.size)
-      System.arraycopy(token, 0, payload, SHA1_DIGEST_INFO_PREFIX.size, token.size)
-      cipher.doFinal(payload)
-    } catch (_: Throwable) {
-      val sig = Signature.getInstance("SHA1withRSA")
-      sig.initSign(privateKey)
-      sig.update(token)
-      sig.sign()
-    }
-  }
-}
-
-/**
  * Persistence repository for Terminal tool preferences, command history, favorites, custom commands,
- * and Wireless ADB RSA keypairs.
+ * and Wireless ADB endpoint settings.
  */
 class TerminalPreferencesRepository(
   private val context: Context? = null,
@@ -963,8 +735,6 @@ class TerminalPreferencesRepository(
   private var inMemoryAdbPairPort = DEFAULT_TERMINAL_PAIR_PORT
   private var inMemoryAdbPaired = false
   private var inMemoryFontSizeSp = DEFAULT_TERMINAL_FONT_SIZE_SP
-  private var cachedKeyPair: KeyPair? = null
-  private var cachedCertificate: X509Certificate? = null
 
   fun loadBackendMode(): TerminalBackendMode {
     val raw = prefs?.getString(PREF_KEY_TERMINAL_BACKEND, null)
@@ -1119,541 +889,6 @@ class TerminalPreferencesRepository(
     prefs?.edit()?.putFloat(PREF_KEY_TERMINAL_FONT_SIZE_SP, coerced)?.apply()
     return coerced
   }
-
-  fun getOrCreateAdbRsaKeyPair(): KeyPair {
-    cachedKeyPair?.let { return it }
-    val pubB64 = prefs?.getString(PREF_KEY_TERMINAL_RSA_PUBLIC_KEY, null)
-    val privB64 = prefs?.getString(PREF_KEY_TERMINAL_RSA_PRIVATE_KEY, null)
-    if (!pubB64.isNullOrBlank() && !privB64.isNullOrBlank()) {
-      try {
-        val kf = KeyFactory.getInstance("RSA")
-        val pub = kf.generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(pubB64)))
-        val priv = kf.generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(privB64)))
-        val kp = KeyPair(pub, priv)
-        cachedKeyPair = kp
-        return kp
-      } catch (_: Throwable) {}
-    }
-    val kpg = KeyPairGenerator.getInstance("RSA")
-    kpg.initialize(2048, SecureRandom())
-    val kp = kpg.generateKeyPair()
-    cachedKeyPair = kp
-    cachedCertificate = null
-    prefs?.edit()
-      ?.putString(PREF_KEY_TERMINAL_RSA_PUBLIC_KEY, Base64.getEncoder().encodeToString(kp.public.encoded))
-      ?.putString(PREF_KEY_TERMINAL_RSA_PRIVATE_KEY, Base64.getEncoder().encodeToString(kp.private.encoded))
-      ?.apply()
-    return kp
-  }
-
-  /**
-   * Returns a self-signed X.509 v3 certificate wrapping [getOrCreateAdbRsaKeyPair], required by
-   * `adbd` (`SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT`) for both TLS 1.3 SPAKE2 pairing
-   * and `STLS` shell connections.
-   */
-  fun getOrCreateAdbCertificate(): X509Certificate {
-    cachedCertificate?.let { return it }
-    val kp = getOrCreateAdbRsaKeyPair()
-    val cert = AdbX509CertificateGenerator.generateSelfSignedCertificate(kp)
-    cachedCertificate = cert
-    return cert
-  }
-}
-
-/**
- * Pure-Kotlin ASN.1 DER builder for a self-signed 2048-bit RSA `SHA256withRSA` X.509 v3
- * certificate (`CN=Toolbox ADB, O=Android`). Avoids external BouncyCastle dependencies while
- * satisfying BoringSSL / Conscrypt / JSSE mutual TLS 1.3 (`adbd_tls_verify_cert`).
- */
-internal object AdbX509CertificateGenerator {
-
-  // OID 1.2.840.113549.1.1.11 (sha256WithRSAEncryption) + NULL parameters
-  private val SHA256_WITH_RSA_ALG_ID = byteArrayOf(
-    0x30, 0x0d,
-    0x06, 0x09, 0x2a, 0x86.toByte(), 0x48, 0x86.toByte(), 0xf7.toByte(), 0x0d, 0x01, 0x01, 0x0b,
-    0x05, 0x00,
-  )
-
-  fun generateSelfSignedCertificate(
-    keyPair: KeyPair,
-    commonName: String = "Toolbox ADB",
-  ): X509Certificate {
-    val spkiBytes = keyPair.public.encoded
-    val keyDigest = MessageDigest.getInstance("SHA-256").digest(spkiBytes)
-    val serial = BigInteger(1, keyDigest.copyOfRange(0, 16)).setBit(126)
-
-    val versionExplicit = derTlv(0xA0, derTlv(0x02, byteArrayOf(0x02))) // v3 (2)
-    val serialInt = derTlv(0x02, serial.toByteArray())
-    val nameSeq = buildDistinguishedName(commonName = commonName, organization = "Android")
-    val validitySeq = derTlv(
-      0x30,
-      derTlv(0x17, "240101000000Z".toByteArray(StandardCharsets.US_ASCII)) +
-        derTlv(0x18, "20991231235959Z".toByteArray(StandardCharsets.US_ASCII)),
-    )
-    val extensionsExplicit = buildV3Extensions()
-
-    val tbsBody = versionExplicit +
-      serialInt +
-      SHA256_WITH_RSA_ALG_ID +
-      nameSeq +
-      validitySeq +
-      nameSeq +
-      spkiBytes +
-      extensionsExplicit
-    val tbsCert = derTlv(0x30, tbsBody)
-
-    val signature = Signature.getInstance("SHA256withRSA").run {
-      initSign(keyPair.private)
-      update(tbsCert)
-      sign()
-    }
-    val sigBitString = derTlv(0x03, byteArrayOf(0x00) + signature)
-    val certDer = derTlv(0x30, tbsCert + SHA256_WITH_RSA_ALG_ID + sigBitString)
-
-    val cf = CertificateFactory.getInstance("X.509")
-    return cf.generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
-  }
-
-  private fun buildDistinguishedName(commonName: String, organization: String): ByteArray {
-    // O = 2.5.4.10 (55 04 0A), CN = 2.5.4.3 (55 04 03)
-    val orgAttr = derTlv(
-      0x31,
-      derTlv(
-        0x30,
-        byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x0a) +
-          derTlv(0x0c, organization.toByteArray(StandardCharsets.UTF_8)),
-      ),
-    )
-    val cnAttr = derTlv(
-      0x31,
-      derTlv(
-        0x30,
-        byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x03) +
-          derTlv(0x0c, commonName.toByteArray(StandardCharsets.UTF_8)),
-      ),
-    )
-    return derTlv(0x30, orgAttr + cnAttr)
-  }
-
-  private fun buildV3Extensions(): ByteArray {
-    // BasicConstraints (2.5.29.19): cA = FALSE (empty SEQUENCE)
-    val basicConstraints = derTlv(
-      0x30,
-      byteArrayOf(0x06, 0x03, 0x55, 0x1d, 0x13) +
-        derTlv(0x04, byteArrayOf(0x30, 0x00)),
-    )
-    // KeyUsage (2.5.29.15): digitalSignature (bit 0) | keyEncipherment (bit 2) -> 0xA0 (5 unused bits)
-    val keyUsage = derTlv(
-      0x30,
-      byteArrayOf(0x06, 0x03, 0x55, 0x1d, 0x0f) +
-        derTlv(0x04, byteArrayOf(0x03, 0x02, 0x05, 0xa0.toByte())),
-    )
-    // ExtKeyUsage (2.5.29.37): serverAuth (1.3.6.1.5.5.7.3.1) + clientAuth (1.3.6.1.5.5.7.3.2)
-    val serverAuthOid = byteArrayOf(0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01)
-    val clientAuthOid = byteArrayOf(0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02)
-    val extKeyUsage = derTlv(
-      0x30,
-      byteArrayOf(0x06, 0x03, 0x55, 0x1d, 0x25) +
-        derTlv(0x04, derTlv(0x30, serverAuthOid + clientAuthOid)),
-    )
-    return derTlv(0xA3, derTlv(0x30, basicConstraints + keyUsage + extKeyUsage))
-  }
-
-  private fun derTlv(tag: Int, value: ByteArray): ByteArray {
-    val lenBytes = derLength(value.size)
-    val out = ByteArray(1 + lenBytes.size + value.size)
-    out[0] = tag.toByte()
-    System.arraycopy(lenBytes, 0, out, 1, lenBytes.size)
-    System.arraycopy(value, 0, out, 1 + lenBytes.size, value.size)
-    return out
-  }
-
-  private fun derLength(length: Int): ByteArray = when {
-    length < 0x80 -> byteArrayOf(length.toByte())
-    length <= 0xFF -> byteArrayOf(0x81.toByte(), length.toByte())
-    length <= 0xFFFF -> byteArrayOf(
-      0x82.toByte(),
-      (length ushr 8).toByte(),
-      (length and 0xFF).toByte(),
-    )
-    else -> byteArrayOf(
-      0x83.toByte(),
-      (length ushr 16).toByte(),
-      (length ushr 8).toByte(),
-      (length and 0xFF).toByte(),
-    )
-  }
-}
-
-/**
- * Pure-Kotlin implementation of BoringSSL's Ed25519 SPAKE2 (`crypto/curve25519/spake25519.cc`)
- * as parameterized by AOSP's `packages/modules/adb/pairing_auth/pairing_auth.cpp`.
- */
-internal class AdbSpake2(
-  val role: Role = Role.CLIENT,
-  private val myName: ByteArray = if (role == Role.CLIENT) CLIENT_NAME_BYTES else SERVER_NAME_BYTES,
-  private val theirName: ByteArray = if (role == Role.CLIENT) SERVER_NAME_BYTES else CLIENT_NAME_BYTES,
-) {
-  enum class Role {
-    CLIENT, // spake2_role_alice
-    SERVER, // spake2_role_bob
-  }
-
-  data class EdPoint(
-    val x: BigInteger,
-    val y: BigInteger,
-    val z: BigInteger,
-    val t: BigInteger,
-  ) {
-    fun toAffine(): Pair<BigInteger, BigInteger> {
-      val zInv = z.modInverse(P)
-      return Pair(x.multiply(zInv).mod(P), y.multiply(zInv).mod(P))
-    }
-  }
-
-  companion object {
-    const val MSG_SIZE = 32
-    const val KEY_SIZE = 64
-
-    // In AOSP pairing_auth.cpp, sizeof(kClientName) and sizeof(kServerName) include the trailing NUL byte.
-    val CLIENT_NAME_BYTES: ByteArray = "adb pair client\u0000".toByteArray(StandardCharsets.US_ASCII)
-    val SERVER_NAME_BYTES: ByteArray = "adb pair server\u0000".toByteArray(StandardCharsets.US_ASCII)
-
-    // Field prime p = 2^255 - 19
-    val P: BigInteger = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
-
-    // Twisted Edwards curve constant d = -121665 / 121666 mod p
-    val D: BigInteger = P.subtract(BigInteger.valueOf(121665))
-      .multiply(BigInteger.valueOf(121666).modInverse(P))
-      .mod(P)
-    private val TWO_D: BigInteger = D.shiftLeft(1).mod(P)
-
-    // Subgroup order L = 2^252 + 27742317777372353535851937790883648493
-    val L: BigInteger = BigInteger.ONE.shiftLeft(252)
-      .add(BigInteger("27742317777372353535851937790883648493"))
-
-    // sqrt(-1) mod p = 2^((p - 1) / 4) mod p
-    private val SQRT_M1: BigInteger = BigInteger.TWO.modPow(
-      P.subtract(BigInteger.ONE).shiftRight(2),
-      P,
-    )
-
-    private val NEUTRAL = EdPoint(BigInteger.ZERO, BigInteger.ONE, BigInteger.ONE, BigInteger.ZERO)
-
-    // Ed25519 base point B (y = 4/5 mod p, even x)
-    val B: EdPoint = run {
-      val by = BigInteger.valueOf(4).multiply(BigInteger.valueOf(5).modInverse(P)).mod(P)
-      decodePoint(encodeLittleEndian32(by)) ?: error("Failed to initialize Ed25519 base point B")
-    }
-
-    // BoringSSL spake25519.cc generator points M (Alice mask) and N (Bob mask)
-    const val M_ENCODED_HEX = "5ada7e4bf6ddd9adb6626d32131c6b5c51a1e347a3478f53cfcf441b88eed12e"
-    const val N_ENCODED_HEX = "10e3df0ae37d8e7a99b5fe74b44672103dbddcbd06af680d71329a11693bc778"
-
-    val M: EdPoint = decodePoint(hexToBytes(M_ENCODED_HEX))
-      ?: error("Failed to decode BoringSSL SPAKE2 point M")
-    val N: EdPoint = decodePoint(hexToBytes(N_ENCODED_HEX))
-      ?: error("Failed to decode BoringSSL SPAKE2 point N")
-
-    internal fun hexToBytes(hex: String): ByteArray {
-      require(hex.length % 2 == 0)
-      return ByteArray(hex.length / 2) { idx ->
-        hex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
-      }
-    }
-
-    internal fun fromLittleEndianUnsigned(bytes: ByteArray): BigInteger =
-      BigInteger(1, bytes.reversedArray())
-
-    internal fun encodeLittleEndian32(value: BigInteger): ByteArray {
-      val be = value.toByteArray()
-      val out = ByteArray(32)
-      for (i in be.indices) {
-        val leIndex = be.lastIndex - i
-        if (leIndex in 0..31) {
-          out[leIndex] = be[i]
-        }
-      }
-      return out
-    }
-
-    fun encodePoint(pt: EdPoint): ByteArray {
-      val (x, y) = pt.toAffine()
-      val out = encodeLittleEndian32(y)
-      if (x.testBit(0)) {
-        out[31] = (out[31].toInt() or 0x80).toByte()
-      }
-      return out
-    }
-
-    fun decodePoint(bytes: ByteArray): EdPoint? {
-      if (bytes.size != 32) return null
-      val xSign = (bytes[31].toInt() ushr 7) and 1
-      val yBytes = bytes.copyOf()
-      yBytes[31] = (yBytes[31].toInt() and 0x7F).toByte()
-      val y = fromLittleEndianUnsigned(yBytes)
-      if (y >= P) return null
-
-      val y2 = y.multiply(y).mod(P)
-      val u = y2.subtract(BigInteger.ONE).mod(P)
-      val v = D.multiply(y2).add(BigInteger.ONE).mod(P)
-
-      // x = u * v^3 * (u * v^7)^((p - 5) / 8) mod p
-      val v3 = v.modPow(BigInteger.valueOf(3), P)
-      val v7 = v3.multiply(v3).mod(P).multiply(v).mod(P)
-      val uv7 = u.multiply(v7).mod(P)
-      var x = u.multiply(v3).mod(P)
-        .multiply(uv7.modPow(P.subtract(BigInteger.valueOf(5)).shiftRight(3), P))
-        .mod(P)
-
-      val vx2 = v.multiply(x).mod(P).multiply(x).mod(P)
-      if (vx2 != u) {
-        val negU = P.subtract(u).mod(P)
-        if (vx2 == negU) {
-          x = x.multiply(SQRT_M1).mod(P)
-        } else {
-          return null
-        }
-      }
-
-      if (x == BigInteger.ZERO && xSign == 1) {
-        return null
-      }
-      if ((if (x.testBit(0)) 1 else 0) != xSign) {
-        x = P.subtract(x)
-      }
-      return EdPoint(x, y, BigInteger.ONE, x.multiply(y).mod(P))
-    }
-
-    // Complete Hisil-Wong-Carter-Dawson unified addition on a = -1 twisted Edwards curve
-    fun addPoints(p1: EdPoint, p2: EdPoint): EdPoint {
-      val a = p1.y.subtract(p1.x).multiply(p2.y.subtract(p2.x)).mod(P)
-      val b = p1.y.add(p1.x).multiply(p2.y.add(p2.x)).mod(P)
-      val c = p1.t.multiply(TWO_D).mod(P).multiply(p2.t).mod(P)
-      val d = p1.z.multiply(p2.z).shiftLeft(1).mod(P)
-      val e = b.subtract(a).mod(P)
-      val f = d.subtract(c).mod(P)
-      val g = d.add(c).mod(P)
-      val h = b.add(a).mod(P)
-      val x3 = e.multiply(f).mod(P)
-      val y3 = g.multiply(h).mod(P)
-      val t3 = e.multiply(h).mod(P)
-      val z3 = f.multiply(g).mod(P)
-      return EdPoint(x3, y3, z3, t3)
-    }
-
-    fun negatePoint(pt: EdPoint): EdPoint = EdPoint(
-      x = P.subtract(pt.x).mod(P),
-      y = pt.y,
-      z = pt.z,
-      t = P.subtract(pt.t).mod(P),
-    )
-
-    fun scalarMult(base: EdPoint, scalar: BigInteger): EdPoint {
-      if (scalar.signum() == 0) return NEUTRAL
-      var result = NEUTRAL
-      var addend = base
-      val bitLen = scalar.bitLength()
-      for (i in 0 until bitLen) {
-        if (scalar.testBit(i)) {
-          result = addPoints(result, addend)
-        }
-        addend = addPoints(addend, addend)
-      }
-      return result
-    }
-  }
-
-  private var privateScalar: BigInteger = BigInteger.ZERO
-  private var passwordScalar: BigInteger = BigInteger.ZERO
-  private var passwordHash: ByteArray = ByteArray(0)
-  private var myMsg: ByteArray = ByteArray(0)
-  private var state: Int = 0 // 0 = init, 1 = msg_generated, 2 = key_generated
-
-  fun generateMessage(
-    password: ByteArray,
-    random: SecureRandom = SecureRandom(),
-  ): ByteArray {
-    check(state == 0) { "SPAKE2 message already generated" }
-    require(password.isNotEmpty()) { "SPAKE2 password must be non-empty" }
-
-    val privateTmp = ByteArray(64)
-    random.nextBytes(privateTmp)
-    // Reduce 64-byte random scalar mod L, then multiply by cofactor 8 (left_shift_3)
-    privateScalar = fromLittleEndianUnsigned(privateTmp).mod(L).shiftLeft(3)
-    val pPoint = scalarMult(B, privateScalar)
-
-    passwordHash = MessageDigest.getInstance("SHA-512").digest(password)
-    var pwScalar = fromLittleEndianUnsigned(passwordHash).mod(L)
-
-    // BoringSSL cofactor-clearing adjustment: add multiples of odd subgroup order L so
-    // (pwScalar & 7) == 0 without changing pwScalar mod L.
-    if (pwScalar.testBit(0)) pwScalar = pwScalar.add(L)
-    if (pwScalar.testBit(1)) pwScalar = pwScalar.add(L.shiftLeft(1))
-    if (pwScalar.testBit(2)) pwScalar = pwScalar.add(L.shiftLeft(2))
-    passwordScalar = pwScalar
-
-    val maskPoint = scalarMult(if (role == Role.CLIENT) M else N, passwordScalar)
-    val pStar = addPoints(pPoint, maskPoint)
-    myMsg = encodePoint(pStar)
-    state = 1
-    return myMsg.copyOf()
-  }
-
-  fun processMessage(theirMsg: ByteArray): ByteArray? {
-    if (state != 1 || theirMsg.size != MSG_SIZE) return null
-    val qStar = decodePoint(theirMsg) ?: return null
-
-    val peersMask = scalarMult(if (role == Role.CLIENT) N else M, passwordScalar)
-    val qExt = addPoints(qStar, negatePoint(peersMask))
-    val dhShared = scalarMult(qExt, privateScalar)
-    val dhSharedEncoded = encodePoint(dhShared)
-
-    val sha = MessageDigest.getInstance("SHA-512")
-    fun updateWithLengthPrefix(data: ByteArray) {
-      val lenLe = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(data.size.toLong()).array()
-      sha.update(lenLe)
-      sha.update(data)
-    }
-
-    if (role == Role.CLIENT) {
-      updateWithLengthPrefix(myName)
-      updateWithLengthPrefix(theirName)
-      updateWithLengthPrefix(myMsg)
-      updateWithLengthPrefix(theirMsg)
-    } else {
-      updateWithLengthPrefix(theirName)
-      updateWithLengthPrefix(myName)
-      updateWithLengthPrefix(theirMsg)
-      updateWithLengthPrefix(myMsg)
-    }
-    updateWithLengthPrefix(dhSharedEncoded)
-    updateWithLengthPrefix(passwordHash)
-
-    state = 2
-    return sha.digest()
-  }
-}
-
-/**
- * HKDF-SHA256 + AES-128-GCM cipher matching AOSP `packages/modules/adb/pairing_auth/aes_128_gcm.cpp`.
- */
-internal class AdbPairingCipher(
-  spake2KeyMaterial: ByteArray,
-) {
-  companion object {
-    private const val AES_KEY_SIZE = 16
-    private const val GCM_NONCE_SIZE = 12
-    private const val GCM_TAG_BITS = 128
-
-    // In aes_128_gcm.cpp: sizeof(info) - 1 (32 ASCII bytes, NO trailing NUL)
-    private val HKDF_INFO = "adb pairing_auth aes-128-gcm key".toByteArray(StandardCharsets.US_ASCII)
-
-    internal fun hkdfSha256(
-      ikm: ByteArray,
-      info: ByteArray = HKDF_INFO,
-      outLen: Int = AES_KEY_SIZE,
-    ): ByteArray {
-      require(ikm.isNotEmpty()) { "HKDF input key material must be non-empty" }
-      require(outLen in 1..32) { "Single-block HKDF output length must be 1..32" }
-      val mac = Mac.getInstance("HmacSHA256")
-      // RFC 5869 Extract with zero-filled salt when salt is omitted
-      mac.init(SecretKeySpec(ByteArray(32), "HmacSHA256"))
-      val prk = mac.doFinal(ikm)
-      // RFC 5869 Expand (counter = 0x01)
-      mac.init(SecretKeySpec(prk, "HmacSHA256"))
-      mac.update(info)
-      mac.update(0x01.toByte())
-      return mac.doFinal().copyOf(outLen)
-    }
-  }
-
-  private val secretKey = SecretKeySpec(hkdfSha256(spake2KeyMaterial), "AES")
-  private var encSequence: Long = 0L
-  private var decSequence: Long = 0L
-
-  fun encrypt(plaintext: ByteArray): ByteArray {
-    val nonce = ByteArray(GCM_NONCE_SIZE)
-    ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putLong(0, encSequence)
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, nonce))
-    val out = cipher.doFinal(plaintext)
-    encSequence++
-    return out
-  }
-
-  fun decrypt(ciphertext: ByteArray): ByteArray {
-    val nonce = ByteArray(GCM_NONCE_SIZE)
-    ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putLong(0, decSequence)
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, nonce))
-    val out = cipher.doFinal(ciphertext)
-    decSequence++
-    return out
-  }
-}
-
-/**
- * Packet framing & `PeerInfo` encoder for Android 11+ Wireless Debugging pairing
- * (`packages/modules/adb/pairing_connection/pairing_connection.cpp`).
- */
-internal object AdbPairingProtocol {
-  const val HEADER_VERSION: Byte = 1
-  const val TYPE_SPAKE2_MSG: Byte = 0
-  const val TYPE_PEER_INFO: Byte = 1
-
-  const val PEER_INFO_SIZE = 8192
-  const val MAX_PAYLOAD_SIZE = PEER_INFO_SIZE * 2
-  const val PEER_INFO_TYPE_RSA_PUB_KEY: Byte = 0
-  const val PEER_INFO_TYPE_DEVICE_GUID: Byte = 1
-
-  // In tls_connection.cpp: sizeof(kExportedKeyLabel) includes the trailing NUL byte ("adb-label\0")
-  const val EXPORTED_KEY_LABEL = "adb-label\u0000"
-  const val EXPORTED_KEY_SIZE = 64
-
-  fun buildRsaPeerInfo(
-    publicKey: RSAPublicKey,
-    comment: String = "toolbox@android",
-  ): ByteArray {
-    val out = ByteArray(PEER_INFO_SIZE)
-    out[0] = PEER_INFO_TYPE_RSA_PUB_KEY
-    val pubKeyBytes = AdbProtocol.encodeAndroidRsaPublicKey(publicKey, comment)
-    val copyLen = pubKeyBytes.size.coerceAtMost(PEER_INFO_SIZE - 1)
-    System.arraycopy(pubKeyBytes, 0, out, 1, copyLen)
-    return out
-  }
-
-  fun writePacket(out: DataOutputStream, type: Byte, payload: ByteArray) {
-    val header = ByteBuffer.allocate(6).order(ByteOrder.BIG_ENDIAN)
-      .put(HEADER_VERSION)
-      .put(type)
-      .putInt(payload.size)
-      .array()
-    out.write(header)
-    out.write(payload)
-    out.flush()
-  }
-
-  fun readPacket(input: DataInputStream): Pair<Byte, ByteArray> {
-    val header = ByteArray(6)
-    input.readFully(header)
-    val buf = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
-    val version = buf.get()
-    if (version != HEADER_VERSION) {
-      throw IOException("Unsupported ADB PairingPacketHeader version: $version")
-    }
-    val type = buf.get()
-    if (type != TYPE_SPAKE2_MSG && type != TYPE_PEER_INFO) {
-      throw IOException("Unknown ADB PairingPacket type: $type")
-    }
-    val payloadSize = buf.int
-    if (payloadSize <= 0 || payloadSize > MAX_PAYLOAD_SIZE) {
-      throw IOException("Invalid ADB PairingPacket payload size: $payloadSize")
-    }
-    val payload = ByteArray(payloadSize)
-    input.readFully(payload)
-    return type to payload
-  }
 }
 
 /**
@@ -1675,97 +910,127 @@ internal fun parseHostPortInput(rawHost: String, fallbackPort: Int): Pair<String
   return trimmed to fallbackPort
 }
 
-internal fun defaultExportTlsKeyingMaterial(sslSocket: SSLSocket, length: Int): ByteArray {
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    if (runCatching { SSLSockets.isSupportedSocket(sslSocket) }.getOrDefault(false)) {
-      SSLSockets.exportKeyingMaterial(sslSocket, AdbPairingProtocol.EXPORTED_KEY_LABEL, null, length)
-        ?.let { return it }
-    }
-  }
-
-  // Fallback for Android 11 (API 30 Conscrypt) or standalone Conscrypt / JDK 25+ providers
-  for (conscryptClass in listOf("com.android.org.conscrypt.Conscrypt", "org.conscrypt.Conscrypt")) {
-    val exported = runCatching {
-      val cls = Class.forName(conscryptClass)
-      val method = cls.getMethod(
-        "exportKeyingMaterial",
-        SSLSocket::class.java,
-        String::class.java,
-        ByteArray::class.java,
-        Int::class.javaPrimitiveType,
-      )
-      method.invoke(null, sslSocket, AdbPairingProtocol.EXPORTED_KEY_LABEL, null, length) as? ByteArray
-    }.getOrNull()
-    if (exported != null && exported.size == length) return exported
-  }
-
-  val socketExported = runCatching {
-    val method = sslSocket.javaClass.getMethod(
-      "exportKeyingMaterial",
-      String::class.java,
-      ByteArray::class.java,
-      Int::class.javaPrimitiveType,
-    )
-    method.invoke(sslSocket, AdbPairingProtocol.EXPORTED_KEY_LABEL, null, length) as? ByteArray
-  }.getOrNull()
-  if (socketExported != null && socketExported.size == length) return socketExported
-
-  val sessionExported = runCatching {
-    val session = sslSocket.session
-    val method = session.javaClass.getMethod(
-      "exportKeyingMaterialData",
-      String::class.java,
-      ByteArray::class.java,
-      Int::class.javaPrimitiveType,
-    )
-    method.invoke(session, AdbPairingProtocol.EXPORTED_KEY_LABEL, null, length) as? ByteArray
-  }.getOrNull()
-  if (sessionExported != null && sessionExported.size == length) return sessionExported
-
-  throw IllegalStateException("TLS 1.3 keying material exporter unavailable on this SSLSocket provider")
+/**
+ * Captured output from invoking the bundled `adb` binary (`libadb.so`).
+ */
+data class AdbCommandOutput(
+  val stdout: String,
+  val stderr: String,
+  val exitCode: Int,
+  val timedOut: Boolean = false,
+) {
+  val combinedOutput: String
+    get() = listOf(stdout.trim(), stderr.trim()).filter { it.isNotEmpty() }.joinToString("\n")
 }
 
 /**
- * Executes shell commands and completes SPAKE2 + TLS 1.3 Wireless Debugging pairing directly
- * against Android's on-device `adbd` daemon (Option 3: Wireless ADB / Local ADB daemon) without
- * requiring an external `adb` binary.
+ * Locates Toolbox's bundled `arm64-v8a` `adb` executable (`libadb.so` extracted by Android into
+ * `applicationInfo.nativeLibraryDir`) and configures its isolated environment (`HOME` for persistent
+ * `.android/adbkey`, `TMPDIR`, and dedicated server port `5039`).
  */
-class WirelessAdbClient(
-  private val repository: TerminalPreferencesRepository,
-  private val fallbackHostProvider: () -> String? = { null },
-  private val keyingMaterialExporter: (SSLSocket, Int) -> ByteArray = ::defaultExportTlsKeyingMaterial,
-) {
+object BundledAdbBinary {
+  const val LIB_FILE_NAME = "libadb.so"
+  const val ADB_SERVER_PORT = 5039
+  private const val ADB_HOME_DIR_NAME = "adb_home"
 
-  companion object {
-    private const val CONNECT_TIMEOUT_MS = 4500
-    private const val READ_TIMEOUT_MS = 15000
-    private const val LOCAL_STREAM_ID = 1
-    private const val PWD_SENTINEL = "__TOOLBOX_PWD_MARKER__"
-    private const val EXIT_SENTINEL = "__TOOLBOX_EXIT_MARKER__"
+  fun resolveBinary(context: Context?): File? {
+    val nativeLibDir = context?.applicationInfo?.nativeLibraryDir
+    if (!nativeLibDir.isNullOrBlank()) {
+      val bundled = File(nativeLibDir, LIB_FILE_NAME)
+      if (bundled.exists() && bundled.isFile) {
+        return bundled
+      }
+    }
+    return null
   }
 
-  /**
-   * Verifies connectivity and completes the ADB `CNXN` + `AUTH` / `STLS` handshake with
-   * `[host]:[port]`, running `id` to confirm `uid=2000(shell)` privileges.
-   */
-  suspend fun testConnection(
-    host: String,
-    port: Int,
-  ): Result<String> = withContext(Dispatchers.IO) {
-    runCatching {
-      val (resolvedHost, resolvedPort) = parseHostPortInput(host, port)
-      val output = executeSingleShellCommand(
-        host = resolvedHost,
-        port = resolvedPort,
-        shellCommand = "id",
-      )
-      output.trim().ifEmpty { "uid=2000(shell)" }
+  fun ensureAdbHomeDir(context: Context?): File {
+    val base = context?.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+    return File(base, ADB_HOME_DIR_NAME).apply {
+      mkdirs()
+      File(this, ".android").mkdirs()
     }
   }
 
+  fun ensureTempDir(context: Context?): File {
+    val dir = context?.cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+    dir.mkdirs()
+    return dir
+  }
+
+  fun buildEnvironment(context: Context?): Map<String, String> {
+    val homeDir = ensureAdbHomeDir(context)
+    val tmpDir = ensureTempDir(context)
+    return mapOf(
+      "HOME" to homeDir.absolutePath,
+      "ANDROID_USER_HOME" to homeDir.absolutePath,
+      "ANDROID_SDK_HOME" to homeDir.absolutePath,
+      "TMPDIR" to tmpDir.absolutePath,
+      "ANDROID_ADB_SERVER_PORT" to ADB_SERVER_PORT.toString(),
+      "ADB_MDNS" to "0",
+      "ADB_MDNS_OPENSCREEN" to "0",
+    )
+  }
+}
+
+/**
+ * Executes Wireless Debugging pairing (`adb pair`), connection (`adb connect`), and shell commands
+ * (`adb -s <target> shell ...`) using the bundled native `adb` binary (`libadb.so`).
+ */
+class WirelessAdbClient(
+  private val context: Context? = null,
+  private val repository: TerminalPreferencesRepository,
+  private val fallbackHostProvider: () -> String? = { null },
+  private val processRunner: (
+    (args: List<String>, timeoutMs: Long, onProcessStarted: ((Process) -> Unit)?) -> AdbCommandOutput
+  )? = null,
+) {
+
+  companion object {
+    private const val PAIR_TIMEOUT_MS = 15_000L
+    private const val CONNECT_TIMEOUT_MS = 10_000L
+    private const val VERIFY_TIMEOUT_MS = 10_000L
+    private const val COMMAND_TIMEOUT_MS = 30_000L
+    private const val DISCONNECT_TIMEOUT_MS = 5_000L
+    private const val PWD_SENTINEL = "__TOOLBOX_PWD_MARKER__"
+    private const val EXIT_SENTINEL = "__TOOLBOX_EXIT_MARKER__"
+
+    internal fun isPairSuccess(output: AdbCommandOutput): Boolean {
+      if (output.timedOut || output.exitCode != 0) return false
+      val lower = output.combinedOutput.lowercase(Locale.US)
+      return lower.contains("successfully paired")
+    }
+
+    internal fun isConnectSuccess(output: AdbCommandOutput): Boolean {
+      if (output.timedOut || output.exitCode != 0) return false
+      val lower = output.combinedOutput.lowercase(Locale.US)
+      val mentionsConnected = lower.contains("connected to") || lower.contains("already connected to")
+      val mentionsFailure = lower.contains("failed to connect") ||
+        lower.contains("cannot connect") ||
+        lower.contains("unable to connect") ||
+        lower.contains("connection refused") ||
+        lower.contains("bad port")
+      return mentionsConnected && !mentionsFailure
+    }
+
+    private fun isTransportUnreachableError(message: String): Boolean {
+      val lower = message.lowercase(Locale.US)
+      return lower.contains("connection refused") ||
+        lower.contains("unable to connect") ||
+        lower.contains("cannot connect") ||
+        lower.contains("failed to connect") ||
+        lower.contains("timed out") ||
+        lower.contains("no route to host") ||
+        lower.contains("network is unreachable")
+    }
+  }
+
+  @Volatile
+  private var lastConnectedSerial: String? = null
+
   /**
-   * Pairs with Android 11+ Wireless Debugging on `[host]:[pairPort]` using the user's 6-digit
-   * pairing code via AOSP's native TLS 1.3 + BoringSSL SPAKE2 + AES-128-GCM `PeerInfo` protocol.
+   * Pairs with Android 11+ Wireless Debugging on `[host]:[pairPort]` using the bundled `adb pair`
+   * command and the user's 6-digit pairing code.
    */
   suspend fun pairWithCode(
     host: String,
@@ -1778,135 +1043,74 @@ class WirelessAdbClient(
       require(sanitizedCode.length in 6..16) { "Enter the 6-digit Wireless Debugging pairing code" }
       require(effectivePairPort in 1..65535) { "Enter a valid Wireless Debugging pairing port (1–65535)" }
 
-      val keyPair = repository.getOrCreateAdbRsaKeyPair()
-      val clientCert = repository.getOrCreateAdbCertificate()
-      val rsaPubKey = keyPair.public as RSAPublicKey
-
-      val (rawSocket, connectedHost) = connectSocketWithFallback(cleanHost, effectivePairPort)
-      rawSocket.soTimeout = READ_TIMEOUT_MS
-
-      try {
-        val sslSocket = upgradeSocketToTls(
-          rawSocket = rawSocket,
-          host = connectedHost,
-          port = effectivePairPort,
-          keyPair = keyPair,
-          certificate = clientCert,
-        )
-        try {
-          val exportedKey = keyingMaterialExporter(sslSocket, AdbPairingProtocol.EXPORTED_KEY_SIZE)
-          val codeBytes = sanitizedCode.toByteArray(StandardCharsets.UTF_8)
-          val fullPassword = ByteArray(codeBytes.size + exportedKey.size)
-          System.arraycopy(codeBytes, 0, fullPassword, 0, codeBytes.size)
-          System.arraycopy(exportedKey, 0, fullPassword, codeBytes.size, exportedKey.size)
-
-          val tlsIn = DataInputStream(sslSocket.inputStream)
-          val tlsOut = DataOutputStream(sslSocket.outputStream)
-
-          // Phase 1: SPAKE2 message exchange
-          val spake = AdbSpake2(AdbSpake2.Role.CLIENT)
-          val ourSpakeMsg = spake.generateMessage(fullPassword)
-          AdbPairingProtocol.writePacket(tlsOut, AdbPairingProtocol.TYPE_SPAKE2_MSG, ourSpakeMsg)
-
-          val (spakeReplyType, theirSpakeMsg) = try {
-            AdbPairingProtocol.readPacket(tlsIn)
-          } catch (eof: EOFException) {
-            throw IllegalStateException(
-              "Pairing session closed by $connectedHost:$effectivePairPort during SPAKE2 handshake. " +
-                "Re-open 'Pair device with pairing code' and try again.",
-              eof,
-            )
-          }
-          if (spakeReplyType != AdbPairingProtocol.TYPE_SPAKE2_MSG) {
-            error("Unexpected packet type during SPAKE2 handshake: $spakeReplyType")
-          }
-          val sharedSecret = spake.processMessage(theirSpakeMsg)
-            ?: error("Invalid SPAKE2 curve point received from $connectedHost:$effectivePairPort")
-
-          // Phase 2: Encrypted 8192-byte PeerInfo (ADB_RSA_PUB_KEY) exchange over AES-128-GCM
-          val cipher = AdbPairingCipher(sharedSecret)
-          val ourPeerInfo = AdbPairingProtocol.buildRsaPeerInfo(rsaPubKey)
-          val encryptedPeerInfo = cipher.encrypt(ourPeerInfo)
-          AdbPairingProtocol.writePacket(tlsOut, AdbPairingProtocol.TYPE_PEER_INFO, encryptedPeerInfo)
-
-          val (peerInfoType, encryptedServerPeerInfo) = try {
-            AdbPairingProtocol.readPacket(tlsIn)
-          } catch (eof: EOFException) {
-            throw IllegalStateException(
-              "Pairing code rejected by $connectedHost:$effectivePairPort. " +
-                "Verify the 6-digit Wi-Fi pairing code and active pairing port.",
-              eof,
-            )
-          }
-          if (peerInfoType != AdbPairingProtocol.TYPE_PEER_INFO) {
-            error("Unexpected packet type waiting for PeerInfo: $peerInfoType")
-          }
-          val serverPeerInfo = try {
-            cipher.decrypt(encryptedServerPeerInfo)
-          } catch (badTag: AEADBadTagException) {
-            throw IllegalStateException(
-              "Pairing code mismatch on $connectedHost:$effectivePairPort. " +
-                "Verify the 6-digit Wi-Fi pairing code and try again.",
-              badTag,
-            )
-          }
-          if (serverPeerInfo.size != AdbPairingProtocol.PEER_INFO_SIZE) {
-            error("Unexpected decrypted PeerInfo size: ${serverPeerInfo.size}")
-          }
-
+      val candidates = candidateHosts(cleanHost)
+      var lastErrorMessage: String? = null
+      for (candidate in candidates) {
+        val target = "$candidate:$effectivePairPort"
+        val res = runAdb(listOf("pair", target, sanitizedCode), PAIR_TIMEOUT_MS)
+        if (isPairSuccess(res)) {
           repository.saveAdbConfig(
-            host = connectedHost,
+            host = candidate,
             pairPort = effectivePairPort,
             isPaired = true,
           )
-          "Successfully paired with $connectedHost:$effectivePairPort"
-        } finally {
-          runCatching { sslSocket.close() }
+          return@runCatching res.combinedOutput.ifBlank { "Successfully paired with $target" }
         }
-      } finally {
-        runCatching { rawSocket.close() }
+        val detail = res.combinedOutput.ifBlank {
+          if (res.timedOut) "Timed out pairing with $target" else "Pairing failed on $target (exit ${res.exitCode})"
+        }
+        lastErrorMessage = detail
+        // If adbd was reachable and rejected the code/protocol, fail immediately without trying other hosts.
+        if (!res.timedOut && !isTransportUnreachableError(detail)) {
+          throw IllegalStateException(detail)
+        }
       }
+      throw IllegalStateException(
+        lastErrorMessage ?: "Unable to pair with $cleanHost:$effectivePairPort",
+      )
     }
   }
 
   /**
-   * Connects to `[host]:[port]`, automatically falling back to `127.0.0.1` (if a LAN IP is
-   * blocked by VPN/routing) or to an mDNS-discovered local interface IP (if loopback isn't bound).
+   * Connects to `[host]:[port]` using `adb connect` and verifies shell access via `id`.
    */
-  private fun connectSocketWithFallback(host: String, port: Int): Pair<Socket, String> {
-    val candidates = buildList {
-      add(host)
-      if (host != DEFAULT_TERMINAL_ADB_HOST) {
-        add(DEFAULT_TERMINAL_ADB_HOST)
+  suspend fun testConnection(
+    host: String,
+    port: Int,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val (resolvedHost, resolvedPort) = parseHostPortInput(host, port)
+      val serial = connectWithFallback(resolvedHost, resolvedPort)
+      val idRes = runAdb(listOf("-s", serial, "shell", "id"), VERIFY_TIMEOUT_MS)
+      val combined = idRes.combinedOutput
+      val lower = combined.lowercase(Locale.US)
+      if (idRes.timedOut) {
+        throw IOException("Timed out verifying ADB shell on $serial")
       }
-      val discoveredHost = fallbackHostProvider()?.trim()
-      if (!discoveredHost.isNullOrEmpty() && discoveredHost !in this) {
-        add(discoveredHost)
+      if (idRes.exitCode != 0 || lower.contains("unauthorized") || lower.contains("offline")) {
+        val hint = if (lower.contains("unauthorized")) {
+          "Device $serial is unauthorized. Pair first under '2. Pair Code' or accept the debugging prompt."
+        } else {
+          combined.ifBlank { "ADB shell verification failed on $serial (exit ${idRes.exitCode})" }
+        }
+        throw IllegalStateException(hint)
       }
+      lastConnectedSerial = serial
+      idRes.stdout.trim().ifEmpty { "uid=2000(shell)" }
     }
-    var lastError: Throwable? = null
-    for (candidate in candidates) {
-      val sock = Socket()
-      try {
-        sock.connect(InetSocketAddress(candidate, port), CONNECT_TIMEOUT_MS)
-        return sock to candidate
-      } catch (err: Throwable) {
-        runCatching { sock.close() }
-        if (lastError == null) lastError = err
-      }
-    }
-    throw lastError ?: IOException("Unable to connect to $host:$port")
   }
 
   /**
-   * Runs [command] inside `adbd` (`shell:`) starting in [workingDirectory], capturing stdout,
-   * exit code, and updated working directory.
+   * Runs [command] inside `adbd` via `adb -s <serial> shell` starting in [workingDirectory],
+   * capturing stdout, stderr, exit code, and updated working directory.
    */
   suspend fun executeCommand(
     host: String,
     port: Int,
     command: String,
     workingDirectory: String,
+    timeoutMs: Long = COMMAND_TIMEOUT_MS,
+    onProcessStarted: ((Process) -> Unit)? = null,
   ): Result<TerminalCommandResult> = withContext(Dispatchers.IO) {
     val startMs = System.currentTimeMillis()
     runCatching {
@@ -1916,17 +1120,49 @@ class WirelessAdbClient(
         append(shellEscapeSingleQuoted(workingDirectory))
         append(" 2>/dev/null || cd /; ")
         append(command)
-        append("\n__tb_ec=$?; echo \"\"; echo \"")
+        append("\n__tb_ec=$?; printf '\\n")
         append(EXIT_SENTINEL)
-        append("\$__tb_ec\"; pwd | sed 's/^/")
+        append("%s\\n' \"\$__tb_ec\"; printf '")
         append(PWD_SENTINEL)
-        append("/'")
+        append("%s\\n' \"\$(pwd)\"")
       }
-      val rawOutput = executeSingleShellCommand(resolvedHost, resolvedPort, wrapped)
+
+      var targetSerial = lastConnectedSerial?.takeIf { it.endsWith(":$resolvedPort") }
+        ?: connectWithFallback(resolvedHost, resolvedPort)
+
+      var execRes = runAdb(listOf("-s", targetSerial, "shell", wrapped), timeoutMs, onProcessStarted)
+      if (!execRes.timedOut && execRes.exitCode != 0 && shouldReconnectAfterFailure(execRes)) {
+        targetSerial = connectWithFallback(resolvedHost, resolvedPort)
+        execRes = runAdb(listOf("-s", targetSerial, "shell", wrapped), timeoutMs, onProcessStarted)
+      }
+
+      if (execRes.timedOut) {
+        val parsed = parseWrappedShellOutput(
+          command = command,
+          rawStdout = execRes.stdout,
+          rawStderr = execRes.stderr,
+          fallbackWorkingDir = workingDirectory,
+          durationMs = System.currentTimeMillis() - startMs,
+          backendMode = TerminalBackendMode.WIRELESS_ADB,
+        )
+        val timeoutMsg = "Command timed out after ${timeoutMs / 1000.0}s and was terminated."
+        return@runCatching parsed.copy(
+          stderr = if (parsed.stderr.isEmpty()) timeoutMsg else "${parsed.stderr}\n$timeoutMsg",
+          exitCode = TerminalController.TIMEOUT_EXIT_CODE,
+          updatedWorkingDirectory = workingDirectory,
+        )
+      }
+
+      if (execRes.exitCode != 0 && !execRes.stdout.contains(EXIT_SENTINEL)) {
+        val detail = execRes.combinedOutput.ifBlank { "ADB shell error (exit ${execRes.exitCode})" }
+        throw IOException(detail)
+      }
+
+      lastConnectedSerial = targetSerial
       parseWrappedShellOutput(
         command = command,
-        rawStdout = rawOutput,
-        rawStderr = "",
+        rawStdout = execRes.stdout,
+        rawStderr = execRes.stderr,
         fallbackWorkingDir = workingDirectory,
         durationMs = System.currentTimeMillis() - startMs,
         backendMode = TerminalBackendMode.WIRELESS_ADB,
@@ -1934,199 +1170,126 @@ class WirelessAdbClient(
     }
   }
 
-  private fun executeSingleShellCommand(
-    host: String,
-    port: Int,
-    shellCommand: String,
-  ): String {
-    val keyPair = repository.getOrCreateAdbRsaKeyPair()
-    val clientCert = repository.getOrCreateAdbCertificate()
-    val rsaPubKey = keyPair.public as RSAPublicKey
+  /**
+   * Disconnects the active Wireless ADB target from the bundled `adb` server.
+   */
+  suspend fun disconnect(host: String, port: Int): Unit = withContext(Dispatchers.IO) {
+    val target = lastConnectedSerial ?: "$host:$port"
+    lastConnectedSerial = null
+    runCatching { runAdb(listOf("disconnect", target), DISCONNECT_TIMEOUT_MS) }
+  }
 
-    val (connectedSocket, connectedHost) = connectSocketWithFallback(host, port)
-    var socket: Socket = connectedSocket
-    socket.soTimeout = READ_TIMEOUT_MS
+  private fun shouldReconnectAfterFailure(output: AdbCommandOutput): Boolean {
+    val lower = output.combinedOutput.lowercase(Locale.US)
+    return lower.contains("not found") ||
+      lower.contains("offline") ||
+      lower.contains("no devices") ||
+      lower.contains("closed")
+  }
 
-    try {
-      var input = DataInputStream(socket.getInputStream())
-      var output = DataOutputStream(socket.getOutputStream())
+  private fun candidateHosts(host: String): List<String> = buildList {
+    add(host)
+    if (host != DEFAULT_TERMINAL_ADB_HOST) {
+      add(DEFAULT_TERMINAL_ADB_HOST)
+    }
+    val discoveredHost = fallbackHostProvider()?.trim()
+    if (!discoveredHost.isNullOrEmpty() && discoveredHost !in this) {
+      add(discoveredHost)
+    }
+  }
 
-      // Send CNXN
-      val banner = "host::features=shell_v2,cmd,stat_v2,ls_v2,fixed_push_mkdir,apex,abb,fixed_push_symlink_timestamp,abb_exec,remount_shell,track_app,sendrecv_v2,sendrecv_v2_brotli,sendrecv_v2_lz4,sendrecv_v2_zstd,sendrecv_v2_dry_run_send\u0000"
-        .toByteArray(StandardCharsets.UTF_8)
-      val cnxn = AdbProtocol.AdbPacket(
-        command = AdbProtocol.CMD_CNXN,
-        arg0 = AdbProtocol.VERSION_A_VERSION,
-        arg1 = AdbProtocol.MAX_PAYLOAD,
-        payload = banner,
+  private fun connectWithFallback(host: String, port: Int): String {
+    val candidates = candidateHosts(host)
+    var lastError: String? = null
+    for (candidate in candidates) {
+      val target = "$candidate:$port"
+      val res = runAdb(listOf("connect", target), CONNECT_TIMEOUT_MS)
+      if (isConnectSuccess(res)) {
+        lastConnectedSerial = target
+        return target
+      }
+      lastError = res.combinedOutput.ifBlank {
+        if (res.timedOut) "Timed out connecting to $target" else "Could not connect to $target"
+      }
+    }
+    throw IOException(lastError ?: "Unable to connect to $host:$port")
+  }
+
+  private fun runAdb(
+    args: List<String>,
+    timeoutMs: Long,
+    onProcessStarted: ((Process) -> Unit)? = null,
+  ): AdbCommandOutput {
+    processRunner?.let { return it(args, timeoutMs, onProcessStarted) }
+
+    val binary = BundledAdbBinary.resolveBinary(context)
+      ?: throw IllegalStateException(
+        "Bundled adb binary (${BundledAdbBinary.LIB_FILE_NAME}) is unavailable on this device ABI.",
       )
-      writePacket(output, cnxn)
 
-      var response = readPacket(input)
+    val pb = ProcessBuilder(listOf(binary.absolutePath) + args)
+    pb.directory(BundledAdbBinary.ensureAdbHomeDir(context))
+    pb.environment().putAll(BundledAdbBinary.buildEnvironment(context))
 
-      // Handle STLS (TLS upgrade required on Android 11+ Wireless Debugging)
-      if (response.command == AdbProtocol.CMD_STLS) {
-        val stlsReply = AdbProtocol.AdbPacket(
-          command = AdbProtocol.CMD_STLS,
-          arg0 = AdbProtocol.STLS_VERSION,
-          arg1 = 0,
-        )
-        writePacket(output, stlsReply)
-        socket = upgradeSocketToTls(socket, connectedHost, port, keyPair, clientCert)
-        input = DataInputStream(socket.getInputStream())
-        output = DataOutputStream(socket.getOutputStream())
-        response = readPacket(input)
-      }
+    val process = pb.start()
+    onProcessStarted?.invoke(process)
+    runCatching { process.outputStream.close() }
 
-      // Handle AUTH_TOKEN challenge if adbd requests legacy TCP RSA authentication (e.g. port 5555)
-      if (response.command == AdbProtocol.CMD_AUTH && response.arg0 == AdbProtocol.AUTH_TOKEN) {
-        val signature = AdbProtocol.signAdbToken(keyPair.private, response.payload)
-        val authSig = AdbProtocol.AdbPacket(
-          command = AdbProtocol.CMD_AUTH,
-          arg0 = AdbProtocol.AUTH_SIGNATURE,
-          arg1 = 0,
-          payload = signature,
-        )
-        writePacket(output, authSig)
-        response = readPacket(input)
+    val stdoutBuilder = StringBuffer()
+    val stderrBuilder = StringBuffer()
 
-        if (response.command == AdbProtocol.CMD_AUTH && response.arg0 == AdbProtocol.AUTH_TOKEN) {
-          // Signature wasn't recognized yet -> send our public key so user can authorize prompt
-          val pubKeyPayload = AdbProtocol.encodeAndroidRsaPublicKey(rsaPubKey)
-          val authPub = AdbProtocol.AdbPacket(
-            command = AdbProtocol.CMD_AUTH,
-            arg0 = AdbProtocol.AUTH_RSAPUBLICKEY,
-            arg1 = 0,
-            payload = pubKeyPayload,
-          )
-          writePacket(output, authPub)
-          response = readPacket(input)
-        }
-      }
-
-      if (response.command != AdbProtocol.CMD_CNXN) {
-        error("Unexpected ADB handshake response: ${response.commandName}")
-      }
-
-      // Open shell:<command> stream
-      val openPayload = "shell:$shellCommand\u0000".toByteArray(StandardCharsets.UTF_8)
-      val openPacket = AdbProtocol.AdbPacket(
-        command = AdbProtocol.CMD_OPEN,
-        arg0 = LOCAL_STREAM_ID,
-        arg1 = 0,
-        payload = openPayload,
-      )
-      writePacket(output, openPacket)
-
-      val streamBuffer = ByteArrayOutputStream()
-      var remoteStreamId = 0
-
-      while (true) {
-        val pkt = try {
-          readPacket(input)
-        } catch (_: EOFException) {
-          break
-        }
-        when (pkt.command) {
-          AdbProtocol.CMD_OKAY -> {
-            if (pkt.arg0 != 0) remoteStreamId = pkt.arg0
-          }
-          AdbProtocol.CMD_WRTE -> {
-            remoteStreamId = pkt.arg0
-            if (pkt.payload.isNotEmpty()) {
-              streamBuffer.write(pkt.payload)
+    fun startReader(stream: java.io.InputStream, sink: StringBuffer, name: String): Thread =
+      Thread({
+        runCatching {
+          BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+            var line: String?
+            while (reader.readLine().also { line = it } != null) {
+              synchronized(sink) {
+                if (sink.isNotEmpty()) sink.append('\n')
+                sink.append(line)
+              }
             }
-            val okay = AdbProtocol.AdbPacket(
-              command = AdbProtocol.CMD_OKAY,
-              arg0 = LOCAL_STREAM_ID,
-              arg1 = remoteStreamId,
-            )
-            writePacket(output, okay)
           }
-          AdbProtocol.CMD_CLSE -> {
-            val clse = AdbProtocol.AdbPacket(
-              command = AdbProtocol.CMD_CLSE,
-              arg0 = LOCAL_STREAM_ID,
-              arg1 = remoteStreamId,
-            )
-            runCatching { writePacket(output, clse) }
-            break
-          }
-          else -> break
         }
+      }, name).apply {
+        isDaemon = true
+        start()
       }
 
-      return streamBuffer.toString(StandardCharsets.UTF_8.name())
-    } finally {
-      runCatching { socket.close() }
-    }
-  }
+    val stdoutThread = startReader(process.inputStream, stdoutBuilder, "toolbox-adb-stdout")
+    val stderrThread = startReader(process.errorStream, stderrBuilder, "toolbox-adb-stderr")
 
-  private fun upgradeSocketToTls(
-    rawSocket: Socket,
-    host: String,
-    port: Int,
-    keyPair: KeyPair,
-    certificate: X509Certificate,
-  ): SSLSocket {
-    val trustAll = arrayOf<X509TrustManager>(
-      object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-      },
-    )
-    val certChain = arrayOf(certificate)
-    val keyManagers = arrayOf<KeyManager>(
-      object : X509ExtendedKeyManager() {
-        override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String> =
-          arrayOf("adb-client")
-        override fun chooseClientAlias(
-          keyType: Array<out String>?,
-          issuers: Array<out java.security.Principal>?,
-          socket: Socket?,
-        ): String = "adb-client"
-        override fun chooseEngineClientAlias(
-          keyType: Array<out String>?,
-          issuers: Array<out java.security.Principal>?,
-          engine: SSLEngine?,
-        ): String = "adb-client"
-        override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String> =
-          emptyArray()
-        override fun chooseServerAlias(
-          keyType: String?,
-          issuers: Array<out java.security.Principal>?,
-          socket: Socket?,
-        ): String? = null
-        override fun getCertificateChain(alias: String?): Array<X509Certificate> = certChain
-        override fun getPrivateKey(alias: String?): PrivateKey = keyPair.private
-      },
-    )
-    val sslContext = SSLContext.getInstance("TLSv1.3")
-    sslContext.init(keyManagers, trustAll, SecureRandom())
-    val sslSocket = sslContext.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket
-    sslSocket.useClientMode = true
-    if ("TLSv1.3" in sslSocket.supportedProtocols) {
-      sslSocket.enabledProtocols = arrayOf("TLSv1.3")
+    val finished = try {
+      process.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      runCatching { process.destroyForcibly() }
+      Thread.currentThread().interrupt()
+      false
     }
-    try {
-      sslSocket.startHandshake()
-    } catch (sslErr: javax.net.ssl.SSLHandshakeException) {
-      throw IllegalStateException(
-        "TLS 1.3 authentication rejected by $host:$port. Pair this device first under '2. Pair Code'.",
-        sslErr,
+
+    if (!finished) {
+      runCatching { process.destroyForcibly() }
+      runCatching { process.waitFor(2, TimeUnit.SECONDS) }
+      runCatching { stdoutThread.join(500) }
+      runCatching { stderrThread.join(500) }
+      return AdbCommandOutput(
+        stdout = synchronized(stdoutBuilder) { stdoutBuilder.toString() },
+        stderr = synchronized(stderrBuilder) { stderrBuilder.toString() },
+        exitCode = TerminalController.TIMEOUT_EXIT_CODE,
+        timedOut = true,
       )
     }
-    return sslSocket
-  }
 
-  private fun writePacket(out: DataOutputStream, packet: AdbProtocol.AdbPacket) {
-    out.write(packet.encode())
-    out.flush()
-  }
+    runCatching { stdoutThread.join(2000) }
+    runCatching { stderrThread.join(2000) }
 
-  private fun readPacket(input: DataInputStream): AdbProtocol.AdbPacket =
-    AdbProtocol.readPacket(input)
+    return AdbCommandOutput(
+      stdout = synchronized(stdoutBuilder) { stdoutBuilder.toString() },
+      stderr = synchronized(stderrBuilder) { stderrBuilder.toString() },
+      exitCode = process.exitValue(),
+      timedOut = false,
+    )
+  }
 }
 
 internal fun shellEscapeSingleQuoted(value: String): String {
@@ -2211,6 +1374,7 @@ class TerminalController(
   private val executionMutex = Mutex()
   private val nsdResolveMutex = Mutex()
   private val wirelessAdbClient = WirelessAdbClient(
+    context = context,
     repository = repository,
     fallbackHostProvider = {
       _discoveredEndpoints.value.firstOrNull { it.host != DEFAULT_TERMINAL_ADB_HOST }?.host
@@ -2617,8 +1781,13 @@ class TerminalController(
   }
 
   fun disconnectWirelessAdb() {
+    val host = _adbHost.value
+    val port = _adbConnectPort.value
     _adbConnectionState.value = AdbConnectionState.DISCONNECTED
     _adbStatusMessage.value = "Disconnected from Wireless ADB"
+    scope.launch {
+      wirelessAdbClient.disconnect(host, port)
+    }
     appendOutput(
       TerminalOutputEntry(
         kind = TerminalLineKind.STATUS,
@@ -3007,6 +2176,13 @@ class TerminalController(
       val currentPath = env["PATH"] ?: "/system/bin:/system/xbin"
       env["PATH"] = "$nativeLibDir:$currentPath:/sbin:/vendor/bin"
     }
+    BundledAdbBinary.resolveBinary(context)?.let { adbBin ->
+      env["ADB"] = adbBin.absolutePath
+      env["TMPDIR"] = BundledAdbBinary.ensureTempDir(context).absolutePath
+      env["ANDROID_ADB_SERVER_PORT"] = BundledAdbBinary.ADB_SERVER_PORT.toString()
+      env["ADB_MDNS"] = "0"
+      env["ADB_MDNS_OPENSCREEN"] = "0"
+    }
   }
 
   private fun handleBuiltInMetaCommand(
@@ -3139,8 +2315,19 @@ class TerminalController(
 
     // `cd`, `cd ~` and `cd ~/x` are resolved natively by the shell through $HOME (set below),
     // so the user's command is passed through verbatim (compound commands stay intact).
+    // If Toolbox's bundled `libadb.so` is present, expose `adb` as a shell function sharing the
+    // same persistent `adb_home` keys and server port as Wireless ADB.
     // Sentinel markers use only shell builtins (printf/pwd) so a user-modified PATH can't break them.
+    val bundledAdb = BundledAdbBinary.resolveBinary(context)
     val wrappedScript = buildString {
+      if (bundledAdb != null) {
+        val adbHome = shellEscapeSingleQuoted(BundledAdbBinary.ensureAdbHomeDir(context).absolutePath)
+        val adbTmp = shellEscapeSingleQuoted(BundledAdbBinary.ensureTempDir(context).absolutePath)
+        val adbPath = shellEscapeSingleQuoted(bundledAdb.absolutePath)
+        append("adb() { HOME=$adbHome ANDROID_USER_HOME=$adbHome ANDROID_SDK_HOME=$adbHome TMPDIR=$adbTmp ")
+        append("ANDROID_ADB_SERVER_PORT=${BundledAdbBinary.ADB_SERVER_PORT} ADB_MDNS=0 ADB_MDNS_OPENSCREEN=0 ")
+        append("$adbPath \"\$@\"; }; ")
+      }
       append("cd ")
       append(shellEscapeSingleQuoted(workingDirectory))
       append(" 2>/dev/null || cd /; ")
@@ -3249,6 +2436,8 @@ class TerminalController(
       port = port,
       command = command,
       workingDirectory = workingDirectory,
+      timeoutMs = localCommandTimeoutMs,
+      onProcessStarted = { activeProcess = it },
     )
     return adbResult.fold(
       onSuccess = { res ->

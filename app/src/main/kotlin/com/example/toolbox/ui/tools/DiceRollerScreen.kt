@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.content.Context
@@ -243,7 +245,7 @@ data class DiceRollResult(
 
 const val DICE_JAIL_CONSECUTIVE_NAT_1_THRESHOLD = 2
 const val DICE_JAIL_BADGE_TEXT = "🔒 SENT TO DICE JAIL · 2× NAT 1!"
-const val DICE_JAIL_SUBTEXT = "🔒 Dice Jail! Two consecutive Nat 1s — this cursed d20 has been quarantined"
+const val DICE_JAIL_SUBTEXT = "🔒 Dice Jail! Two Nat 1s — d20 quarantined"
 
 /**
  * Counts how many consecutive Natural 1 rolls (`1d20` resulting in a kept `1`) appear at the head
@@ -615,8 +617,8 @@ internal fun DiceRollerScreen(
       .testTag("dice_roller_screen"),
   ) {
     ToolboxTopBar(
-      title = "Dice Roller",
-      subtext = if (diceJailed) DICE_JAIL_SUBTEXT else "Polyhedral dice & SRD 5.2 spell/weapon roller",
+      title = Tool.DICE_ROLLER.title,
+      subtext = if (diceJailed) DICE_JAIL_SUBTEXT else "Polyhedral dice & SRD 5.2 roller",
       icon = Icons.Default.Casino,
       modifier = Modifier.testTag("dice_roller_top_bar"),
       searchState = ToolboxTopBarSearchState(
@@ -625,7 +627,7 @@ internal fun DiceRollerScreen(
         onQueryChange = { searchQuery = it },
         onOpenSearch = { isSearchActive = true },
         onCloseSearch = { closeSearch() },
-        placeholder = "Search SRD 5.2 spells & weapons (e.g. Fireball, Longsword)...",
+        placeholder = "Search SRD 5.2 spells & weapons...",
         searchContentDescription = "Search",
         closeContentDescription = "Close search",
         clearContentDescription = "Clear search",

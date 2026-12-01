@@ -1236,22 +1236,27 @@ fun GalleryScreen(
       indexedTotalCount = 0
       return@LaunchedEffect
     }
-    GalleryEngine.indexPhotosInBackground(
-      photos = allGalleryPhotos,
-      cacheFile = indexCacheFile,
-      onProgress = { indexedCount, totalToIndex, snapshot ->
-        photoIndexMap = snapshot
-        if (totalToIndex > 0 && indexedCount < totalToIndex) {
-          isIndexingPhotos = true
-          indexedProgressCount = indexedCount
-          indexedTotalCount = totalToIndex
-        } else {
-          isIndexingPhotos = false
-          indexedProgressCount = totalToIndex
-          indexedTotalCount = totalToIndex
-        }
-      },
-    )
+    try {
+      GalleryEngine.indexPhotosInBackground(
+        photos = allGalleryPhotos,
+        cacheFile = indexCacheFile,
+        context = context,
+        onProgress = { indexedCount, totalToIndex, snapshot ->
+          photoIndexMap = snapshot
+          if (totalToIndex > 0 && indexedCount < totalToIndex) {
+            isIndexingPhotos = true
+            indexedProgressCount = indexedCount
+            indexedTotalCount = totalToIndex
+          } else {
+            isIndexingPhotos = false
+            indexedProgressCount = totalToIndex
+            indexedTotalCount = totalToIndex
+          }
+        },
+      )
+    } finally {
+      isIndexingPhotos = false
+    }
   }
 
   val availableAutoTags: List<Pair<String, Int>> = remember(allScopePhotos, photoIndexMap) {

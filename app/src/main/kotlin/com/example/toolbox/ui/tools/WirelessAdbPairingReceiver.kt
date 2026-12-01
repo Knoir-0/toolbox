@@ -99,7 +99,7 @@ object WirelessAdbPairingNotificationHelper {
     postNotification(
       context = context,
       title = "Pairing with $host:$pairPort...",
-      body = "Completing SPAKE2 + TLS 1.3 key exchange...",
+      body = "Pairing via bundled ADB (TLS 1.3 + SPAKE2)...",
       includeCodeReplyAction = false,
       ongoing = true,
       indeterminateProgress = true,
@@ -259,7 +259,7 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
           try {
-            val client = WirelessAdbClient(repo)
+            val client = WirelessAdbClient(context = appContext, repository = repo)
             val pairRes = client.pairWithCode(host = host, pairPort = pairPort, pairingCode = rawCode)
             pairRes.fold(
               onSuccess = { pairMsg ->

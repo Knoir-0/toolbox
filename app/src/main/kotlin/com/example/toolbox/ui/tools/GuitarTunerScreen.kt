@@ -1,5 +1,7 @@
 package com.example.toolbox.ui.tools
 
+import com.example.toolbox.ui.main.Tool
+
 import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.Manifest
@@ -1114,7 +1116,7 @@ fun GuitarTunerScreen(
       "${selectedPreset.label} • ${selectedPreset.subtitle}"
     }
     ToolboxTopBar(
-      title = "Guitar Tuner",
+      title = Tool.GUITAR_TUNER.title,
       subtext = subtitleText,
       icon = Icons.Default.Tune,
       searchState = ToolboxTopBarSearchState(
@@ -1126,7 +1128,7 @@ fun GuitarTunerScreen(
           isSearchActive = true
         },
         onCloseSearch = { closeSearch() },
-        placeholder = "Search tunings or notes (e.g. Drop D, DADGAD)...",
+        placeholder = "Search tunings or notes...",
         searchContentDescription = "Search tunings",
         closeContentDescription = "Close search",
         clearContentDescription = "Clear search",
