@@ -3,13 +3,18 @@ package com.example.toolbox.ui.tools
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.example.toolbox.ui.theme.ToolboxTheme
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -157,6 +162,47 @@ class CalculatorScreenTest {
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("calculator_history_sheet").assertDoesNotExist()
+  }
+
+  @Test
+  fun testHistoryPullUpPanel_dragHandleKeepsDisplayCardLive() {
+    // Perform calculation 6 + 7 = 13
+    composeTestRule.onNodeWithTag("calculator_key_6").performClick()
+    composeTestRule.onNodeWithTag("calculator_key_+").performClick()
+    composeTestRule.onNodeWithTag("calculator_key_7").performClick()
+    composeTestRule.onNodeWithTag("calculator_key_=").performClick()
+    composeTestRule.waitForIdle()
+
+    // Collapsed grab handle bar displays preview at the bottom
+    val toggleBar = composeTestRule.onNodeWithTag("calculator_history_panel_toggle")
+    toggleBar.assertIsDisplayed()
+    composeTestRule.onNodeWithTag("calculator_history_drag_handle", useUnmergedTree = true).assertExists()
+    composeTestRule.onNodeWithText("Last: = 13", useUnmergedTree = true).assertIsDisplayed()
+
+    val collapsedBarTop = toggleBar.getUnclippedBoundsInRoot().top
+
+    // Drag up on the grab handle bar to expand calculation history
+    toggleBar.performTouchInput {
+      swipeUp(startY = centerY, endY = centerY - 600f)
+    }
+    composeTestRule.waitForIdle()
+
+    // History panel expands below the risen grab handle while keeping the Display Card visible above it
+    composeTestRule.onNodeWithTag("calculator_history_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("calculator_display_card").assertIsDisplayed()
+    val expandedBarTop = toggleBar.getUnclippedBoundsInRoot().top
+    val displayBottom = composeTestRule.onNodeWithTag("calculator_display_card").getUnclippedBoundsInRoot().bottom
+    assertTrue("Grab handle should rise up when expanded", expandedBarTop < collapsedBarTop)
+    assertTrue("Grab handle should sit below the live display card", expandedBarTop >= displayBottom - 4.dp)
+
+    // Drag down on the grab handle bar to collapse history and restore keypad
+    toggleBar.performTouchInput {
+      swipeDown(startY = centerY, endY = centerY + 600f)
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("calculator_history_sheet").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("calculator_main_keypad").assertIsDisplayed()
   }
 
   @Test

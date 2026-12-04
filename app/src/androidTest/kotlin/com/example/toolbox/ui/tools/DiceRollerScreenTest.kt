@@ -263,6 +263,14 @@ class DiceRollerScreenTest {
     composeTestRule.onNodeWithText("Fireball").assertIsDisplayed()
     composeTestRule.onNodeWithTag("spell_info_close_button").performClick()
     composeTestRule.waitForIdle()
+
+    // 7. Selecting another die clears the selected spell label and info button from the hero card
+    composeTestRule.onNodeWithTag("dice_roller_hero_label").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dice_roller_hero_spell_info_button").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("d20").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dice_roller_hero_label").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("dice_roller_hero_spell_info_button").assertDoesNotExist()
   }
 
   @OptIn(ExperimentalMaterial3Api::class)

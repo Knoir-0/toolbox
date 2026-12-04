@@ -455,11 +455,11 @@ internal fun DiceRollerScreen(
   var modifierValue by rememberSaveable { mutableIntStateOf(0) }
   var rollMode by rememberSaveable { mutableStateOf(RollMode.NORMAL) }
   var rollCounter by rememberSaveable { mutableIntStateOf(initialCounter) }
-  var currentRollLabel by rememberSaveable { mutableStateOf<String?>(null) }
+  var currentRollLabel by rememberSaveable { mutableStateOf(initialHistory.firstOrNull()?.label) }
   var currentSpellId by rememberSaveable { mutableStateOf(initialHistory.firstOrNull()?.spellId) }
   var showSaveDialog by rememberSaveable { mutableStateOf(false) }
   var showSavedRollsSheet by rememberSaveable { mutableStateOf(false) }
-  var showSpellInfoModal by rememberSaveable { mutableStateOf(false) }
+  var spellInfoModalSpellId by rememberSaveable { mutableStateOf<String?>(null) }
 
   // Top Toolbar Search state for D&D Spells
   var isSearchActive by rememberSaveable { mutableStateOf(false) }
@@ -789,14 +789,13 @@ internal fun DiceRollerScreen(
             contentAlignment = Alignment.Center,
           ) {
             val latestRoll = history.firstOrNull()
-            val activeSpellId = currentSpellId ?: latestRoll?.spellId
-            val activeLinkedSpell = remember(activeSpellId) {
-              DndSpellCatalog.findById(activeSpellId)
+            val activeLinkedSpell = remember(currentSpellId) {
+              DndSpellCatalog.findById(currentSpellId)
             }
-            val visibleHeroLabel = if (showSaveDialog || showSavedRollsSheet || showSpellInfoModal) {
+            val visibleHeroLabel = if (showSaveDialog || showSavedRollsSheet || spellInfoModalSpellId != null) {
               null
             } else {
-              currentRollLabel ?: latestRoll?.label
+              currentRollLabel
             }
             RollResultHero(
               latestRoll = latestRoll,
@@ -807,7 +806,7 @@ internal fun DiceRollerScreen(
               rollLabel = visibleHeroLabel,
               linkedSpell = activeLinkedSpell,
               onShowSpellInfo = if (activeLinkedSpell != null) {
-                { showSpellInfoModal = true }
+                { spellInfoModalSpellId = activeLinkedSpell.id }
               } else {
                 null
               },
@@ -880,6 +879,9 @@ internal fun DiceRollerScreen(
                   die = die,
                   isSelected = die == selectedDie,
                   onClick = {
+                    currentRollLabel = null
+                    currentSpellId = null
+                    spellInfoModalSpellId = null
                     selectedDie = die
                     if (diceCount <= 0) diceCount = 1
                   },
@@ -1194,14 +1196,13 @@ internal fun DiceRollerScreen(
                 currentSpellId = item.spellId
               },
               onShowSpellInfo = { spellId ->
-                currentSpellId = spellId
-                showSpellInfoModal = true
+                spellInfoModalSpellId = spellId
               },
               onClearHistory = {
                 history.clear()
                 currentRollLabel = null
                 currentSpellId = null
-                showSpellInfoModal = false
+                spellInfoModalSpellId = null
                 if (!isInspection) {
                   DiceRollerWidgets.saveLatestRoll(context, null, rollCounter)
                   DiceRollerWidgets.updateAllWidgets(context)
@@ -1215,8 +1216,8 @@ internal fun DiceRollerScreen(
   }
 
   if (showSaveDialog) {
-    val activeLabelForSave = currentRollLabel ?: history.firstOrNull()?.label
-    val activeSpellIdForSave = currentSpellId ?: history.firstOrNull()?.spellId
+    val activeLabelForSave = currentRollLabel
+    val activeSpellIdForSave = currentSpellId
     SaveRollDialog(
       dieType = selectedDie,
       diceCount = diceCount,
@@ -1250,14 +1251,13 @@ internal fun DiceRollerScreen(
     )
   }
 
-  val modalSpellId = currentSpellId ?: history.firstOrNull()?.spellId
-  val modalSpell = remember(modalSpellId) {
-    DndSpellCatalog.findById(modalSpellId)
+  val modalSpell = remember(spellInfoModalSpellId) {
+    DndSpellCatalog.findById(spellInfoModalSpellId)
   }
-  if (showSpellInfoModal && modalSpell != null) {
+  if (modalSpell != null) {
     SpellInfoDialog(
       spell = modalSpell,
-      onDismiss = { showSpellInfoModal = false },
+      onDismiss = { spellInfoModalSpellId = null },
     )
   }
 

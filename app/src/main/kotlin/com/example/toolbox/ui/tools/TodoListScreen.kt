@@ -33,6 +33,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,7 @@ import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -86,6 +88,7 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.EventBusy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -99,7 +102,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Badge
 import com.example.toolbox.ui.theme.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -122,7 +125,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import com.example.toolbox.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -134,7 +136,6 @@ import androidx.compose.material3.Text
 import com.example.toolbox.ui.theme.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -156,6 +157,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
@@ -176,7 +178,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -185,6 +189,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
@@ -215,6 +220,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class TodoFilterTab {
@@ -361,7 +367,7 @@ fun TodoListScreen(
   }
 
   var savedTasks by remember { mutableStateOf(repo.loadSavedTasks()) }
-  var showSavedTasksSheet by remember { mutableStateOf(false) }
+  var savedTasksTargetExpanded by rememberSaveable { mutableStateOf(false) }
 
   fun grantTodoFolderAccess(folder: TodoFolder = DEFAULT_TODO_SCOPED_FOLDER) {
     val updated = buildSet {
@@ -1383,6 +1389,64 @@ fun TodoListScreen(
   val quickAddCoroutineScope = rememberCoroutineScope()
   var isQuickAddInputFocused by remember { mutableStateOf(false) }
 
+  val savedTasksExpandAnimatable = remember { Animatable(if (savedTasksTargetExpanded) 1f else 0f) }
+  val savedTasksFraction = savedTasksExpandAnimatable.value.coerceIn(0f, 1f)
+  val isSavedTasksExpanded = savedTasksTargetExpanded || savedTasksFraction > 0.5f
+
+  fun animateSavedTasksTo(expanded: Boolean) {
+    if (savedTasksTargetExpanded != expanded) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    if (expanded) {
+      showSchedulePanel = false
+      schedulingTaskId = null
+      isSchedulingBulk = false
+      focusManager.clearFocus()
+    }
+    savedTasksTargetExpanded = expanded
+    quickAddCoroutineScope.launch {
+      savedTasksExpandAnimatable.animateTo(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioNoBouncy,
+          stiffness = Spring.StiffnessMediumLow,
+        ),
+      )
+    }
+  }
+
+  fun toggleSavedTasksPanel() {
+    animateSavedTasksTo(!savedTasksTargetExpanded)
+  }
+
+  LaunchedEffect(isSelectionMode, isSearchActive, isTodoFolderGranted) {
+    if ((isSelectionMode || isSearchActive || !isTodoFolderGranted) && savedTasksTargetExpanded) {
+      savedTasksTargetExpanded = false
+      savedTasksExpandAnimatable.snapTo(0f)
+    }
+  }
+
+  val defaultSavedDragRangePx = with(density) { 280.dp.toPx() }
+  val collapsedSavedHandleBottomPaddingPx = with(density) { 4.dp.toPx() }
+  var maxTasksZoneHeightPx by remember { mutableFloatStateOf(0f) }
+  var settledSavedTasksHeightPx by remember { mutableIntStateOf(0) }
+  val savedTasksDragRangePx = when {
+    maxTasksZoneHeightPx > 80f -> maxTasksZoneHeightPx + collapsedSavedHandleBottomPaddingPx
+    settledSavedTasksHeightPx > 80 -> settledSavedTasksHeightPx.toFloat()
+    else -> defaultSavedDragRangePx
+  }
+  val currentSavedTasksDragRangePx by rememberUpdatedState(savedTasksDragRangePx)
+  val targetSavedTasksHeightPx = when {
+    settledSavedTasksHeightPx > 0 -> settledSavedTasksHeightPx
+    maxTasksZoneHeightPx > 0f -> (maxTasksZoneHeightPx + collapsedSavedHandleBottomPaddingPx).roundToInt()
+    else -> 0
+  }
+
+  BackHandler(enabled = isSavedTasksExpanded) {
+    focusManager.clearFocus()
+    animateSavedTasksTo(false)
+  }
+
   LaunchedEffect(isQuickAddInputFocused, imeBottomPx, newTaskTitle) {
     if (isQuickAddInputFocused) {
       quickAddBringIntoViewRequester.bringIntoView()
@@ -1859,12 +1923,12 @@ fun TodoListScreen(
           completedCount = completedTodayCount,
           isTodoFolderGranted = isTodoFolderGranted,
           pendingPermissionFolderPath = pendingPermissionFolderPath,
+          isSavedTasksExpanded = isSavedTasksExpanded,
           onOpenSavedTasks = {
             if (!isTodoFolderGranted) {
               requestTodoFolderPermissionPrompt()
             } else {
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              showSavedTasksSheet = true
+              toggleSavedTasksPanel()
             }
           },
           onRequestTodoFolderPermission = {
@@ -1874,6 +1938,9 @@ fun TodoListScreen(
             if (!isTodoFolderGranted) {
               requestTodoFolderPermissionPrompt()
             } else {
+              if (isSavedTasksExpanded) {
+                animateSavedTasksTo(false)
+              }
               haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
               selectedTab = tab
               selectedTaskIds = emptySet()
@@ -1908,208 +1975,479 @@ fun TodoListScreen(
           }
         }
 
-        // 4. Main Content Area (Scoped Storage Locked/Permission View or Horizontally Paginated Task List)
-        Box(
+        // 4. Main Content Area + Integrated Slide-Up Saved Tasks / Templates Panel
+        val effectiveSavedFraction = if (isTodoFolderGranted && !isSelectionMode) savedTasksFraction else 0f
+        val showTasksZone = effectiveSavedFraction < 0.999f
+        val showSavedTasksPanel = isTodoFolderGranted && !isSelectionMode && effectiveSavedFraction > 0.001f
+        val tasksWeight = (1f - effectiveSavedFraction).coerceAtLeast(0.0001f)
+        val savedTasksWeight = effectiveSavedFraction.coerceAtLeast(0.0001f)
+        val targetTasksZoneHeightPx = maxTasksZoneHeightPx.roundToInt()
+
+        Column(
           modifier = Modifier
             .weight(1f)
             .fillMaxWidth(),
+          horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-          if (!isTodoFolderGranted) {
-            if (pendingPermissionFolderPath != null) {
-              TodoFolderPermissionRequestView(
-                folder = DEFAULT_TODO_SCOPED_FOLDER,
-                onAllowAccess = {
-                  requestSystemFolderAccess(DEFAULT_TODO_SCOPED_FOLDER)
+          // 4a. Upper Flexible Zone: Scoped Storage / Paginated Task List + Floating Quick-Add Bar
+          if (showTasksZone) {
+            val tasksVisibilityFraction = (1f - effectiveSavedFraction).coerceIn(0f, 1f)
+            Box(
+              modifier = Modifier
+                .weight(tasksWeight)
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                  if (effectiveSavedFraction <= 0.001f && size.height > 0) {
+                    maxTasksZoneHeightPx = size.height.toFloat()
+                  }
+                }
+                .clipToBounds()
+                .graphicsLayer {
+                  alpha = (1f - effectiveSavedFraction * 1.15f).coerceIn(0f, 1f)
+                  val collapseScale = 0.96f + 0.04f * tasksVisibilityFraction
+                  scaleX = collapseScale
+                  scaleY = collapseScale
+                }
+                .layout { measurable, constraints ->
+                  val hasBoundedHeight = constraints.hasBoundedHeight
+                  val boxHeight = if (hasBoundedHeight) constraints.maxHeight else 0
+                  val desiredHeight = if (hasBoundedHeight && targetTasksZoneHeightPx > 0 && effectiveSavedFraction > 0.001f) {
+                    targetTasksZoneHeightPx.coerceAtLeast(boxHeight)
+                  } else {
+                    boxHeight
+                  }
+                  val childConstraints = if (hasBoundedHeight) {
+                    constraints.copy(
+                      minHeight = desiredHeight.coerceAtLeast(0),
+                      maxHeight = desiredHeight.coerceAtLeast(0),
+                    )
+                  } else {
+                    constraints
+                  }
+                  val placeable = measurable.measure(childConstraints)
+                  val layoutHeight = if (hasBoundedHeight) boxHeight else placeable.height
+                  layout(placeable.width, layoutHeight) {
+                    placeable.placeRelative(0, 0)
+                  }
                 },
-              )
-            } else {
-              TodoLockedStorageStateView(
-                onRequestPermission = {
-                  requestTodoFolderPermissionPrompt()
-                },
-              )
-            }
-          } else {
-            val hasActiveSearchQuery = isSearchActive && searchQuery.isNotBlank()
-
-            ToolboxPillHorizontalPager(
-              items = TodoFilterTab.entries,
-              selectedItem = selectedTab,
-              enabled = !isSelectionMode &&
-                draggedTaskId == null &&
-                draggedSubtaskId == null &&
-                inlineEditingRequest == null &&
-                editingSubtaskParentTaskId == null,
-              key = { _, tab -> tab.name },
-              onSelectItem = { tab ->
-                selectedTab = tab
-                selectedTaskIds = emptySet()
-              },
-              modifier = Modifier.fillMaxSize(),
-            ) { pageTab ->
-              val isActivePage = pageTab == selectedTab
-              when (pageTab) {
-                TodoFilterTab.COMPLETED -> {
-                  CompletedTasksListContent(
-                    completedTasks = filteredCompletedTasks,
-                    completedCount = completedTodayCount,
-                    hasSearchQuery = hasActiveSearchQuery,
-                    isSelectionMode = isSelectionMode,
-                    selectedTaskIds = selectedTaskIds,
-                    onToggleSelectTask = { taskId -> toggleTaskSelection(taskId) },
-                    historyVersion = historyVersion,
-                    onUncompleteTask = { task -> uncompleteTask(task) },
-                    onRemoveCompletedTask = { task -> deleteCompletedTask(task) },
+            ) {
+              if (!isTodoFolderGranted) {
+                if (pendingPermissionFolderPath != null) {
+                  TodoFolderPermissionRequestView(
+                    folder = DEFAULT_TODO_SCOPED_FOLDER,
+                    onAllowAccess = {
+                      requestSystemFolderAccess(DEFAULT_TODO_SCOPED_FOLDER)
+                    },
+                  )
+                } else {
+                  TodoLockedStorageStateView(
+                    onRequestPermission = {
+                      requestTodoFolderPermissionPrompt()
+                    },
                   )
                 }
-                TodoFilterTab.TASKS,
-                TodoFilterTab.SCHEDULED -> {
-                  val pageFilteredTasks = remember(tasks, mainViewTasks, pageTab, hasActiveSearchQuery, searchQuery) {
-                    val base = if (pageTab == TodoFilterTab.SCHEDULED) {
-                      tasks.filter { it.isScheduled }
-                    } else {
-                      mainViewTasks
+              } else {
+                val hasActiveSearchQuery = isSearchActive && searchQuery.isNotBlank()
+
+                ToolboxPillHorizontalPager(
+                  items = TodoFilterTab.entries,
+                  selectedItem = selectedTab,
+                  enabled = !isSelectionMode &&
+                    draggedTaskId == null &&
+                    draggedSubtaskId == null &&
+                    inlineEditingRequest == null &&
+                    editingSubtaskParentTaskId == null,
+                  key = { _, tab -> tab.name },
+                  onSelectItem = { tab ->
+                    selectedTab = tab
+                    selectedTaskIds = emptySet()
+                  },
+                  modifier = Modifier.fillMaxSize(),
+                ) { pageTab ->
+                  val isActivePage = pageTab == selectedTab
+                  when (pageTab) {
+                    TodoFilterTab.COMPLETED -> {
+                      CompletedTasksListContent(
+                        completedTasks = filteredCompletedTasks,
+                        completedCount = completedTodayCount,
+                        hasSearchQuery = hasActiveSearchQuery,
+                        isSelectionMode = isSelectionMode,
+                        selectedTaskIds = selectedTaskIds,
+                        onToggleSelectTask = { taskId -> toggleTaskSelection(taskId) },
+                        historyVersion = historyVersion,
+                        onUncompleteTask = { task -> uncompleteTask(task) },
+                        onRemoveCompletedTask = { task -> deleteCompletedTask(task) },
+                      )
                     }
-                    if (hasActiveSearchQuery) {
-                      TodoListEngine.filterTasks(base, searchQuery)
-                    } else {
-                      base
-                    }
-                  }
-                  if (pageFilteredTasks.isEmpty()) {
-                    when {
-                      hasActiveSearchQuery -> EmptySearchTasksState()
-                      pageTab == TodoFilterTab.SCHEDULED -> EmptyScheduledTasksState()
-                      else -> EmptyTasksState()
-                    }
-                  } else {
-                    val pageListState = if (isActivePage) listState else rememberLazyListState()
-                    val hasActiveInlineEdit = inlineEditingRequest != null || editingSubtaskParentTaskId != null
-                    LazyColumn(
-                      state = pageListState,
-                      modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(hasActiveInlineEdit) {
-                          if (hasActiveInlineEdit) {
-                            detectTapGestures(onTap = { focusManager.clearFocus() })
+                    TodoFilterTab.TASKS,
+                    TodoFilterTab.SCHEDULED -> {
+                      val pageFilteredTasks = remember(tasks, mainViewTasks, pageTab, hasActiveSearchQuery, searchQuery) {
+                        val base = if (pageTab == TodoFilterTab.SCHEDULED) {
+                          tasks.filter { it.isScheduled }
+                        } else {
+                          mainViewTasks
+                        }
+                        if (hasActiveSearchQuery) {
+                          TodoListEngine.filterTasks(base, searchQuery)
+                        } else {
+                          base
+                        }
+                      }
+                      if (pageFilteredTasks.isEmpty()) {
+                        when {
+                          hasActiveSearchQuery -> EmptySearchTasksState()
+                          pageTab == TodoFilterTab.SCHEDULED -> EmptyScheduledTasksState()
+                          else -> EmptyTasksState()
+                        }
+                      } else {
+                        val pageListState = if (isActivePage) listState else rememberLazyListState()
+                        val hasActiveInlineEdit = inlineEditingRequest != null || editingSubtaskParentTaskId != null
+                        LazyColumn(
+                          state = pageListState,
+                          modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(hasActiveInlineEdit) {
+                              if (hasActiveInlineEdit) {
+                                detectTapGestures(onTap = { focusManager.clearFocus() })
+                              }
+                            }
+                            .then(
+                              if (isActivePage) {
+                                Modifier
+                                  .onGloballyPositioned { taskListCoordinates = it }
+                                  .testTag("todo_tasks_list")
+                              } else {
+                                Modifier
+                              }
+                            ),
+                          contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 8.dp,
+                            bottom = 104.dp,
+                          ),
+                          verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                          items(
+                            items = pageFilteredTasks,
+                            key = { it.id },
+                          ) { task ->
+                            val isBeingDragged = draggedTaskId == task.id
+                            val activeInlineEdit = inlineEditingRequest?.takeIf { it.taskId == task.id }
+                            val isEditingInline = activeInlineEdit != null
+                            SwipeableTaskItem(
+                              task = task,
+                              historyVersion = historyVersion,
+                              isBeingDragged = isBeingDragged,
+                              dragOffsetY = if (isBeingDragged) dragOffsetY else 0f,
+                              isSelected = task.id in selectedTaskIds,
+                              isSelectionMode = isSelectionMode,
+                              isEditingInline = isEditingInline,
+                              initialCursorOffset = activeInlineEdit?.cursorOffset ?: task.title.length,
+                              inlineEditRequestId = activeInlineEdit?.requestId ?: 0L,
+                              onToggleSelection = { toggleTaskSelection(task.id) },
+                              onScheduleClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                openScheduleForTask(task)
+                              },
+                              onComplete = { completeTask(task) },
+                              onDelete = { deleteTask(task) },
+                              onStartInlineEdit = { cursorOffset ->
+                                editingSubtaskParentTaskId = null
+                                inlineEditRequestCounter += 1L
+                                inlineEditingRequest = InlineTaskEditRequest(
+                                  taskId = task.id,
+                                  cursorOffset = cursorOffset,
+                                  requestId = inlineEditRequestCounter,
+                                  startedHistoryVersion = historyVersion,
+                                )
+                              },
+                              onCancelInlineEdit = {
+                                if (inlineEditingRequest?.taskId == task.id) {
+                                  inlineEditingRequest = null
+                                }
+                              },
+                              onSaveInlineEdit = { newTitle, startedHistoryVer ->
+                                if (startedHistoryVer == historyVersion) {
+                                  val trimmed = newTitle.trim()
+                                  val currentMatchingTask = tasks.firstOrNull { it.id == task.id }
+                                  if (currentMatchingTask != null && trimmed.isNotEmpty() && trimmed != currentMatchingTask.title) {
+                                    val updated = tasks.map { if (it.id == task.id) it.copy(title = trimmed) else it }
+                                    applyAction(updated)
+                                  }
+                                }
+                                if (inlineEditingRequest?.taskId == task.id) {
+                                  inlineEditingRequest = null
+                                }
+                              },
+                              onSubtaskEditingChange = { isSubtaskEditing ->
+                                if (isSubtaskEditing) {
+                                  editingSubtaskParentTaskId = task.id
+                                } else if (editingSubtaskParentTaskId == task.id) {
+                                  editingSubtaskParentTaskId = null
+                                }
+                              },
+                              onToggleSubTask = { subtaskId -> toggleSubTask(task.id, subtaskId) },
+                              onToggleCollapseSubtasks = { toggleCollapseSubtasks(task.id) },
+                              onSaveAsTemplate = { saveTaskTemplate(task) },
+                              onAddSubTask = { subtaskTitle -> addSubTask(task.id, subtaskTitle) },
+                              onDeleteSubTask = { subtaskId -> deleteSubTask(task.id, subtaskId) },
+                              onPromoteSubTask = { subtaskId -> promoteSubTask(task.id, subtaskId) },
+                              onUpdateSubTask = { subtaskId, newTitle -> updateSubTask(task.id, subtaskId, newTitle) },
+                              draggedSubtaskId = draggedSubtaskId,
+                              subtaskDragOffsetY = subtaskDragOffsetY,
+                              onStartDragSubTask = { subtaskId, startRootY ->
+                                startDraggingSubTask(task.id, subtaskId, startRootY)
+                              },
+                              onDragSubTask = { subtaskId, deltaY, pointerRootY ->
+                                onDragSubTaskDelta(task.id, subtaskId, deltaY, pointerRootY)
+                              },
+                              onEndDragSubTask = { endDraggingSubTask() },
+                              onSubtaskHeightMeasured = { subtaskId, heightPx ->
+                                if (heightPx > 0f) {
+                                  subtaskHeightsPx[subtaskId] = heightPx
+                                }
+                              },
+                              onStartDrag = { startRootY -> startDragging(task.id, startRootY) },
+                              onDrag = { deltaY, pointerRootY -> onDragDelta(task.id, deltaY, pointerRootY) },
+                              onEndDrag = { endDragging() },
+                              onItemHeightMeasured = { heightPx ->
+                                if (heightPx > 0f) {
+                                  taskHeightsPx[task.id] = heightPx
+                                }
+                              },
+                              modifier = Modifier.animateItem(
+                                placementSpec = if (isBeingDragged) {
+                                  null
+                                } else {
+                                  spring(
+                                    stiffness = Spring.StiffnessMediumLow,
+                                    visibilityThreshold = IntOffset.VisibilityThreshold,
+                                  )
+                                },
+                              ),
+                            )
                           }
                         }
-                        .then(
-                          if (isActivePage) {
-                            Modifier
-                              .onGloballyPositioned { taskListCoordinates = it }
-                              .testTag("todo_tasks_list")
-                          } else {
-                            Modifier
-                          }
-                        ),
-                      contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 8.dp,
-                        bottom = 104.dp,
-                      ),
-                      verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                      items(
-                        items = pageFilteredTasks,
-                        key = { it.id },
-                      ) { task ->
-                      val isBeingDragged = draggedTaskId == task.id
-                      val activeInlineEdit = inlineEditingRequest?.takeIf { it.taskId == task.id }
-                      val isEditingInline = activeInlineEdit != null
-                      SwipeableTaskItem(
-                        task = task,
-                        historyVersion = historyVersion,
-                        isBeingDragged = isBeingDragged,
-                        dragOffsetY = if (isBeingDragged) dragOffsetY else 0f,
-                        isSelected = task.id in selectedTaskIds,
-                        isSelectionMode = isSelectionMode,
-                        isEditingInline = isEditingInline,
-                        initialCursorOffset = activeInlineEdit?.cursorOffset ?: task.title.length,
-                        inlineEditRequestId = activeInlineEdit?.requestId ?: 0L,
-                        onToggleSelection = { toggleTaskSelection(task.id) },
-                        onScheduleClick = {
-                          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                          openScheduleForTask(task)
-                        },
-                        onComplete = { completeTask(task) },
-                        onDelete = { deleteTask(task) },
-                        onStartInlineEdit = { cursorOffset ->
-                          editingSubtaskParentTaskId = null
-                          inlineEditRequestCounter += 1L
-                          inlineEditingRequest = InlineTaskEditRequest(
-                            taskId = task.id,
-                            cursorOffset = cursorOffset,
-                            requestId = inlineEditRequestCounter,
-                            startedHistoryVersion = historyVersion,
-                          )
-                        },
-                        onCancelInlineEdit = {
-                          if (inlineEditingRequest?.taskId == task.id) {
-                            inlineEditingRequest = null
-                          }
-                        },
-                        onSaveInlineEdit = { newTitle, startedHistoryVer ->
-                          if (startedHistoryVer == historyVersion) {
-                            val trimmed = newTitle.trim()
-                            val currentMatchingTask = tasks.firstOrNull { it.id == task.id }
-                            if (currentMatchingTask != null && trimmed.isNotEmpty() && trimmed != currentMatchingTask.title) {
-                              val updated = tasks.map { if (it.id == task.id) it.copy(title = trimmed) else it }
-                              applyAction(updated)
-                            }
-                          }
-                          if (inlineEditingRequest?.taskId == task.id) {
-                            inlineEditingRequest = null
-                          }
-                        },
-                        onSubtaskEditingChange = { isSubtaskEditing ->
-                          if (isSubtaskEditing) {
-                            editingSubtaskParentTaskId = task.id
-                          } else if (editingSubtaskParentTaskId == task.id) {
-                            editingSubtaskParentTaskId = null
-                          }
-                        },
-                        onToggleSubTask = { subtaskId -> toggleSubTask(task.id, subtaskId) },
-                        onToggleCollapseSubtasks = { toggleCollapseSubtasks(task.id) },
-                        onSaveAsTemplate = { saveTaskTemplate(task) },
-                        onAddSubTask = { subtaskTitle -> addSubTask(task.id, subtaskTitle) },
-                        onDeleteSubTask = { subtaskId -> deleteSubTask(task.id, subtaskId) },
-                        onPromoteSubTask = { subtaskId -> promoteSubTask(task.id, subtaskId) },
-                        onUpdateSubTask = { subtaskId, newTitle -> updateSubTask(task.id, subtaskId, newTitle) },
-                        draggedSubtaskId = draggedSubtaskId,
-                        subtaskDragOffsetY = subtaskDragOffsetY,
-                        onStartDragSubTask = { subtaskId, startRootY ->
-                          startDraggingSubTask(task.id, subtaskId, startRootY)
-                        },
-                        onDragSubTask = { subtaskId, deltaY, pointerRootY ->
-                          onDragSubTaskDelta(task.id, subtaskId, deltaY, pointerRootY)
-                        },
-                        onEndDragSubTask = { endDraggingSubTask() },
-                        onSubtaskHeightMeasured = { subtaskId, heightPx ->
-                          if (heightPx > 0f) {
-                            subtaskHeightsPx[subtaskId] = heightPx
-                          }
-                        },
-                        onStartDrag = { startRootY -> startDragging(task.id, startRootY) },
-                        onDrag = { deltaY, pointerRootY -> onDragDelta(task.id, deltaY, pointerRootY) },
-                        onEndDrag = { endDragging() },
-                        onItemHeightMeasured = { heightPx ->
-                          if (heightPx > 0f) {
-                            taskHeightsPx[task.id] = heightPx
-                          }
-                        },
-                        modifier = Modifier.animateItem(
-                          placementSpec = if (isBeingDragged) {
-                            null
-                          } else {
-                            spring(
-                              stiffness = Spring.StiffnessMediumLow,
-                              visibilityThreshold = IntOffset.VisibilityThreshold,
-                            )
+                      }
+                    }
+                  }
+                }
+              }
+
+              // 5. Floating 28.dp Pill Quick-Add Bar (styled like NotesQuickCaptureBar)
+              if (isTodoFolderGranted && (!isSelectionMode || isSchedulePanelOpen)) {
+                val hexagonEnabled = currentHexagonIconButtons()
+                val savedTaskSuggestions = remember(savedTasks, newTaskTitle, isSelectionMode) {
+                  if (isSelectionMode) {
+                    emptyList()
+                  } else {
+                    TodoListEngine.getSavedTaskSuggestions(savedTasks, newTaskTitle)
+                  }
+                }
+                Column(
+                  modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(quickAddBringIntoViewRequester)
+                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  if (savedTaskSuggestions.isNotEmpty()) {
+                    SavedTaskSuggestionsList(
+                      suggestions = savedTaskSuggestions,
+                      onSelectSuggestion = { suggestedTask ->
+                        addSavedTask(suggestedTask)
+                        newTaskTitle = ""
+                      },
+                    )
+                  }
+
+                  Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = if (hexagonEnabled && !isSchedulePanelOpen) {
+                      HorizontalHexagonShape
+                    } else {
+                      RoundedCornerShape(28.dp)
+                    },
+                    tonalElevation = 6.dp,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(
+                      width = 1.dp,
+                      color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    ),
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .onGloballyPositioned { quickAddBarCoordinates = it }
+                      .testTag("todo_quick_add_card"),
+                  ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                      if (!isSelectionMode) {
+                        RoundedQuickAddBar(
+                          title = newTaskTitle,
+                          onTitleChange = { newTaskTitle = it },
+                          onAdd = { addTask() },
+                          onOpenSavedTasks = {
+                            toggleSavedTasksPanel()
                           },
-                        ),
-                      )
+                          isScheduleOpen = isSchedulePanelOpen,
+                          hasPendingSchedule = hasPendingSchedule,
+                          onToggleSchedule = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (isSchedulePanelOpen) {
+                              showSchedulePanel = false
+                              schedulingTaskId = null
+                              isSchedulingBulk = false
+                            } else {
+                              if (isSavedTasksExpanded) {
+                                animateSavedTasksTo(false)
+                              }
+                              schedulingTaskId = null
+                              isSchedulingBulk = false
+                              if (!hasPendingSchedule) {
+                                fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
+                                scheduleStartMillis = null
+                                scheduleRecurrenceRule = null
+                                selectedSchedulePreset = TodoRecurrenceRule(
+                                  interval = 1,
+                                  unit = TodoRecurrenceUnit.HOUR,
+                                  presetLabel = "1 hr",
+                                )
+                              }
+                              showSchedulePanel = true
+                            }
+                          },
+                          inputFocusRequester = taskInputFocusRequester,
+                          onInputFocusChanged = { focused ->
+                            isQuickAddInputFocused = focused
+                            if (focused) {
+                              quickAddCoroutineScope.launch {
+                                quickAddBringIntoViewRequester.bringIntoView()
+                              }
+                            }
+                          },
+                        )
+                      }
+
+                      // Schedule Task panel slides up inside the floating 28.dp pill bar
+                      AnimatedVisibility(
+                        visible = isSchedulePanelOpen,
+                        enter = slideInVertically(initialOffsetY = { it }) +
+                          expandVertically(expandFrom = Alignment.Top) +
+                          fadeIn(),
+                        exit = slideOutVertically(targetOffsetY = { it }) +
+                          shrinkVertically(shrinkTowards = Alignment.Top) +
+                          fadeOut(),
+                      ) {
+                        val previewTitle = when {
+                          isSchedulingBulk -> "${selectedTaskIds.size} selected task(s)"
+                          taskToSchedule != null -> taskToSchedule.title
+                          else -> newTaskTitle.trim().ifEmpty { "New Task" }
+                        }
+                        val isExistingSched = when {
+                          isSchedulingBulk -> tasks.any { it.id in selectedTaskIds && it.isScheduled }
+                          taskToSchedule != null -> taskToSchedule.isScheduled
+                          else -> hasPendingSchedule
+                        }
+                        ScheduleTaskPanel(
+                          taskTitle = previewTitle,
+                          isExistingScheduled = isExistingSched,
+                          startMillis = scheduleStartMillis,
+                          defaultStartMillis = fallbackScheduleStartMillis,
+                          onStartMillisChange = { newStart ->
+                            scheduleStartMillis = newStart
+                          },
+                          recurrenceRule = scheduleRecurrenceRule,
+                          onRecurrenceRuleChange = { newRule ->
+                            scheduleRecurrenceRule = newRule
+                          },
+                          selectedPreset = selectedSchedulePreset,
+                          onSelectedPresetChange = { newPreset ->
+                            selectedSchedulePreset = newPreset
+                          },
+                          onPresetSelected = {
+                            if (!isSchedulingBulk) {
+                              taskInputFocusRequester.requestFocus()
+                            }
+                          },
+                          onConfirmSchedule = {
+                            val resolvedStartMillis = scheduleStartMillis ?: fallbackScheduleStartMillis
+                            when {
+                              isSchedulingBulk -> {
+                                scheduleSelectedTasks(
+                                  taskIds = selectedTaskIds,
+                                  scheduledAtMillis = resolvedStartMillis,
+                                  scheduledEndMillis = null,
+                                  recurrenceRule = scheduleRecurrenceRule,
+                                )
+                                isSchedulingBulk = false
+                                showSchedulePanel = false
+                              }
+                              taskToSchedule != null -> {
+                                scheduleTask(
+                                  taskId = taskToSchedule.id,
+                                  scheduledAtMillis = resolvedStartMillis,
+                                  scheduledEndMillis = null,
+                                  recurrenceRule = scheduleRecurrenceRule,
+                                )
+                                schedulingTaskId = null
+                                showSchedulePanel = false
+                              }
+                              else -> {
+                                val trimmed = newTaskTitle.trim()
+                                if (trimmed.isNotEmpty()) {
+                                  if (scheduleStartMillis == null) {
+                                    scheduleStartMillis = resolvedStartMillis
+                                  }
+                                  hasPendingSchedule = true
+                                  addTask()
+                                } else {
+                                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !TodoNotificationHelper.hasNotificationPermission(context)) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                  }
+                                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                  scheduleStartMillis = resolvedStartMillis
+                                  hasPendingSchedule = true
+                                  showSchedulePanel = false
+                                  val label = TodoListEngine.formatScheduleLabel(resolvedStartMillis, null)
+                                  val repeatSuffix = scheduleRecurrenceRule?.let { " (${it.formatLabel()})" } ?: ""
+                                  Toast.makeText(context, "Scheduled for $label$repeatSuffix", Toast.LENGTH_SHORT).show()
+                                }
+                              }
+                            }
+                          },
+                          onUnschedule = {
+                            when {
+                              isSchedulingBulk -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                selectedTaskIds.forEach { id -> TodoNotificationHelper.cancelTaskAlarm(context, id) }
+                                val updated = TodoListEngine.unscheduleTasks(tasks, selectedTaskIds)
+                                duePopupTasks = duePopupTasks.filter { it.id !in selectedTaskIds }
+                                applyAction(updated)
+                                selectedTaskIds = emptySet()
+                                isSchedulingBulk = false
+                              }
+                              taskToSchedule != null -> {
+                                unscheduleTask(taskToSchedule.id)
+                                schedulingTaskId = null
+                              }
+                              else -> {
+                                hasPendingSchedule = false
+                                scheduleRecurrenceRule = null
+                              }
+                            }
+                            showSchedulePanel = false
+                          },
+                          onDismiss = {
+                            if (taskToSchedule == null && !isSchedulingBulk) {
+                              hasPendingSchedule = false
+                              scheduleRecurrenceRule = null
+                            }
+                            schedulingTaskId = null
+                            isSchedulingBulk = false
+                            showSchedulePanel = false
+                          },
+                        )
                       }
                     }
                   }
@@ -2117,242 +2455,232 @@ fun TodoListScreen(
               }
             }
           }
-        }
-      }
 
-      // 5. Floating 28.dp Pill Quick-Add Bar (styled like NotesQuickCaptureBar)
-      if (isTodoFolderGranted && (!isSelectionMode || isSchedulePanelOpen)) {
-        val hexagonEnabled = currentHexagonIconButtons()
-        val savedTaskSuggestions = remember(savedTasks, newTaskTitle, isSelectionMode) {
-          if (isSelectionMode) {
-            emptyList()
-          } else {
-            TodoListEngine.getSavedTaskSuggestions(savedTasks, newTaskTitle)
-          }
-        }
-        Column(
-          modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .bringIntoViewRequester(quickAddBringIntoViewRequester)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          if (savedTaskSuggestions.isNotEmpty()) {
-            SavedTaskSuggestionsList(
-              suggestions = savedTaskSuggestions,
-              onSelectSuggestion = { suggestedTask ->
-                addSavedTask(suggestedTask)
-                newTaskTitle = ""
-              },
+          // 4b. Integrated Saved Tasks / Templates Grab Handle Bar (modeled after Music Player Queue & Dice Roller Roll History)
+          val hideSavedBarWhileTypingQuickAdd = isQuickAddInputFocused && imeBottomPx > 0 && !isSavedTasksExpanded
+          if (isTodoFolderGranted && !isSelectionMode && !hideSavedBarWhileTypingQuickAdd) {
+            val savedArrowRotation by animateFloatAsState(
+              targetValue = if (isSavedTasksExpanded) 180f else 0f,
+              label = "SavedTasksChevronRotation",
             )
-          }
+            var savedHandleCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
-          Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = if (hexagonEnabled && !isSchedulePanelOpen) {
-              HorizontalHexagonShape
-            } else {
-              RoundedCornerShape(28.dp)
-            },
-            tonalElevation = 6.dp,
-            shadowElevation = 4.dp,
-            border = BorderStroke(
-              width = 1.dp,
-              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .onGloballyPositioned { quickAddBarCoordinates = it }
-              .testTag("todo_quick_add_card"),
-          ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-              if (!isSelectionMode) {
-                RoundedQuickAddBar(
-                  title = newTaskTitle,
-                  onTitleChange = { newTaskTitle = it },
-                  onAdd = { addTask() },
-                  onOpenSavedTasks = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showSavedTasksSheet = true
-                  },
-                  isScheduleOpen = isSchedulePanelOpen,
-                  hasPendingSchedule = hasPendingSchedule,
-                  onToggleSchedule = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    if (isSchedulePanelOpen) {
-                      showSchedulePanel = false
-                      schedulingTaskId = null
-                      isSchedulingBulk = false
-                    } else {
-                      schedulingTaskId = null
-                      isSchedulingBulk = false
-                      if (!hasPendingSchedule) {
-                        fallbackScheduleStartMillis = System.currentTimeMillis() + 3_600_000L
-                        scheduleStartMillis = null
-                        scheduleRecurrenceRule = null
-                        selectedSchedulePreset = TodoRecurrenceRule(
-                          interval = 1,
-                          unit = TodoRecurrenceUnit.HOUR,
-                          presetLabel = "1 hr",
-                        )
-                      }
-                      showSchedulePanel = true
-                    }
-                  },
-                  inputFocusRequester = taskInputFocusRequester,
-                  onInputFocusChanged = { focused ->
-                    isQuickAddInputFocused = focused
-                    if (focused) {
-                      quickAddCoroutineScope.launch {
-                        quickAddBringIntoViewRequester.bringIntoView()
-                      }
-                    }
-                  },
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                  start = 16.dp,
+                  end = 16.dp,
+                  bottom = ((1f - effectiveSavedFraction) * 4f).dp,
                 )
-              }
-
-            // Schedule Task panel slides up inside the floating 28.dp pill bar
-            AnimatedVisibility(
-              visible = isSchedulePanelOpen,
-              enter = slideInVertically(initialOffsetY = { it }) +
-                expandVertically(expandFrom = Alignment.Top) +
-                fadeIn(),
-              exit = slideOutVertically(targetOffsetY = { it }) +
-                shrinkVertically(shrinkTowards = Alignment.Top) +
-                fadeOut(),
-            ) {
-              val previewTitle = when {
-                isSchedulingBulk -> "${selectedTaskIds.size} selected task(s)"
-                taskToSchedule != null -> taskToSchedule.title
-                else -> newTaskTitle.trim().ifEmpty { "New Task" }
-              }
-              val isExistingSched = when {
-                isSchedulingBulk -> tasks.any { it.id in selectedTaskIds && it.isScheduled }
-                taskToSchedule != null -> taskToSchedule.isScheduled
-                else -> hasPendingSchedule
-              }
-              ScheduleTaskPanel(
-                taskTitle = previewTitle,
-                isExistingScheduled = isExistingSched,
-                startMillis = scheduleStartMillis,
-                defaultStartMillis = fallbackScheduleStartMillis,
-                onStartMillisChange = { newStart ->
-                  scheduleStartMillis = newStart
-                },
-                recurrenceRule = scheduleRecurrenceRule,
-                onRecurrenceRuleChange = { newRule ->
-                  scheduleRecurrenceRule = newRule
-                },
-                selectedPreset = selectedSchedulePreset,
-                onSelectedPresetChange = { newPreset ->
-                  selectedSchedulePreset = newPreset
-                },
-                onPresetSelected = {
-                  if (!isSchedulingBulk) {
-                    taskInputFocusRequester.requestFocus()
-                  }
-                },
-                onConfirmSchedule = {
-                  val resolvedStartMillis = scheduleStartMillis ?: fallbackScheduleStartMillis
-                  when {
-                    isSchedulingBulk -> {
-                      scheduleSelectedTasks(
-                        taskIds = selectedTaskIds,
-                        scheduledAtMillis = resolvedStartMillis,
-                        scheduledEndMillis = null,
-                        recurrenceRule = scheduleRecurrenceRule,
-                      )
-                      isSchedulingBulk = false
-                      showSchedulePanel = false
-                    }
-                    taskToSchedule != null -> {
-                      scheduleTask(
-                        taskId = taskToSchedule.id,
-                        scheduledAtMillis = resolvedStartMillis,
-                        scheduledEndMillis = null,
-                        recurrenceRule = scheduleRecurrenceRule,
-                      )
-                      schedulingTaskId = null
-                      showSchedulePanel = false
-                    }
-                    else -> {
-                      val trimmed = newTaskTitle.trim()
-                      if (trimmed.isNotEmpty()) {
-                        if (scheduleStartMillis == null) {
-                          scheduleStartMillis = resolvedStartMillis
-                        }
-                        hasPendingSchedule = true
-                        addTask()
-                      } else {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !TodoNotificationHelper.hasNotificationPermission(context)) {
-                          notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scheduleStartMillis = resolvedStartMillis
-                        hasPendingSchedule = true
-                        showSchedulePanel = false
-                        val label = TodoListEngine.formatScheduleLabel(resolvedStartMillis, null)
-                        val repeatSuffix = scheduleRecurrenceRule?.let { " (${it.formatLabel()})" } ?: ""
-                        Toast.makeText(context, "Scheduled for $label$repeatSuffix", Toast.LENGTH_SHORT).show()
+                .onGloballyPositioned { coords ->
+                  savedHandleCoordinates = coords
+                }
+                .pointerInput(Unit) {
+                  var dragStartFraction = 0f
+                  var dragStartRootY = 0f
+                  var totalRootDragY = 0f
+                  var lastStepRootDeltaY = 0f
+                  detectVerticalDragGestures(
+                    onDragStart = { startOffset ->
+                      dragStartFraction = savedTasksExpandAnimatable.value
+                      dragStartRootY = savedHandleCoordinates?.localToRoot(startOffset)?.y ?: startOffset.y
+                      totalRootDragY = 0f
+                      lastStepRootDeltaY = 0f
+                      quickAddCoroutineScope.launch {
+                        savedTasksExpandAnimatable.stop()
                       }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                      change.consume()
+                      val currentRootY = savedHandleCoordinates?.localToRoot(change.position)?.y
+                      val newTotalRootDragY = if (currentRootY != null) {
+                        currentRootY - dragStartRootY
+                      } else {
+                        totalRootDragY + dragAmount
+                      }
+                      val stepDelta = newTotalRootDragY - totalRootDragY
+                      if (abs(stepDelta) > 0.5f) {
+                        lastStepRootDeltaY = stepDelta
+                      }
+                      totalRootDragY = newTotalRootDragY
+                      val rangePx = currentSavedTasksDragRangePx.coerceAtLeast(1f)
+                      val nextFraction = (dragStartFraction - (totalRootDragY / rangePx)).coerceIn(0f, 1f)
+                      quickAddCoroutineScope.launch {
+                        savedTasksExpandAnimatable.snapTo(nextFraction)
+                      }
+                    },
+                    onDragEnd = {
+                      val cur = savedTasksExpandAnimatable.value
+                      val shouldExpand = when {
+                        lastStepRootDeltaY < -6f || (totalRootDragY < -24f && lastStepRootDeltaY <= 0f) -> true
+                        lastStepRootDeltaY > 6f || (totalRootDragY > 24f && lastStepRootDeltaY >= 0f) -> false
+                        else -> cur >= 0.5f
+                      }
+                      animateSavedTasksTo(shouldExpand)
+                    },
+                    onDragCancel = {
+                      animateSavedTasksTo(savedTasksExpandAnimatable.value >= 0.5f)
+                    },
+                  )
+                }
+                .pointerInput(Unit) {
+                  detectTapGestures(
+                    onTap = { toggleSavedTasksPanel() },
+                  )
+                }
+                .semantics {
+                  contentDescription = if (isSavedTasksExpanded) {
+                    "Collapse saved tasks"
+                  } else {
+                    "Expand saved tasks"
+                  }
+                  onClick {
+                    toggleSavedTasksPanel()
+                    true
+                  }
+                }
+                .testTag("todo_saved_tasks_panel_toggle"),
+            ) {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 4.dp, vertical = 8.dp)
+                  .heightIn(min = 22.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                // Left: Bookmarks icon, label, and saved templates count badge
+                Row(
+                  modifier = Modifier.align(Alignment.CenterStart),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Bookmarks,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = "Saved Tasks",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  if (savedTasks.isNotEmpty()) {
+                    Badge(
+                      containerColor = MaterialTheme.colorScheme.primaryContainer,
+                      contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ) {
+                      Text(
+                        text = savedTasks.size.toString(),
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                      )
                     }
                   }
-                },
-                onUnschedule = {
-                  when {
-                    isSchedulingBulk -> {
-                      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                      selectedTaskIds.forEach { id -> TodoNotificationHelper.cancelTaskAlarm(context, id) }
-                      val updated = TodoListEngine.unscheduleTasks(tasks, selectedTaskIds)
-                      duePopupTasks = duePopupTasks.filter { it.id !in selectedTaskIds }
-                      applyAction(updated)
-                      selectedTaskIds = emptySet()
-                      isSchedulingBulk = false
-                    }
-                    taskToSchedule != null -> {
-                      unscheduleTask(taskToSchedule.id)
-                      schedulingTaskId = null
-                    }
-                    else -> {
-                      hasPendingSchedule = false
-                      scheduleRecurrenceRule = null
-                    }
+                }
+
+                // Center: Drag bar pill
+                Box(
+                  modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .background(
+                      color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                      shape = CircleShape,
+                    )
+                    .testTag("todo_saved_tasks_drag_handle"),
+                )
+
+                // Right: First saved template preview & rotating chevron
+                Row(
+                  modifier = Modifier.align(Alignment.CenterEnd),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  if (!isSavedTasksExpanded && savedTasks.isNotEmpty()) {
+                    Text(
+                      text = savedTasks.first().title,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.widthIn(max = 132.dp),
+                    )
                   }
-                  showSchedulePanel = false
-                },
-                onDismiss = {
-                  if (taskToSchedule == null && !isSchedulingBulk) {
-                    hasPendingSchedule = false
-                    scheduleRecurrenceRule = null
-                  }
-                  schedulingTaskId = null
-                  isSchedulingBulk = false
-                  showSchedulePanel = false
-                },
-              )
+                  Icon(
+                    imageVector = Icons.Default.KeyboardArrowUp,
+                    contentDescription = "Toggle saved tasks panel",
+                    modifier = Modifier
+                      .size(18.dp)
+                      .rotate(savedArrowRotation),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
               }
             }
           }
-        }
-      }
 
-      // Saved Tasks Sheet
-      if (showSavedTasksSheet) {
-        SavedTasksSheet(
-          savedTasks = savedTasks,
-          currentInputTitle = newTaskTitle,
-          onAddSavedTask = { savedTask ->
-            addSavedTask(savedTask)
-          },
-          onSaveTemplate = { title ->
-            saveTaskTemplate(title)
-          },
-          onDeleteSavedTask = { savedTaskId ->
-            deleteSavedTask(savedTaskId)
-          },
-          onDismiss = { showSavedTasksSheet = false },
-        )
+          // 4c. Lower Flexible Zone: Integrated Slide-Up Saved Tasks / Templates Panel
+          if (showSavedTasksPanel) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(savedTasksWeight)
+                .onSizeChanged { size ->
+                  if (effectiveSavedFraction >= 0.999f && size.height > 0) {
+                    settledSavedTasksHeightPx = size.height
+                  }
+                }
+                .clipToBounds()
+                .graphicsLayer {
+                  alpha = (effectiveSavedFraction * 1.35f).coerceIn(0f, 1f)
+                }
+                .layout { measurable, constraints ->
+                  val hasBoundedHeight = constraints.hasBoundedHeight
+                  val boxHeight = if (hasBoundedHeight) constraints.maxHeight else 0
+                  val desiredHeight = if (hasBoundedHeight && targetSavedTasksHeightPx > 0 && effectiveSavedFraction < 0.999f) {
+                    targetSavedTasksHeightPx.coerceAtLeast(boxHeight)
+                  } else {
+                    boxHeight
+                  }
+                  val childConstraints = if (hasBoundedHeight) {
+                    constraints.copy(
+                      minHeight = desiredHeight.coerceAtLeast(0),
+                      maxHeight = desiredHeight.coerceAtLeast(0),
+                    )
+                  } else {
+                    constraints
+                  }
+                  val placeable = measurable.measure(childConstraints)
+                  val layoutHeight = if (hasBoundedHeight) boxHeight else placeable.height
+                  layout(placeable.width, layoutHeight) {
+                    placeable.placeRelative(0, 0)
+                  }
+                },
+            ) {
+              SavedTasksPanelContent(
+                savedTasks = savedTasks,
+                currentInputTitle = newTaskTitle,
+                isExpanded = isSavedTasksExpanded,
+                onAddSavedTask = { savedTask ->
+                  addSavedTask(savedTask)
+                },
+                onSaveTemplate = { title ->
+                  saveTaskTemplate(title)
+                },
+                onDeleteSavedTask = { savedTaskId ->
+                  deleteSavedTask(savedTaskId)
+                },
+                onDismiss = {
+                  focusManager.clearFocus()
+                  animateSavedTasksTo(false)
+                },
+              )
+            }
+          }
+        }
       }
     }
   }
@@ -4022,6 +4350,7 @@ private fun TodoFilterPillRow(
   completedCount: Int,
   isTodoFolderGranted: Boolean = true,
   pendingPermissionFolderPath: String? = null,
+  isSavedTasksExpanded: Boolean = false,
   onOpenSavedTasks: () -> Unit = {},
   onRequestTodoFolderPermission: () -> Unit = {},
   onSelectTab: (TodoFilterTab) -> Unit,
@@ -4142,10 +4471,21 @@ private fun TodoFilterPillRow(
       Surface(
         onClick = onOpenSavedTasks,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (isSavedTasksExpanded) {
+          MaterialTheme.colorScheme.primaryContainer
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerHigh
+        },
         tonalElevation = 3.dp,
         shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        border = BorderStroke(
+          width = 1.dp,
+          color = if (isSavedTasksExpanded) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+          } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+          },
+        ),
         modifier = Modifier
           .size(34.dp)
           .testTag("todo_pill_saved_tasks_button"),
@@ -4154,7 +4494,11 @@ private fun TodoFilterPillRow(
           Icon(
             imageVector = Icons.Default.Bookmarks,
             contentDescription = "Saved task templates",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (isSavedTasksExpanded) {
+              MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            },
             modifier = Modifier.size(18.dp),
           )
         }
@@ -4903,327 +5247,298 @@ private fun CompletedTaskCard(
 }
 
 /**
- * Modal bottom sheet displaying saved task templates for quick re-adding.
- * Styled according to DESIGN_LANGUAGE.md Section 4 & 5.2 (28.dp top corners, surfaceContainerHigh, icon badge).
+ * Integrated slide-up panel displaying saved task templates for quick re-adding.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SavedTasksSheet(
+private fun SavedTasksPanelContent(
   savedTasks: List<TodoItem>,
   currentInputTitle: String,
+  isExpanded: Boolean,
   onAddSavedTask: (TodoItem) -> Unit,
   onSaveTemplate: (String) -> Unit,
   onDeleteSavedTask: (String) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  var newTemplateText by remember { mutableStateOf(currentInputTitle.trim()) }
+  var newTemplateText by rememberSaveable { mutableStateOf("") }
+  LaunchedEffect(isExpanded) {
+    if (isExpanded && newTemplateText.isEmpty() && currentInputTitle.isNotBlank()) {
+      newTemplateText = currentInputTitle.trim()
+    }
+  }
 
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    dragHandle = {
-      Box(
-        modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
-      ) {
-        BottomSheetDefaults.DragHandle()
-      }
-    },
-    modifier = Modifier.testTag("todo_saved_tasks_sheet"),
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .testTag("todo_saved_tasks_sheet"),
   ) {
-    Column(
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+    // Compact action bar beneath the grab handle
+    Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp)
-        .padding(bottom = 32.dp),
+        .padding(horizontal = 16.dp, vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      // Header with 44.dp Circular Icon Badge
+      Text(
+        text = "Tap a template to quickly re-add to your to-do list",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      IconButton(
+        onClick = onDismiss,
+        modifier = Modifier
+          .size(32.dp)
+          .testTag("todo_saved_tasks_close"),
+      ) {
+        Icon(
+          imageVector = Icons.Default.Close,
+          contentDescription = "Close",
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
+
+    // Quick save input inside panel (styled like NotesQuickCaptureBar)
+    val templateFocusRequester = remember { FocusRequester() }
+    val isTemplateEnabled = newTemplateText.trim().isNotEmpty()
+    val hexagonEnabled = currentHexagonIconButtons()
+    Surface(
+      shape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(28.dp),
+      color = MaterialTheme.colorScheme.surfaceContainerHigh,
+      tonalElevation = 4.dp,
+      border = BorderStroke(
+        width = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+      ),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 6.dp)
+        .testTag("todo_save_template_input_card"),
+    ) {
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(bottom = 12.dp),
+          .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Box(
           modifier = Modifier
-            .size(44.dp)
+            .size(28.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
+            .background(
+              if (isTemplateEnabled) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.primaryContainer
+              },
+            )
+            .clickable {
+              if (isTemplateEnabled) {
+                onSaveTemplate(newTemplateText.trim())
+                newTemplateText = ""
+              } else {
+                templateFocusRequester.requestFocus()
+              }
+            }
+            .testTag("todo_save_template_add_button"),
           contentAlignment = Alignment.Center,
         ) {
           Icon(
-            imageVector = Icons.Default.Bookmarks,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(22.dp),
+            imageVector = Icons.Default.Add,
+            contentDescription = "Save template",
+            tint = if (isTemplateEnabled) {
+              MaterialTheme.colorScheme.onPrimary
+            } else {
+              MaterialTheme.colorScheme.onPrimaryContainer
+            },
+            modifier = Modifier.size(18.dp),
           )
         }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Saved Tasks",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+
+        BasicTextField(
+          value = newTemplateText,
+          onValueChange = { newTemplateText = it },
+          textStyle = MaterialTheme.typography.bodyLarge.copy(
+            fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Tap to quickly re-add to your to-do list",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        IconButton(
-          onClick = onDismiss,
+          ),
+          cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+          keyboardActions = KeyboardActions(
+            onDone = {
+              if (isTemplateEnabled) {
+                onSaveTemplate(newTemplateText.trim())
+                newTemplateText = ""
+              }
+            },
+          ),
+          decorationBox = { innerTextField ->
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+              contentAlignment = Alignment.CenterStart,
+            ) {
+              if (newTemplateText.isEmpty()) {
+                Text(
+                  text = "Save a new template...",
+                  style = MaterialTheme.typography.bodyLarge,
+                  fontWeight = FontWeight.Medium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              innerTextField()
+            }
+          },
           modifier = Modifier
-            .size(36.dp)
-            .testTag("todo_saved_tasks_close"),
-        ) {
-          Icon(
-            imageVector = Icons.Default.Close,
-            contentDescription = "Close",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
+            .weight(1f)
+            .padding(vertical = 4.dp)
+            .focusRequester(templateFocusRequester)
+            .testTag("todo_save_template_input"),
+        )
 
-      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-      // Quick save input inside sheet (styled like NotesQuickCaptureBar)
-      val templateFocusRequester = remember { FocusRequester() }
-      val isTemplateEnabled = newTemplateText.trim().isNotEmpty()
-      val hexagonEnabled = currentHexagonIconButtons()
-      Surface(
-        shape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        border = BorderStroke(
-          width = 1.dp,
-          color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-        ),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(vertical = 12.dp)
-          .testTag("todo_save_template_input_card"),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        if (newTemplateText.isNotEmpty()) {
           Box(
             modifier = Modifier
               .size(28.dp)
               .clip(CircleShape)
-              .background(
-                if (isTemplateEnabled) {
-                  MaterialTheme.colorScheme.primary
-                } else {
-                  MaterialTheme.colorScheme.primaryContainer
-                },
-              )
-              .clickable {
-                if (isTemplateEnabled) {
-                  onSaveTemplate(newTemplateText.trim())
-                  newTemplateText = ""
-                } else {
-                  templateFocusRequester.requestFocus()
-                }
-              },
+              .clickable { newTemplateText = "" },
             contentAlignment = Alignment.Center,
           ) {
             Icon(
-              imageVector = Icons.Default.Add,
-              contentDescription = "Save template",
-              tint = if (isTemplateEnabled) {
-                MaterialTheme.colorScheme.onPrimary
-              } else {
-                MaterialTheme.colorScheme.onPrimaryContainer
-              },
+              imageVector = Icons.Default.Clear,
+              contentDescription = "Clear template input",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.size(18.dp),
             )
           }
+        }
+      }
+    }
 
-          BasicTextField(
-            value = newTemplateText,
-            onValueChange = { newTemplateText = it },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(
-              fontWeight = FontWeight.Medium,
-              color = MaterialTheme.colorScheme.onSurface,
+    if (savedTasks.isEmpty()) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f)
+          .padding(24.dp),
+        contentAlignment = Alignment.Center,
+      ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          Box(
+            modifier = Modifier
+              .size(56.dp)
+              .clip(CircleShape)
+              .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Default.Bookmarks,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(28.dp),
+            )
+          }
+          Spacer(modifier = Modifier.height(10.dp))
+          Text(
+            text = "No saved tasks yet",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            text = "Save repetitive or routine tasks to re-add them with one tap.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+          )
+        }
+      }
+    } else {
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f)
+          .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+      ) {
+        items(savedTasks, key = { it.id }) { savedTask ->
+          Card(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(14.dp))
+              .clickable { onAddSavedTask(savedTask) }
+              .testTag("todo_saved_item_${savedTask.id}"),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
             ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(
-              onDone = {
-                if (isTemplateEnabled) {
-                  onSaveTemplate(newTemplateText.trim())
-                  newTemplateText = ""
-                }
-              },
-            ),
-            decorationBox = { innerTextField ->
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
               Box(
                 modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(vertical = 6.dp),
-                contentAlignment = Alignment.CenterStart,
+                  .size(32.dp)
+                  .clip(CircleShape)
+                  .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
               ) {
-                if (newTemplateText.isEmpty()) {
+                Icon(
+                  imageVector = Icons.Default.Add,
+                  contentDescription = "Add",
+                  tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+
+              Spacer(modifier = Modifier.width(12.dp))
+
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = savedTask.title,
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                val savedSubtaskCount = flattenTodoSubTasks(savedTask.subtasks).size
+                if (savedSubtaskCount > 0) {
                   Text(
-                    text = "Save a new template...",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
+                    text = "$savedSubtaskCount ${if (savedSubtaskCount == 1) "subtask" else "subtasks"}",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
-                innerTextField()
               }
-            },
-            modifier = Modifier
-              .weight(1f)
-              .padding(vertical = 4.dp)
-              .focusRequester(templateFocusRequester)
-              .testTag("todo_save_template_input"),
-          )
 
-          if (newTemplateText.isNotEmpty()) {
-            Box(
-              modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .clickable { newTemplateText = "" },
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Default.Clear,
-                contentDescription = "Clear template input",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          }
-        }
-      }
-
-      if (savedTasks.isEmpty()) {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 32.dp),
-          contentAlignment = Alignment.Center,
-        ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-              modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Default.Bookmarks,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(32.dp),
-              )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-              text = "No saved tasks yet",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-              text = "Save repetitive or routine tasks to re-add them with one tap.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      } else {
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          items(savedTasks, key = { it.id }) { savedTask ->
-            Card(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { onAddSavedTask(savedTask) }
-                .testTag("todo_saved_item_${savedTask.id}"),
-              shape = RoundedCornerShape(14.dp),
-              colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-              ),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-              elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            ) {
-              Row(
+              IconButton(
+                onClick = { onDeleteSavedTask(savedTask.id) },
                 modifier = Modifier
-                  .fillMaxWidth()
-                  .heightIn(min = 52.dp)
-                  .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                  .size(32.dp)
+                  .testTag("todo_saved_item_delete_${savedTask.id}"),
               ) {
-                Box(
-                  modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Add",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(18.dp),
-                  )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = savedTask.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                  )
-                  val savedSubtaskCount = flattenTodoSubTasks(savedTask.subtasks).size
-                  if (savedSubtaskCount > 0) {
-                    Text(
-                      text = "$savedSubtaskCount ${if (savedSubtaskCount == 1) "subtask" else "subtasks"}",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
-                }
-
-                IconButton(
-                  onClick = { onDeleteSavedTask(savedTask.id) },
-                  modifier = Modifier
-                    .size(32.dp)
-                    .testTag("todo_saved_item_delete_${savedTask.id}"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = "Delete template",
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(18.dp),
-                  )
-                }
+                Icon(
+                  imageVector = Icons.Default.DeleteOutline,
+                  contentDescription = "Delete template",
+                  tint = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(18.dp),
+                )
               }
             }
           }

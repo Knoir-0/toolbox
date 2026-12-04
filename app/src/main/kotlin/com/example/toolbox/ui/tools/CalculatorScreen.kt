@@ -11,15 +11,15 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -38,13 +38,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -90,16 +91,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import com.example.toolbox.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -111,6 +111,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -127,12 +129,18 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -155,6 +163,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 data class GraphFunctionEntry(
@@ -212,7 +221,7 @@ fun CalculatorScreen(
   var isDegreeMode by rememberSaveable { mutableStateOf(true) }
   var isScientificExpanded by rememberSaveable { mutableStateOf(false) }
   var isGraphMode by rememberSaveable { mutableStateOf(false) }
-  var showHistorySheet by rememberSaveable { mutableStateOf(false) }
+  var historyTargetExpanded by rememberSaveable { mutableStateOf(false) }
   var isJustEvaluated by rememberSaveable { mutableStateOf(false) }
   var memoryValue by rememberSaveable { mutableDoubleStateOf(0.0) }
   var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -249,10 +258,56 @@ fun CalculatorScreen(
   }
 
   val historyList = remember { mutableStateListOf<CalculatorHistoryItem>() }
+  val coroutineScope = rememberCoroutineScope()
   val haptic = LocalHapticFeedback.current
   val clipboardManager = LocalClipboardManager.current
   val context = LocalContext.current
+  val density = LocalDensity.current
   val exprScrollState = rememberScrollState()
+
+  val historyExpandAnimatable = remember { Animatable(if (historyTargetExpanded) 1f else 0f) }
+  val historyFraction = historyExpandAnimatable.value.coerceIn(0f, 1f)
+  val isHistoryExpanded = historyTargetExpanded || historyFraction > 0.5f
+
+  fun animateHistoryTo(expanded: Boolean) {
+    if (historyTargetExpanded != expanded) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    historyTargetExpanded = expanded
+    coroutineScope.launch {
+      historyExpandAnimatable.animateTo(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioNoBouncy,
+          stiffness = Spring.StiffnessMediumLow,
+        ),
+      )
+    }
+  }
+
+  fun toggleHistoryPanel() {
+    animateHistoryTo(!historyTargetExpanded)
+  }
+
+  BackHandler(enabled = isHistoryExpanded) {
+    animateHistoryTo(false)
+  }
+
+  val defaultDragRangePx = with(density) { 280.dp.toPx() }
+  val collapsedHandleBottomPaddingPx = with(density) { 4.dp.toPx() }
+  var maxUpperZoneHeightPx by remember { mutableFloatStateOf(0f) }
+  var settledHistoryHeightPx by remember { mutableIntStateOf(0) }
+  val historyDragRangePx = when {
+    maxUpperZoneHeightPx > 80f -> maxUpperZoneHeightPx + collapsedHandleBottomPaddingPx
+    settledHistoryHeightPx > 80 -> settledHistoryHeightPx.toFloat()
+    else -> defaultDragRangePx
+  }
+  val currentHistoryDragRangePx by rememberUpdatedState(historyDragRangePx)
+  val targetHistoryHeightPx = when {
+    settledHistoryHeightPx > 0 -> settledHistoryHeightPx
+    maxUpperZoneHeightPx > 0f -> (maxUpperZoneHeightPx + collapsedHandleBottomPaddingPx).roundToInt()
+    else -> 0
+  }
 
   val expressionHasVariableX = remember(expression) {
     CalculatorEngine.containsVariableX(expression)
@@ -595,6 +650,9 @@ fun CalculatorScreen(
         onToggleDegreeMode = { isDegreeMode = !isDegreeMode },
         isScientificExpanded = isScientificExpanded && !isGraphMode,
         onToggleScientific = {
+          if (isHistoryExpanded) {
+            animateHistoryTo(false)
+          }
           if (isGraphMode) {
             isGraphMode = false
             isScientificExpanded = true
@@ -604,6 +662,9 @@ fun CalculatorScreen(
         },
         isGraphMode = isGraphMode,
         onToggleGraphMode = {
+          if (isHistoryExpanded) {
+            animateHistoryTo(false)
+          }
           if (!isGraphMode && expression.isNotBlank() && CalculatorEngine.containsVariableX(expression)) {
             plotExpressionInGraph(expression)
           } else {
@@ -611,283 +672,568 @@ fun CalculatorScreen(
           }
         },
         historyCount = historyList.size,
+        isHistoryExpanded = isHistoryExpanded,
         onOpenUnitConverter = {
           haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
           openInUnitConverter()
         },
         onCopyResult = ::onCopyResult,
         onOpenHistory = {
-          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-          showHistorySheet = true
+          toggleHistoryPanel()
         },
       )
 
-      if (isGraphMode) {
-        CalculatorGraphContent(
-          functions = graphFunctions,
-          selectedFunctionIndex = selectedGraphFnIndex.coerceIn(0, (graphFunctions.size - 1).coerceAtLeast(0)),
-          onSelectFunction = { idx ->
-            selectedGraphFnIndex = idx
-          },
-          onToggleFunctionVisibility = { idx ->
-            if (idx in graphFunctions.indices) {
-              val entry = graphFunctions[idx]
-              graphFunctions[idx] = entry.copy(isVisible = !entry.isVisible)
+      // 3. Live Calculator Display Card (remains visible & unobstructed in standard/scientific mode even when History is pulled up)
+      if (!isGraphMode) {
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
+            .clip(RoundedCornerShape(32.dp))
+            .pointerInput(Unit) {
+              detectTapGestures(onTap = { onCopyResult() })
             }
-          },
-          onEditFunction = { idx ->
-            editingFunctionIndex = idx
-            isAddingNewFunction = false
-          },
-          onAddFunctionRequest = {
-            editingFunctionIndex = null
-            isAddingNewFunction = true
-          },
-          onApplyPreset = { presetExpr ->
-            val targetIdx = selectedGraphFnIndex.coerceIn(0, (graphFunctions.size - 1).coerceAtLeast(0))
-            if (targetIdx in graphFunctions.indices) {
-              graphFunctions[targetIdx] = graphFunctions[targetIdx].copy(
-                expression = presetExpr,
-                isVisible = true,
+            .testTag("calculator_display_card"),
+          colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+          ),
+          shape = RoundedCornerShape(32.dp),
+          border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+          ),
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(
+                horizontal = 22.dp,
+                vertical = if (isScientificExpanded) 12.dp else 18.dp,
+              ),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.End,
+          ) {
+            // Upper Expression String (scrollable horizontally)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(exprScrollState),
+              horizontalArrangement = Arrangement.End,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              val displayText = CalculatorEngine.formatDisplay(expression.ifEmpty { "0" })
+              val fontSize = when {
+                displayText.length <= 7 -> if (isScientificExpanded) 38.sp else 46.sp
+                displayText.length <= 12 -> 34.sp
+                else -> 28.sp
+              }
+              Text(
+                text = displayText,
+                style = MaterialTheme.typography.displayMedium.copy(
+                  fontSize = fontSize,
+                  fontWeight = FontWeight.Medium,
+                  letterSpacing = (-0.5).sp,
+                ),
+                color = if (errorMessage != null) {
+                  MaterialTheme.colorScheme.error
+                } else if (isJustEvaluated) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                textAlign = TextAlign.End,
+                modifier = Modifier.testTag("calculator_display_expression"),
+              )
+            }
+
+            // Lower Subtitle: Live preview (= 42), famous constant subtext, or Error message
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isScientificExpanded) 24.dp else 30.dp),
+              contentAlignment = Alignment.CenterEnd,
+            ) {
+              val previewSubtitleText = when {
+                errorMessage != null -> errorMessage!!
+                livePreview != null -> {
+                  if (expressionHasVariableX) {
+                    livePreview
+                  } else if (isJustEvaluated && easterEggConstantSubtext != null) {
+                    "= $livePreview • $easterEggConstantSubtext"
+                  } else if (easterEggConstantSubtext != null) {
+                    "= $livePreview ($easterEggConstantSubtext)"
+                  } else {
+                    "= $livePreview"
+                  }
+                }
+                else -> ""
+              }
+              AnimatedContent(
+                targetState = previewSubtitleText,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
+                label = "preview_animation",
+              ) { text ->
+                if (text.isNotEmpty()) {
+                  val hasEasterEgg = errorMessage == null && !expressionHasVariableX && easterEggConstantSubtext != null
+                  Text(
+                    text = text,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                      fontSize = if (expressionHasVariableX || hasEasterEgg) 14.sp else 20.sp,
+                      fontWeight = FontWeight.Normal,
+                    ),
+                    color = if (errorMessage != null) {
+                      MaterialTheme.colorScheme.error
+                    } else if (expressionHasVariableX || hasEasterEgg) {
+                      MaterialTheme.colorScheme.primary
+                    } else {
+                      MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.testTag("calculator_display_preview"),
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Flexible Zone: Keypad / Graph Canvas + Integrated Slide-Up Calculation History Panel
+      val showUpperZone = historyFraction < 0.999f
+      val showHistoryPanel = historyFraction > 0.001f
+      val upperWeight = (1f - historyFraction).coerceAtLeast(0.0001f)
+      val historyWeight = historyFraction.coerceAtLeast(0.0001f)
+      val targetUpperHeightPx = maxUpperZoneHeightPx.roundToInt()
+
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        // 4a. Upper Flexible Zone: Graph Content or Keypad (smoothly pushed out as History slides up)
+        if (showUpperZone) {
+          val upperVisibilityFraction = (1f - historyFraction).coerceIn(0f, 1f)
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .weight(upperWeight)
+              .onSizeChanged { size ->
+                if (historyFraction <= 0.001f && size.height > 0) {
+                  maxUpperZoneHeightPx = size.height.toFloat()
+                }
+              }
+              .clipToBounds()
+              .graphicsLayer {
+                alpha = (1f - historyFraction * 1.15f).coerceIn(0f, 1f)
+                val collapseScale = 0.94f + 0.06f * upperVisibilityFraction
+                scaleX = collapseScale
+                scaleY = collapseScale
+              }
+              .layout { measurable, constraints ->
+                val hasBoundedHeight = constraints.hasBoundedHeight
+                val boxHeight = if (hasBoundedHeight) constraints.maxHeight else 0
+                val desiredHeight = if (hasBoundedHeight && targetUpperHeightPx > 0 && historyFraction > 0.001f) {
+                  targetUpperHeightPx.coerceAtLeast(boxHeight)
+                } else {
+                  boxHeight
+                }
+                val childConstraints = if (hasBoundedHeight) {
+                  constraints.copy(
+                    minHeight = desiredHeight.coerceAtLeast(0),
+                    maxHeight = desiredHeight.coerceAtLeast(0),
+                  )
+                } else {
+                  constraints
+                }
+                val placeable = measurable.measure(childConstraints)
+                val layoutHeight = if (hasBoundedHeight) boxHeight else placeable.height
+                layout(placeable.width, layoutHeight) {
+                  placeable.placeRelative(0, 0)
+                }
+              },
+          ) {
+            if (isGraphMode) {
+              CalculatorGraphContent(
+                functions = graphFunctions,
+                selectedFunctionIndex = selectedGraphFnIndex.coerceIn(0, (graphFunctions.size - 1).coerceAtLeast(0)),
+                onSelectFunction = { idx ->
+                  selectedGraphFnIndex = idx
+                },
+                onToggleFunctionVisibility = { idx ->
+                  if (idx in graphFunctions.indices) {
+                    val entry = graphFunctions[idx]
+                    graphFunctions[idx] = entry.copy(isVisible = !entry.isVisible)
+                  }
+                },
+                onEditFunction = { idx ->
+                  editingFunctionIndex = idx
+                  isAddingNewFunction = false
+                },
+                onAddFunctionRequest = {
+                  editingFunctionIndex = null
+                  isAddingNewFunction = true
+                },
+                onApplyPreset = { presetExpr ->
+                  val targetIdx = selectedGraphFnIndex.coerceIn(0, (graphFunctions.size - 1).coerceAtLeast(0))
+                  if (targetIdx in graphFunctions.indices) {
+                    graphFunctions[targetIdx] = graphFunctions[targetIdx].copy(
+                      expression = presetExpr,
+                      isVisible = true,
+                    )
+                  } else {
+                    graphFunctions.add(
+                      GraphFunctionEntry(
+                        id = nextGraphFnId++,
+                        expression = presetExpr,
+                        colorIndex = 0,
+                        isVisible = true,
+                      ),
+                    )
+                    selectedGraphFnIndex = 0
+                  }
+                },
+                isDegreeMode = isDegreeMode,
+                xMin = graphXMin,
+                xMax = graphXMax,
+                yMin = graphYMin,
+                yMax = graphYMax,
+                onViewportChange = { newXMin, newXMax, newYMin, newYMax ->
+                  graphXMin = newXMin
+                  graphXMax = newXMax
+                  graphYMin = newYMin
+                  graphYMax = newYMax
+                  graphTraceX = graphTraceX.coerceIn(newXMin, newXMax)
+                },
+                traceX = graphTraceX,
+                onTraceXChange = { newX ->
+                  graphTraceX = newX.coerceIn(graphXMin, graphXMax)
+                },
+                isTraceMode = isTraceInteractionMode,
+                onToggleTraceMode = { isTraceInteractionMode = !isTraceInteractionMode },
+                showKeyPoints = showGraphKeyPoints,
+                onToggleKeyPoints = { showGraphKeyPoints = !showGraphKeyPoints },
+                showTangent = showGraphTangent,
+                onToggleTangent = { showGraphTangent = !showGraphTangent },
+                activeAnalysisTab = activeAnalysisTab,
+                onSelectAnalysisTab = { activeAnalysisTab = it },
+                integralLower = integralLowerBound,
+                integralUpper = integralUpperBound,
+                onIntegralBoundsChange = { lo, hi ->
+                  integralLowerBound = lo
+                  integralUpperBound = hi
+                },
+                modifier = Modifier.fillMaxSize(),
               )
             } else {
-              graphFunctions.add(
-                GraphFunctionEntry(
-                  id = nextGraphFnId++,
-                  expression = presetExpr,
-                  colorIndex = 0,
-                  isVisible = true,
-                ),
-              )
-              selectedGraphFnIndex = 0
-            }
-          },
-          isDegreeMode = isDegreeMode,
-          xMin = graphXMin,
-          xMax = graphXMax,
-          yMin = graphYMin,
-          yMax = graphYMax,
-          onViewportChange = { newXMin, newXMax, newYMin, newYMax ->
-            graphXMin = newXMin
-            graphXMax = newXMax
-            graphYMin = newYMin
-            graphYMax = newYMax
-            graphTraceX = graphTraceX.coerceIn(newXMin, newXMax)
-          },
-          traceX = graphTraceX,
-          onTraceXChange = { newX ->
-            graphTraceX = newX.coerceIn(graphXMin, graphXMax)
-          },
-          isTraceMode = isTraceInteractionMode,
-          onToggleTraceMode = { isTraceInteractionMode = !isTraceInteractionMode },
-          showKeyPoints = showGraphKeyPoints,
-          onToggleKeyPoints = { showGraphKeyPoints = !showGraphKeyPoints },
-          showTangent = showGraphTangent,
-          onToggleTangent = { showGraphTangent = !showGraphTangent },
-          activeAnalysisTab = activeAnalysisTab,
-          onSelectAnalysisTab = { activeAnalysisTab = it },
-          integralLower = integralLowerBound,
-          integralUpper = integralUpperBound,
-          onIntegralBoundsChange = { lo, hi ->
-            integralLowerBound = lo
-            integralUpperBound = hi
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f),
-        )
-      } else {
-        // 3. Calculator Body (Display Card, Collapsible Scientific Keypad, Main Keypad)
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          // Calculator Display Card
-          Card(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(32.dp))
-              .pointerInput(Unit) {
-                detectTapGestures(onTap = { onCopyResult() })
-              }
-              .testTag("calculator_display_card"),
-            colors = CardDefaults.cardColors(
-              containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
-            ),
-            shape = RoundedCornerShape(32.dp),
-            border = BorderStroke(
-              width = 1.dp,
-              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-            ),
-          ) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                  horizontal = 22.dp,
-                  vertical = if (isScientificExpanded) 12.dp else 18.dp,
-                ),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
-              horizontalAlignment = Alignment.End,
-            ) {
-              // Upper Expression String (scrollable horizontally)
-              Row(
+              Column(
                 modifier = Modifier
-                  .fillMaxWidth()
-                  .horizontalScroll(exprScrollState),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
+                  .fillMaxSize()
+                  .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                val displayText = CalculatorEngine.formatDisplay(expression.ifEmpty { "0" })
-                val fontSize = when {
-                  displayText.length <= 7 -> if (isScientificExpanded) 38.sp else 46.sp
-                  displayText.length <= 12 -> 34.sp
-                  else -> 28.sp
+                // Scientific Keypad Drawer (Collapsible)
+                AnimatedVisibility(
+                  visible = isScientificExpanded,
+                  enter = expandVertically() + fadeIn(),
+                  exit = shrinkVertically() + fadeOut(),
+                ) {
+                  ScientificKeypad(
+                    onInputChar = ::onInputChar,
+                    onInputFunction = { fn -> onInputChar("$fn(") },
+                    onMemoryClear = {
+                      memoryValue = 0.0
+                      Toast.makeText(context, "Memory cleared", Toast.LENGTH_SHORT).show()
+                    },
+                    onMemoryRecall = {
+                      onInputChar(CalculatorEngine.formatResult(memoryValue))
+                    },
+                    onMemoryAdd = {
+                      try {
+                        val v = CalculatorEngine.evaluate(expression.ifEmpty { "0" }, isDegreeMode)
+                        memoryValue += v
+                        Toast.makeText(context, "M+ (${CalculatorEngine.formatResult(memoryValue)})", Toast.LENGTH_SHORT).show()
+                      } catch (_: Exception) {}
+                    },
+                    onMemorySubtract = {
+                      try {
+                        val v = CalculatorEngine.evaluate(expression.ifEmpty { "0" }, isDegreeMode)
+                        memoryValue -= v
+                        Toast.makeText(context, "M- (${CalculatorEngine.formatResult(memoryValue)})", Toast.LENGTH_SHORT).show()
+                      } catch (_: Exception) {}
+                    },
+                    hasMemory = memoryValue != 0.0,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(bottom = 2.dp),
+                  )
                 }
-                Text(
-                  text = displayText,
-                  style = MaterialTheme.typography.displayMedium.copy(
-                    fontSize = fontSize,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = (-0.5).sp,
-                  ),
-                  color = if (errorMessage != null) {
-                    MaterialTheme.colorScheme.error
-                  } else if (isJustEvaluated) {
-                    MaterialTheme.colorScheme.primary
-                  } else {
-                    MaterialTheme.colorScheme.onSurface
+
+                // Main 4x5 Calculator Keypad
+                MainCalculatorKeypad(
+                  onDigit = { onInputChar(it.toString()) },
+                  onOperator = { onInputChar(it) },
+                  onDecimal = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    errorMessage = null
+                    if (isJustEvaluated) {
+                      expression = "0."
+                      isJustEvaluated = false
+                    } else {
+                      val tokens = expression.split(Regex("[+\\-−×*÷/^()%]"))
+                      val lastToken = tokens.lastOrNull() ?: ""
+                      if (!lastToken.contains(".")) {
+                        if (lastToken.isEmpty() || !lastToken.last().isDigit()) {
+                          expression += "0."
+                        } else {
+                          expression += "."
+                        }
+                      }
+                    }
                   },
-                  maxLines = 1,
-                  textAlign = TextAlign.End,
-                  modifier = Modifier.testTag("calculator_display_expression"),
+                  onToggleSign = ::onToggleSign,
+                  onBackspace = ::onBackspace,
+                  onClear = ::onClear,
+                  onEquals = ::onEvaluate,
+                  onParenthesis = ::onSmartParenthesis,
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
                 )
               }
+            }
+          }
+        }
 
-              // Lower Subtitle: Live preview (= 42), famous constant subtext, or Error message
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(if (isScientificExpanded) 24.dp else 30.dp),
-                contentAlignment = Alignment.CenterEnd,
-              ) {
-                val previewSubtitleText = when {
-                  errorMessage != null -> errorMessage!!
-                  livePreview != null -> {
-                    if (expressionHasVariableX) {
-                      livePreview
-                    } else if (isJustEvaluated && easterEggConstantSubtext != null) {
-                      "= $livePreview • $easterEggConstantSubtext"
-                    } else if (easterEggConstantSubtext != null) {
-                      "= $livePreview ($easterEggConstantSubtext)"
-                    } else {
-                      "= $livePreview"
-                    }
+        // 4b. Integrated Calculation History Grab Handle Bar (modeled after Music Player Queue & Dice Roller Roll History)
+        val arrowRotation by animateFloatAsState(
+          targetValue = if (isHistoryExpanded) 180f else 0f,
+          label = "CalculatorHistoryChevronRotation",
+        )
+        var handleLayoutCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+              start = 16.dp,
+              end = 16.dp,
+              bottom = ((1f - historyFraction) * 4f).dp,
+            )
+            .onGloballyPositioned { coords ->
+              handleLayoutCoordinates = coords
+            }
+            .pointerInput(Unit) {
+              var dragStartFraction = 0f
+              var dragStartRootY = 0f
+              var totalRootDragY = 0f
+              var lastStepRootDeltaY = 0f
+              detectVerticalDragGestures(
+                onDragStart = { startOffset ->
+                  dragStartFraction = historyExpandAnimatable.value
+                  dragStartRootY = handleLayoutCoordinates?.localToRoot(startOffset)?.y ?: startOffset.y
+                  totalRootDragY = 0f
+                  lastStepRootDeltaY = 0f
+                  coroutineScope.launch {
+                    historyExpandAnimatable.stop()
                   }
-                  else -> ""
-                }
-                AnimatedContent(
-                  targetState = previewSubtitleText,
-                  transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
-                  label = "preview_animation",
-                ) { text ->
-                  if (text.isNotEmpty()) {
-                    val hasEasterEgg = errorMessage == null && !expressionHasVariableX && easterEggConstantSubtext != null
-                    Text(
-                      text = text,
-                      style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = if (expressionHasVariableX || hasEasterEgg) 14.sp else 20.sp,
-                        fontWeight = FontWeight.Normal,
-                      ),
-                      color = if (errorMessage != null) {
-                        MaterialTheme.colorScheme.error
-                      } else if (expressionHasVariableX || hasEasterEgg) {
-                        MaterialTheme.colorScheme.primary
-                      } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                      },
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                      textAlign = TextAlign.End,
-                      modifier = Modifier.testTag("calculator_display_preview"),
-                    )
+                },
+                onVerticalDrag = { change, dragAmount ->
+                  change.consume()
+                  val currentRootY = handleLayoutCoordinates?.localToRoot(change.position)?.y
+                  val newTotalRootDragY = if (currentRootY != null) {
+                    currentRootY - dragStartRootY
+                  } else {
+                    totalRootDragY + dragAmount
                   }
+                  val stepDelta = newTotalRootDragY - totalRootDragY
+                  if (abs(stepDelta) > 0.5f) {
+                    lastStepRootDeltaY = stepDelta
+                  }
+                  totalRootDragY = newTotalRootDragY
+                  val rangePx = currentHistoryDragRangePx.coerceAtLeast(1f)
+                  val nextFraction = (dragStartFraction - (totalRootDragY / rangePx)).coerceIn(0f, 1f)
+                  coroutineScope.launch {
+                    historyExpandAnimatable.snapTo(nextFraction)
+                  }
+                },
+                onDragEnd = {
+                  val cur = historyExpandAnimatable.value
+                  val shouldExpand = when {
+                    lastStepRootDeltaY < -6f || (totalRootDragY < -24f && lastStepRootDeltaY <= 0f) -> true
+                    lastStepRootDeltaY > 6f || (totalRootDragY > 24f && lastStepRootDeltaY >= 0f) -> false
+                    else -> cur >= 0.5f
+                  }
+                  animateHistoryTo(shouldExpand)
+                },
+                onDragCancel = {
+                  animateHistoryTo(historyExpandAnimatable.value >= 0.5f)
+                },
+              )
+            }
+            .pointerInput(Unit) {
+              detectTapGestures(
+                onTap = { toggleHistoryPanel() },
+              )
+            }
+            .semantics {
+              contentDescription = if (isHistoryExpanded) {
+                "Collapse calculation history"
+              } else {
+                "Expand calculation history"
+              }
+              onClick {
+                toggleHistoryPanel()
+                true
+              }
+            }
+            .testTag("calculator_history_panel_toggle"),
+        ) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 4.dp, vertical = 8.dp)
+              .heightIn(min = 22.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            // Left: History icon, label, and count badge
+            Row(
+              modifier = Modifier.align(Alignment.CenterStart),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Default.History,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = "History",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              if (historyList.isNotEmpty()) {
+                Badge(
+                  containerColor = MaterialTheme.colorScheme.primaryContainer,
+                  contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                  Text(
+                    text = historyList.size.toString(),
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                  )
                 }
               }
             }
-          }
 
-          // Scientific Keypad Drawer (Collapsible)
-          AnimatedVisibility(
-            visible = isScientificExpanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-          ) {
-            ScientificKeypad(
-              onInputChar = ::onInputChar,
-              onInputFunction = { fn -> onInputChar("$fn(") },
-              onMemoryClear = {
-                memoryValue = 0.0
-                Toast.makeText(context, "Memory cleared", Toast.LENGTH_SHORT).show()
-              },
-              onMemoryRecall = {
-                onInputChar(CalculatorEngine.formatResult(memoryValue))
-              },
-              onMemoryAdd = {
-                try {
-                  val v = CalculatorEngine.evaluate(expression.ifEmpty { "0" }, isDegreeMode)
-                  memoryValue += v
-                  Toast.makeText(context, "M+ (${CalculatorEngine.formatResult(memoryValue)})", Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {}
-              },
-              onMemorySubtract = {
-                try {
-                  val v = CalculatorEngine.evaluate(expression.ifEmpty { "0" }, isDegreeMode)
-                  memoryValue -= v
-                  Toast.makeText(context, "M- (${CalculatorEngine.formatResult(memoryValue)})", Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {}
-              },
-              hasMemory = memoryValue != 0.0,
+            // Center: Drag bar pill
+            Box(
               modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 2.dp),
+                .align(Alignment.Center)
+                .width(36.dp)
+                .height(4.dp)
+                .background(
+                  color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                  shape = CircleShape,
+                )
+                .testTag("calculator_history_drag_handle"),
             )
-          }
 
-          // Main 4x5 Calculator Keypad
-          MainCalculatorKeypad(
-            onDigit = { onInputChar(it.toString()) },
-            onOperator = { onInputChar(it) },
-            onDecimal = {
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              errorMessage = null
-              if (isJustEvaluated) {
-                expression = "0."
-                isJustEvaluated = false
-              } else {
-                val tokens = expression.split(Regex("[+\\-−×*÷/^()%]"))
-                val lastToken = tokens.lastOrNull() ?: ""
-                if (!lastToken.contains(".")) {
-                  if (lastToken.isEmpty() || !lastToken.last().isDigit()) {
-                    expression += "0."
-                  } else {
-                    expression += "."
-                  }
-                }
+            // Right: Last calculation preview & rotating chevron
+            Row(
+              modifier = Modifier.align(Alignment.CenterEnd),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              if (!isHistoryExpanded && historyList.isNotEmpty()) {
+                val last = historyList.first()
+                Text(
+                  text = "Last: = ${last.result}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.widthIn(max = 132.dp),
+                )
               }
-            },
-            onToggleSign = ::onToggleSign,
-            onBackspace = ::onBackspace,
-            onClear = ::onClear,
-            onEquals = ::onEvaluate,
-            onParenthesis = ::onSmartParenthesis,
+              Icon(
+                imageVector = Icons.Default.KeyboardArrowUp,
+                contentDescription = "Toggle history panel",
+                modifier = Modifier
+                  .size(18.dp)
+                  .rotate(arrowRotation),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+
+        // 4c. Lower Flexible Zone: Integrated Slide-Up Calculation History Panel
+        if (showHistoryPanel) {
+          Box(
             modifier = Modifier
               .fillMaxWidth()
-              .weight(1f),
-          )
+              .weight(historyWeight)
+              .onSizeChanged { size ->
+                if (historyFraction >= 0.999f && size.height > 0) {
+                  settledHistoryHeightPx = size.height
+                }
+              }
+              .clipToBounds()
+              .graphicsLayer {
+                alpha = (historyFraction * 1.35f).coerceIn(0f, 1f)
+              }
+              .layout { measurable, constraints ->
+                val hasBoundedHeight = constraints.hasBoundedHeight
+                val boxHeight = if (hasBoundedHeight) constraints.maxHeight else 0
+                val desiredHeight = if (hasBoundedHeight && targetHistoryHeightPx > 0 && historyFraction < 0.999f) {
+                  targetHistoryHeightPx.coerceAtLeast(boxHeight)
+                } else {
+                  boxHeight
+                }
+                val childConstraints = if (hasBoundedHeight) {
+                  constraints.copy(
+                    minHeight = desiredHeight.coerceAtLeast(0),
+                    maxHeight = desiredHeight.coerceAtLeast(0),
+                  )
+                } else {
+                  constraints
+                }
+                val placeable = measurable.measure(childConstraints)
+                val layoutHeight = if (hasBoundedHeight) boxHeight else placeable.height
+                layout(placeable.width, layoutHeight) {
+                  placeable.placeRelative(0, 0)
+                }
+              },
+          ) {
+            HistorySheetContent(
+              history = historyList,
+              onSelectHistoryItem = { item ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                expression = item.result
+                isDegreeMode = item.isDegreeMode
+                isJustEvaluated = true
+                animateHistoryTo(false)
+              },
+              onRestoreExpression = { item ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                expression = item.expression
+                isDegreeMode = item.isDegreeMode
+                isJustEvaluated = false
+                animateHistoryTo(false)
+              },
+              onClearHistory = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                historyList.clear()
+              },
+              onClose = { animateHistoryTo(false) },
+              modifier = Modifier.fillMaxSize(),
+            )
+          }
         }
       }
     }
@@ -940,110 +1286,6 @@ fun CalculatorScreen(
         },
       )
     }
-
-    // Scrim overlay behind history panel
-    AnimatedVisibility(
-      visible = showHistorySheet,
-      enter = fadeIn(tween(250)),
-      exit = fadeOut(tween(200)),
-    ) {
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(Color.Black.copy(alpha = 0.45f))
-          .pointerInput(Unit) {
-            detectTapGestures { showHistorySheet = false }
-          },
-      )
-    }
-
-    // History Panel popup from underneath the main toolbox navigation panel
-    AnimatedVisibility(
-      visible = showHistorySheet,
-      enter = slideInVertically(
-        initialOffsetY = { it },
-        animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
-      ) + fadeIn(tween(150)),
-      exit = slideOutVertically(
-        targetOffsetY = { it },
-        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
-      ) + fadeOut(tween(150)),
-      modifier = Modifier.align(Alignment.BottomCenter),
-    ) {
-      Surface(
-        modifier = Modifier
-          .fillMaxWidth()
-          .fillMaxHeight(0.72f)
-          .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-          .pointerInput(Unit) {
-            detectVerticalDragGestures { _, dragAmount ->
-              if (dragAmount > 20f) {
-                showHistorySheet = false
-              }
-            }
-          },
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 6.dp,
-        shadowElevation = 12.dp,
-      ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-          // Compact drag handle
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(28.dp)
-              .clickable { showHistorySheet = false }
-              .pointerInput(Unit) {
-                detectVerticalDragGestures { _, dragAmount ->
-                  if (dragAmount > 10f) {
-                    showHistorySheet = false
-                  }
-                }
-              }
-              .testTag("calculator_history_drag_handle")
-              .semantics {
-                contentDescription = "Collapse calculation history"
-              },
-            contentAlignment = Alignment.Center,
-          ) {
-            Box(
-              modifier = Modifier
-                .width(36.dp)
-                .height(4.dp)
-                .background(
-                  color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                  shape = CircleShape,
-                ),
-            )
-          }
-
-          HistorySheetContent(
-            history = historyList,
-            onSelectHistoryItem = { item ->
-              expression = item.result
-              isDegreeMode = item.isDegreeMode
-              showHistorySheet = false
-              isJustEvaluated = true
-            },
-            onRestoreExpression = { item ->
-              expression = item.expression
-              isDegreeMode = item.isDegreeMode
-              showHistorySheet = false
-              isJustEvaluated = false
-            },
-            onClearHistory = {
-              historyList.clear()
-            },
-            onClose = { showHistorySheet = false },
-            bottomPadding = bottomPadding,
-            modifier = Modifier
-              .fillMaxWidth()
-              .weight(1f),
-          )
-        }
-      }
-    }
   }
 }
 
@@ -1056,6 +1298,7 @@ private fun CalculatorPillNavigationBar(
   isGraphMode: Boolean,
   onToggleGraphMode: () -> Unit,
   historyCount: Int,
+  isHistoryExpanded: Boolean = false,
   onOpenUnitConverter: () -> Unit,
   onCopyResult: () -> Unit,
   onOpenHistory: () -> Unit,
@@ -1135,10 +1378,21 @@ private fun CalculatorPillNavigationBar(
       Surface(
         onClick = onOpenHistory,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (isHistoryExpanded) {
+          MaterialTheme.colorScheme.primaryContainer
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerHigh
+        },
         tonalElevation = 3.dp,
         shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        border = BorderStroke(
+          width = 1.dp,
+          color = if (isHistoryExpanded) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+          } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+          },
+        ),
         modifier = Modifier
           .size(34.dp)
           .testTag("calculator_history_button"),
@@ -1159,7 +1413,11 @@ private fun CalculatorPillNavigationBar(
             Icon(
               imageVector = Icons.Default.History,
               contentDescription = "Calculation history",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              tint = if (isHistoryExpanded) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
               modifier = Modifier.size(18.dp),
             )
           }
@@ -1615,110 +1873,110 @@ private fun HistorySheetContent(
   onRestoreExpression: (CalculatorHistoryItem) -> Unit,
   onClearHistory: () -> Unit,
   onClose: () -> Unit,
-  bottomPadding: Dp = 0.dp,
   modifier: Modifier = Modifier,
 ) {
   Column(
     modifier = modifier
-      .fillMaxWidth()
-      .padding(horizontal = 20.dp, vertical = 8.dp)
+      .fillMaxSize()
       .testTag("calculator_history_sheet"),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    // Header
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+    // Compact action bar beneath the grab handle
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 4.dp),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      Text(
+        text = if (history.isEmpty()) {
+          "Calculation History"
+        } else {
+          "Tap result to insert • Edit to modify"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+
       Row(
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.History,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Text(
-          text = "Calculation History",
-          style = MaterialTheme.typography.titleLarge,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-      }
-
-      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (history.isNotEmpty()) {
           IconButton(
             onClick = onClearHistory,
-            modifier = Modifier.testTag("calculator_clear_history_button"),
+            modifier = Modifier
+              .size(32.dp)
+              .testTag("calculator_clear_history_button"),
           ) {
             Icon(
               imageVector = Icons.Default.DeleteOutline,
               contentDescription = "Clear all history",
               tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(18.dp),
             )
           }
         }
-        IconButton(onClick = onClose) {
+        IconButton(
+          onClick = onClose,
+          modifier = Modifier.size(32.dp),
+        ) {
           Icon(
             imageVector = Icons.Default.Close,
             contentDescription = "Close history",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
           )
         }
       }
     }
-
-    HorizontalDivider()
 
     if (history.isEmpty()) {
       Box(
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f)
-          .padding(bottom = bottomPadding),
+          .padding(24.dp),
         contentAlignment = Alignment.Center,
       ) {
         Text(
-          text = "No calculations in history yet",
+          text = "No calculations in history yet — press = to log calculations!",
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
+          textAlign = TextAlign.Center,
         )
       }
     } else {
       LazyColumn(
         modifier = Modifier
           .fillMaxWidth()
-          .weight(1f),
+          .weight(1f)
+          .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding + 24.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
       ) {
         items(history, key = { it.id }) { item ->
           Card(
             modifier = Modifier
               .fillMaxWidth()
-              .clip(RoundedCornerShape(24.dp))
+              .clip(RoundedCornerShape(14.dp))
               .clickable { onSelectHistoryItem(item) }
               .testTag("calculator_history_item_${item.id}"),
             colors = CardDefaults.cardColors(
-              containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
             ),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
           ) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {

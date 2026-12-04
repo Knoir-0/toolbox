@@ -999,6 +999,61 @@ class NotesScreenTest {
   }
 
   @Test
+  fun todoListScreen_savedTasksPullUpPanel_expandsAddsTemplatesLiveAndCollapses() {
+    val savedMorning = TodoItem(
+      id = "saved-morning",
+      title = "Morning Routine",
+    )
+    val savedGrocery = TodoItem(
+      id = "saved-grocery",
+      title = "Grocery Shopping",
+    )
+    val todoRepo = InMemoryTodoListRepository(
+      initialSavedTasks = listOf(savedMorning, savedGrocery),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        TodoListScreen(repository = todoRepo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Persistent grab handle bar is visible at the bottom with count badge and preview
+    val toggleBar = composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle")
+    toggleBar.assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_drag_handle", useUnmergedTree = true).assertExists()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_sheet").assertDoesNotExist()
+
+    // Tap grab handle bar to expand Saved Tasks pull-up panel
+    toggleBar.performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("todo_saved_tasks_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_save_template_input").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_saved_item_saved-morning").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_saved_item_saved-grocery").assertIsDisplayed()
+
+    // Tapping saved templates adds them immediately while keeping the pull-up panel open & updating pill count live
+    composeTestRule.onNodeWithTag("todo_saved_item_saved-morning").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("1 task").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_sheet").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("todo_saved_item_saved-grocery").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("2 tasks").assertIsDisplayed()
+
+    // Tap grab handle bar again to collapse panel and reveal the added tasks in the list
+    toggleBar.performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("todo_saved_tasks_sheet").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Morning Routine").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Grocery Shopping").assertIsDisplayed()
+  }
+
+  @Test
   fun notesScreen_reorderingChecklistItemsNearVisibleEdges_autoScrollsAndReordersList() {
     val items = (1..22).map { index ->
       NoteChecklistItem(

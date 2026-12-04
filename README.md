@@ -12,12 +12,12 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 
 | Tool | Category | Summary |
 | :--- | :--- | :--- |
-| **🔢 Calculate** | Math | Scientific & standard calculator with history, memory registers, and 2D function graphing (tracing, tangents, roots, intersections, integrals). |
+| **🔢 Calculate** | Math | Scientific & standard calculator with pull-up calculation history, memory registers, and 2D function graphing (tracing, tangents, roots, intersections, integrals). |
 | **📏 Ruler** | Math | Calibrated on-screen ruler (metric & imperial), caliper, pitch gauge, protractor, and 2-axis spirit level. |
 | **📐 Units** `†` | Math | Two-way unit converter covering 45 units across Length, Weight, Temperature, Volume, Speed, and Data. |
 | **🧪 Elements** `†` | Math | Interactive 118-element Periodic Table with temperature phase simulator, Bohr shell diagrams, molar mass calculator, and AppWidget. |
 | **🗒️ Notes** | Productivity | Offline Keep-style notes & nested checklists saved as `.text` files in `/Notes`, with colors, labels, pinning, and AppWidget. |
-| **📝 To Do** | Productivity | Offline task & nested subtask manager backed by `/ToDo/to-do.text`, with scheduling, custom recurrence, alarm reminders, templates, and AppWidget. |
+| **📝 To Do** | Productivity | Offline task & nested subtask manager backed by `/ToDo/to-do.text`, with scheduling, custom recurrence, alarm reminders, pull-up saved task templates, and AppWidget. |
 | **📅 Calendar** | Productivity | Schedule, Month, Week, and Day planner with gated two-way Android calendar sync, projected To Do tasks, `.ics` import/export, and 2 AppWidgets. |
 | **📷 Camera** | Media | Photo (multi-frame Night Sight with pyramid tile alignment, highlight recovery, shadow chroma denoise, Android 12+ `EXTENSION_NIGHT` support & front Screen Fill-Light, plus filters, aspect ratios, grids & self-timer), Video (with low-light AE auto-FPS), seamless multi-lens optical zoom (`Ultra` / `Wide` / `Tele`), QR/barcode scanner & generator, ML Kit OCR document scanner, live MediaPipe Vision (`EfficientDet-Lite2` + `EfficientNet-Lite2`), Smart AF, and AppWidget. |
 | **🏞️ Gallery** | Media | Photo & video organizer with pinchable grid density, inline muted video previews, on-device MediaPipe Vision & ML Kit OCR smart tag search, and editor handoffs. |
