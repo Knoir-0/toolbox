@@ -439,10 +439,9 @@ fun CameraScreen(
     prefs?.edit()?.putBoolean(PREF_KEY_CAMERA_MIRROR_FRONT, mirror)?.apply()
   }
 
-  // Floating Night Mode state (Auto, On, Off) positioned to the left of the zoom options
+  // Floating Night Mode state: always defaults to Auto on fresh Camera launch, cycling Auto -> On -> Off
   var nightMode by rememberSaveable {
-    val saved = prefs?.getString(PREF_KEY_CAMERA_NIGHT_MODE, null)
-    mutableStateOf(CameraNightMode.fromNameOrDefault(saved))
+    mutableStateOf(CameraNightMode.DEFAULT)
   }
 
   fun updateNightMode(newNightMode: CameraNightMode) {

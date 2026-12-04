@@ -1,6 +1,8 @@
 package com.example.toolbox.ui.tools
 
 import junit.framework.TestCase.assertEquals
+import junit.framework.TestCase.assertFalse
+import junit.framework.TestCase.assertNull
 import junit.framework.TestCase.assertTrue
 import org.json.JSONObject
 import org.junit.Test
@@ -68,6 +70,48 @@ class DiceRollerTest {
     assertEquals(original.modifier, restored.modifier)
     assertEquals(original.rollMode, restored.rollMode)
     assertEquals(original.notation, restored.notation)
+    assertNull(restored.spellId)
+    assertNull(restored.linkedSpell)
+
+    val linkedSavedRoll = SavedDiceRoll(
+      id = UUID.randomUUID().toString(),
+      name = "Fireball",
+      dieType = DieType.D6,
+      diceCount = 9,
+      modifier = 0,
+      rollMode = RollMode.NORMAL,
+      spellId = "fireball",
+    )
+    val restoredLinked = SavedDiceRoll.fromJson(linkedSavedRoll.toJson())
+    assertEquals("fireball", restoredLinked.spellId)
+    assertEquals("Fireball", restoredLinked.linkedSpell?.name)
+    assertEquals(DndSpellSchool.EVOCATION, restoredLinked.linkedSpell?.school)
+  }
+
+  @Test
+  fun resolveLinkedSpellIdForSave_linksOnlyWhenUnchangedFromSpellbook() {
+    // Saved from spellbook without changing the name -> preserves spellId
+    assertEquals(
+      "magic_missile",
+      resolveLinkedSpellIdForSave(savedName = "Magic Missile", activeSpellId = "magic_missile"),
+    )
+    assertEquals(
+      "weapon_greatsword",
+      resolveLinkedSpellIdForSave(savedName = "  Greatsword  ", activeSpellId = "weapon_greatsword"),
+    )
+
+    // Saved from spellbook after changing the name -> unlinks (returns null)
+    assertNull(
+      resolveLinkedSpellIdForSave(savedName = "Arcane Volley", activeSpellId = "magic_missile"),
+    )
+    assertNull(
+      resolveLinkedSpellIdForSave(savedName = "My Greatsword", activeSpellId = "weapon_greatsword"),
+    )
+
+    // Manual roll typed with a spell's name without originating from spellbook -> returns null
+    assertNull(
+      resolveLinkedSpellIdForSave(savedName = "Fireball", activeSpellId = null),
+    )
   }
 
   @Test
@@ -114,19 +158,78 @@ class DiceRollerTest {
     // Old non-SRD spells like Toll the Dead must not be present
     assertTrue(allEntries.none { it.name.equals("Toll the Dead", ignoreCase = true) })
 
-    // Verify first and last alphabetical SRD 5.2.1 spells are present with full descriptions
+    // Verify all 339 spells have clean structured fields and no raw metadata headers in description
+    val spellsOnly = allEntries.filter { !it.isWeapon }
+    assertEquals(339, spellsOnly.size)
+    spellsOnly.forEach { spell ->
+      assertTrue("Missing school for ${spell.name}", spell.school != null)
+      assertTrue("Missing classes for ${spell.name}", spell.classes.isNotEmpty())
+      assertTrue("Missing castingTime for ${spell.name}", !spell.castingTime.isNullOrBlank())
+      assertTrue("Missing range for ${spell.name}", !spell.range.isNullOrBlank())
+      assertTrue("Missing components for ${spell.name}", spell.components.isNotEmpty())
+      assertTrue("Missing duration for ${spell.name}", !spell.duration.isNullOrBlank())
+      assertFalse(
+        "Raw header remained in description for ${spell.name}",
+        spell.description.contains("Casting Time:"),
+      )
+      assertFalse(
+        "Raw upcast label remained in description for ${spell.name}",
+        spell.description.contains("Using a Higher-Level Spell Slot.") ||
+          spell.description.contains("Cantrip Upgrade."),
+      )
+    }
+
+    // Verify first and last alphabetical SRD 5.2.1 spells are present with structured fields
     val acidArrow = DndSpellCatalog.searchSpells(query = "Acid Arrow").first()
     assertEquals("Acid Arrow", acidArrow.name)
     assertEquals(2, acidArrow.level)
+    assertEquals(DndSpellSchool.EVOCATION, acidArrow.school)
+    assertEquals(listOf(DndCharacterClass.WIZARD), acidArrow.classes)
+    assertEquals("Action", acidArrow.castingTime)
+    assertEquals("90 feet", acidArrow.range)
+    assertEquals(
+      listOf(DndSpellComponent.VERBAL, DndSpellComponent.SOMATIC, DndSpellComponent.MATERIAL),
+      acidArrow.components,
+    )
+    assertEquals("powdered rhubarb leaf", acidArrow.materialComponent)
+    assertFalse(acidArrow.isMaterialConsumed)
+    assertEquals("Instantaneous", acidArrow.duration)
+    assertFalse(acidArrow.isConcentration)
     assertEquals(DieType.D4, acidArrow.dieType)
     assertEquals(4, acidArrow.diceCount)
-    assertTrue(acidArrow.description.contains("powdered rhubarb leaf"))
     assertTrue(acidArrow.description.contains("4d4 Acid damage"))
+    assertEquals("Using a Higher-Level Spell Slot", acidArrow.higherLevelTitle)
+    assertTrue(acidArrow.higherLevelDescription!!.contains("1d4 for each spell slot level above 2"))
 
     val zoneOfTruth = DndSpellCatalog.searchSpells(query = "Zone of Truth").first()
     assertEquals("Zone of Truth", zoneOfTruth.name)
     assertEquals(2, zoneOfTruth.level)
+    assertEquals(DndSpellSchool.ENCHANTMENT, zoneOfTruth.school)
+    assertEquals("60 feet", zoneOfTruth.range)
+    assertEquals("10 minutes", zoneOfTruth.duration)
     assertTrue(zoneOfTruth.description.contains("Charisma saving throw"))
+
+    // Verify ritual, concentration, reaction trigger, consumed material, and cantrip upgrade extraction
+    val alarm = DndSpellCatalog.searchSpells(query = "Alarm").first { it.id == "alarm" }
+    assertEquals("1 minute", alarm.castingTime)
+    assertTrue(alarm.isRitual)
+    assertTrue(DndSpellCatalog.searchSpells(query = "Ritual").contains(alarm))
+
+    val alterSelf = DndSpellCatalog.searchSpells(query = "Alter Self").first { it.id == "alter_self" }
+    assertTrue(alterSelf.isConcentration)
+    assertEquals("Up to 1 hour", alterSelf.duration)
+    assertEquals("Concentration, up to 1 hour", alterSelf.durationLabel)
+
+    val shield = DndSpellCatalog.searchSpells(query = "Shield").first { it.id == "shield" }
+    assertEquals("Reaction", shield.castingTime)
+    assertTrue(shield.castingTrigger!!.contains("Magic Missile"))
+
+    val arcaneLock = DndSpellCatalog.searchSpells(query = "Arcane Lock").first { it.id == "arcane_lock" }
+    assertTrue(arcaneLock.isMaterialConsumed)
+
+    val eldritchBlast = DndSpellCatalog.searchSpells(query = "Eldritch Blast").first()
+    assertEquals("Cantrip Upgrade", eldritchBlast.higherLevelTitle)
+    assertTrue(eldritchBlast.higherLevelDescription!!.contains("two beams at level 5"))
 
     // Verify Fireball is ranked first when searching "Fireball"
     val fireballResults = DndSpellCatalog.searchSpells(query = "Fireball")
@@ -143,10 +246,14 @@ class DiceRollerTest {
     assertTrue(healingSpells.any { it.name == "Cure Wounds" })
     assertTrue(healingSpells.all { it.category == DndSpellCategory.HEALING })
 
-    // Verify SRD 5.2.1 Weapons are included and filterable
+    // Verify SRD 5.2.1 Weapons are included, structured, and filterable
     val weapons = DndSpellCatalog.searchSpells(category = DndSpellCategory.WEAPONS)
     assertEquals(38, weapons.size)
-    assertTrue(weapons.all { it.category == DndSpellCategory.WEAPONS && it.levelLabel == "Weapon" })
+    assertTrue(weapons.all { it.category == DndSpellCategory.WEAPONS && it.levelLabel == "Weapon" && it.weaponDetails != null })
+    weapons.forEach { weapon ->
+      assertFalse(weapon.description.contains("Damage:"))
+      assertFalse(weapon.description.startsWith("Mastery ("))
+    }
 
     val greatsword = DndSpellCatalog.searchSpells(query = "Greatsword").first()
     assertEquals("Greatsword", greatsword.name)
@@ -154,12 +261,19 @@ class DiceRollerTest {
     assertEquals(DieType.D6, greatsword.dieType)
     assertEquals(2, greatsword.diceCount)
     assertEquals("2d6", greatsword.notation)
-    assertTrue(greatsword.description.contains("Graze"))
+    assertEquals(DndWeaponType.MARTIAL_MELEE, greatsword.weaponDetails?.weaponType)
+    assertEquals(listOf("Heavy", "Two-Handed"), greatsword.weaponDetails?.properties)
+    assertEquals("Graze", greatsword.weaponDetails?.mastery)
+    assertEquals("6 lb.", greatsword.weaponDetails?.weight)
+    assertEquals("50 GP", greatsword.weaponDetails?.cost)
+    assertTrue(DndSpellCatalog.searchSpells(query = "Graze").contains(greatsword))
 
     val longsword = DndSpellCatalog.searchSpells(query = "Longsword").first()
     assertEquals("Longsword", longsword.name)
     assertEquals("1d8", longsword.notation)
-    assertTrue(longsword.description.contains("Versatile (1d10)"))
+    assertEquals(listOf("Versatile (1d10)"), longsword.weaponDetails?.properties)
+    assertEquals("Sap", longsword.weaponDetails?.mastery)
+    assertTrue(DndSpellCatalog.searchSpells(query = "Versatile (1d10)").contains(longsword))
 
     // Verify CC-BY-4.0 attribution text
     assertTrue(DndSpellCatalog.SRD_ATTRIBUTION_TEXT.contains("System Reference Document 5.2.1"))

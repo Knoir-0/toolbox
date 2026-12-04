@@ -25,8 +25,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,8 +50,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.example.toolbox.ui.theme.CircleShape
 import com.example.toolbox.ui.theme.HorizontalHexagonShape
 import com.example.toolbox.ui.theme.currentHexagonIconButtons
@@ -115,6 +120,7 @@ import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -127,6 +133,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -143,8 +150,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -153,6 +163,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -163,6 +174,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.toolbox.ui.theme.ToolboxTheme
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -206,6 +218,7 @@ data class DiceRollResult(
   val droppedRolls: List<Int> = emptyList(),
   val total: Int,
   val label: String? = null,
+  val spellId: String? = null,
 ) {
   val notation: String
     get() {
@@ -278,6 +291,19 @@ fun isInDiceJail(
   threshold: Int = DICE_JAIL_CONSECUTIVE_NAT_1_THRESHOLD,
 ): Boolean = countConsecutiveNatural1s(history) >= threshold.coerceAtLeast(2)
 
+/**
+ * Resolves the linked SRD [DndSpell.id] when saving a roll: links back to [activeSpellId] only when
+ * the roll originated from a spell/weapon entry and the user saved it without changing its name.
+ */
+internal fun resolveLinkedSpellIdForSave(
+  savedName: String,
+  activeSpellId: String?,
+): String? {
+  if (activeSpellId.isNullOrBlank()) return null
+  val spell = DndSpellCatalog.findById(activeSpellId) ?: return null
+  return if (savedName.trim() == spell.name) spell.id else null
+}
+
 data class SavedDiceRoll(
   val id: String = java.util.UUID.randomUUID().toString(),
   val name: String,
@@ -285,7 +311,11 @@ data class SavedDiceRoll(
   val diceCount: Int,
   val modifier: Int,
   val rollMode: RollMode = RollMode.NORMAL,
+  val spellId: String? = null,
 ) {
+  val linkedSpell: DndSpell?
+    get() = DndSpellCatalog.findById(spellId)
+
   val notation: String
     get() {
       if (diceCount <= 0) return modifier.toString()
@@ -311,6 +341,9 @@ data class SavedDiceRoll(
     obj.put("diceCount", diceCount)
     obj.put("modifier", modifier)
     obj.put("rollMode", rollMode.name)
+    if (!spellId.isNullOrBlank()) {
+      obj.put("spellId", spellId)
+    }
     return obj
   }
 
@@ -331,6 +364,7 @@ data class SavedDiceRoll(
       } catch (_: Exception) {
         RollMode.NORMAL
       }
+      val spellId = obj.optString("spellId", "").takeIf { it.isNotBlank() }
       return SavedDiceRoll(
         id = id,
         name = name,
@@ -338,6 +372,7 @@ data class SavedDiceRoll(
         diceCount = diceCount,
         modifier = modifier,
         rollMode = rollMode,
+        spellId = spellId,
       )
     }
   }
@@ -421,8 +456,10 @@ internal fun DiceRollerScreen(
   var rollMode by rememberSaveable { mutableStateOf(RollMode.NORMAL) }
   var rollCounter by rememberSaveable { mutableIntStateOf(initialCounter) }
   var currentRollLabel by rememberSaveable { mutableStateOf<String?>(null) }
+  var currentSpellId by rememberSaveable { mutableStateOf(initialHistory.firstOrNull()?.spellId) }
   var showSaveDialog by rememberSaveable { mutableStateOf(false) }
   var showSavedRollsSheet by rememberSaveable { mutableStateOf(false) }
+  var showSpellInfoModal by rememberSaveable { mutableStateOf(false) }
 
   // Top Toolbar Search state for D&D Spells
   var isSearchActive by rememberSaveable { mutableStateOf(false) }
@@ -499,6 +536,7 @@ internal fun DiceRollerScreen(
       droppedRolls = dropped,
       total = total,
       label = currentRollLabel,
+      spellId = currentSpellId,
     )
     history.add(0, result)
     if (!isInspection) {
@@ -512,6 +550,7 @@ internal fun DiceRollerScreen(
     modifierValue = savedRoll.modifier
     rollMode = savedRoll.rollMode
     currentRollLabel = savedRoll.name
+    currentSpellId = savedRoll.spellId
 
     rollCounter++
     val kept: List<Int>
@@ -548,6 +587,7 @@ internal fun DiceRollerScreen(
       droppedRolls = dropped,
       total = total,
       label = savedRoll.name,
+      spellId = savedRoll.spellId,
     )
     history.add(0, result)
     if (!isInspection) {
@@ -561,6 +601,7 @@ internal fun DiceRollerScreen(
     modifierValue = spell.modifier
     rollMode = RollMode.NORMAL
     currentRollLabel = spell.name
+    currentSpellId = spell.id
 
     rollCounter++
     val kept = if (spell.diceCount <= 0) {
@@ -579,6 +620,7 @@ internal fun DiceRollerScreen(
       droppedRolls = emptyList(),
       total = total,
       label = spell.name,
+      spellId = spell.id,
     )
     history.add(0, result)
     if (!isInspection) {
@@ -605,16 +647,58 @@ internal fun DiceRollerScreen(
     }
   }
 
-  val sheetState = rememberStandardBottomSheetState(
-    initialValue = initialSheetValue,
-    skipHiddenState = true,
-  )
-  val scaffoldState = rememberBottomSheetScaffoldState(bottomSheetState = sheetState)
   val coroutineScope = rememberCoroutineScope()
+  val haptic = LocalHapticFeedback.current
+  val density = LocalDensity.current
 
-  val sheetPeekHeight = 32.dp
-  val isSheetExpanded = sheetState.currentValue == SheetValue.Expanded ||
-    sheetState.targetValue == SheetValue.Expanded
+  val initialExpandedFraction = if (initialSheetValue == SheetValue.Expanded) 1f else 0f
+  val historyExpandAnimatable = remember { Animatable(initialExpandedFraction) }
+  var historyTargetExpanded by remember(initialSheetValue) {
+    mutableStateOf(initialSheetValue == SheetValue.Expanded)
+  }
+  val historyFraction = historyExpandAnimatable.value.coerceIn(0f, 1f)
+  val isHistoryExpanded = historyTargetExpanded || historyFraction > 0.5f
+
+  fun animateHistoryTo(expanded: Boolean) {
+    if (historyTargetExpanded != expanded) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    historyTargetExpanded = expanded
+    coroutineScope.launch {
+      historyExpandAnimatable.animateTo(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioNoBouncy,
+          stiffness = Spring.StiffnessMediumLow,
+        ),
+      )
+    }
+  }
+
+  fun toggleHistoryPanel() {
+    animateHistoryTo(!historyTargetExpanded)
+  }
+
+  BackHandler(enabled = isHistoryExpanded && !isSearchActive) {
+    animateHistoryTo(false)
+  }
+
+  val defaultDragRangePx = with(density) { 260.dp.toPx() }
+  val collapsedHandleBottomPaddingPx = with(density) { 4.dp.toPx() }
+  var maxHeroHeightPx by remember { mutableFloatStateOf(0f) }
+  var settledHistoryHeightPx by remember { mutableIntStateOf(0) }
+  val historyDragRangePx = when {
+    maxHeroHeightPx > 80f -> maxHeroHeightPx + collapsedHandleBottomPaddingPx
+    settledHistoryHeightPx > 80 -> settledHistoryHeightPx.toFloat()
+    else -> defaultDragRangePx
+  }
+  val currentHistoryDragRangePx by rememberUpdatedState(historyDragRangePx)
+  val targetHistoryHeightPx = when {
+    settledHistoryHeightPx > 0 -> settledHistoryHeightPx
+    maxHeroHeightPx > 0f -> (maxHeroHeightPx + collapsedHandleBottomPaddingPx).roundToInt()
+    else -> 0
+  }
+
   val diceJailed = isInDiceJail(history)
 
   Column(
@@ -667,267 +751,462 @@ internal fun DiceRollerScreen(
           .weight(1f),
       )
     } else {
-      BottomSheetScaffold(
+      val showHeroCard = historyFraction < 0.999f
+      val showHistoryPanel = historyFraction > 0.001f
+      val heroWeight = (1f - historyFraction).coerceAtLeast(0.0001f)
+      val historyWeight = historyFraction.coerceAtLeast(0.0001f)
+
+      Column(
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f),
-        scaffoldState = scaffoldState,
-        sheetPeekHeight = sheetPeekHeight,
-        sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        sheetContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        sheetTonalElevation = 6.dp,
-        sheetShadowElevation = 12.dp,
-        sheetDragHandle = null,
-        containerColor = Color.Transparent,
-        sheetContent = {
-          RollHistorySheetContent(
-            history = history,
-            isExpanded = isSheetExpanded,
-            peekHeight = sheetPeekHeight,
-            onToggleSheet = {
-              coroutineScope.launch {
-                if (sheetState.currentValue == SheetValue.Expanded) {
-                  sheetState.partialExpand()
-                } else {
-                  sheetState.expand()
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        // 1. Upper Flexible Zone: Central Roll Result Hero (smoothly pushed out as Roll History slides up, matching Music Player Queue)
+        if (showHeroCard) {
+          val heroVisibilityFraction = (1f - historyFraction).coerceIn(0f, 1f)
+          Box(
+            modifier = Modifier
+              .weight(heroWeight)
+              .fillMaxWidth()
+              .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = (6f * heroVisibilityFraction).dp,
+                bottom = (6f * heroVisibilityFraction).dp,
+              )
+              .onSizeChanged { size ->
+                if (historyFraction <= 0.001f && size.height > 0) {
+                  maxHeroHeightPx = size.height.toFloat()
                 }
               }
-            },
-            onClearHistory = {
-              history.clear()
-              currentRollLabel = null
-              if (!isInspection) {
-                DiceRollerWidgets.saveLatestRoll(context, null, rollCounter)
-                DiceRollerWidgets.updateAllWidgets(context)
-              }
-            },
-          )
-        },
-      ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-          Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.SpaceBetween,
+              .graphicsLayer {
+                alpha = (1f - historyFraction * 1.15f).coerceIn(0f, 1f)
+                val collapseScale = 0.78f + 0.22f * heroVisibilityFraction
+                scaleX = collapseScale
+                scaleY = collapseScale
+              },
+            contentAlignment = Alignment.Center,
           ) {
-            // Upper Area: Central Result Display
-            Box(
+            val latestRoll = history.firstOrNull()
+            val activeSpellId = currentSpellId ?: latestRoll?.spellId
+            val activeLinkedSpell = remember(activeSpellId) {
+              DndSpellCatalog.findById(activeSpellId)
+            }
+            val visibleHeroLabel = if (showSaveDialog || showSavedRollsSheet || showSpellInfoModal) {
+              null
+            } else {
+              currentRollLabel ?: latestRoll?.label
+            }
+            RollResultHero(
+              latestRoll = latestRoll,
+              selectedDie = selectedDie,
+              diceCount = diceCount,
+              modifierValue = modifierValue,
+              currentNotation = currentNotation,
+              rollLabel = visibleHeroLabel,
+              linkedSpell = activeLinkedSpell,
+              onShowSpellInfo = if (activeLinkedSpell != null) {
+                { showSpellInfoModal = true }
+              } else {
+                null
+              },
+              isDiceJailed = diceJailed,
+              onTapToRoll = ::performRoll,
               modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-              contentAlignment = Alignment.Center,
-            ) {
-              val latestRoll = history.firstOrNull()
-              val visibleHeroLabel = if (showSaveDialog || showSavedRollsSheet) {
-                null
-              } else {
-                currentRollLabel ?: latestRoll?.label
-              }
-              RollResultHero(
-                latestRoll = latestRoll,
-                selectedDie = selectedDie,
-                diceCount = diceCount,
-                modifierValue = modifierValue,
-                currentNotation = currentNotation,
-                rollLabel = visibleHeroLabel,
-                isDiceJailed = diceJailed,
-                onTapToRoll = ::performRoll,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("dice_roller_hero_card"),
-              )
-            }
+                .testTag("dice_roller_hero_card"),
+            )
+          }
+        }
 
-            // Bottom Fixed Controls: Roll Mode, Die Selector, Dice Count, Modifier, and Roll Button right above the History Panel
-            Surface(
-              modifier = Modifier.fillMaxWidth(),
-              color = MaterialTheme.colorScheme.surfaceContainerLow,
-              tonalElevation = 2.dp,
-              shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        // 2. Fixed Interactive Controls + Integrated Roll History Grab Handle Bar (never covered or dimmed when History opens)
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+              start = 16.dp,
+              end = 16.dp,
+              top = 8.dp,
+            ),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          AnimatedVisibility(visible = selectedDie == DieType.D20 && diceCount == 1) {
+            SingleChoiceSegmentedButtonRow(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("dice_roller_advantage_selector"),
             ) {
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 10.dp,
-                    bottom = 10.dp + sheetPeekHeight,
+              RollMode.entries.forEachIndexed { index, mode ->
+                SegmentedButton(
+                  selected = rollMode == mode,
+                  onClick = { rollMode = mode },
+                  modifier = Modifier.testTag("dice_roller_mode_${mode.name.lowercase()}"),
+                  shape = SegmentedButtonDefaults.itemShape(
+                    index = index,
+                    count = RollMode.entries.size,
                   ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-              ) {
-                AnimatedVisibility(visible = selectedDie == DieType.D20 && diceCount == 1) {
-                  SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .testTag("dice_roller_advantage_selector"),
-                  ) {
-                    RollMode.entries.forEachIndexed { index, mode ->
-                      SegmentedButton(
-                        selected = rollMode == mode,
-                        onClick = { rollMode = mode },
-                        modifier = Modifier.testTag("dice_roller_mode_${mode.name.lowercase()}"),
-                        shape = SegmentedButtonDefaults.itemShape(
-                          index = index,
-                          count = RollMode.entries.size,
-                        ),
-                      ) {
-                        Text(
-                          text = mode.label,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                      }
-                    }
-                  }
-                }
-
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                  val totalDice = DieType.entries.size
-                  val targetSpacing = if (maxWidth < 320.dp) 2.dp else 4.dp
-                  val maxButtonSize = 40.dp
-                  val calculatedSize = (maxWidth - (targetSpacing * (totalDice - 1))) / totalDice
-                  val buttonSize = minOf(maxButtonSize, calculatedSize)
-                  val spacing = if (totalDice > 1) {
-                    minOf(targetSpacing, (maxWidth - (buttonSize * totalDice)) / (totalDice - 1))
-                  } else {
-                    targetSpacing
-                  }
-
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(spacing, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    DieType.entries.forEach { die ->
-                      DieSelectionButton(
-                        die = die,
-                        isSelected = die == selectedDie,
-                        onClick = {
-                          selectedDie = die
-                          if (diceCount <= 0) diceCount = 1
-                        },
-                        size = buttonSize,
-                      )
-                    }
-                  }
-                }
-
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                  StepperCard(
-                    label = "Dice Count",
-                    inlinePrefix = "Count",
-                    valueText = "${diceCount}${selectedDie.label}",
-                    onDecrement = { if (diceCount > 1) diceCount-- },
-                    onIncrement = { if (diceCount < 20) diceCount++ },
-                    modifier = Modifier.weight(1f),
+                  Text(
+                    text = mode.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
-                  StepperCard(
-                    label = "Modifier",
-                    inlinePrefix = "Mod",
-                    valueText = if (modifierValue >= 0) "+$modifierValue" else "$modifierValue",
-                    onDecrement = { if (modifierValue > -20) modifierValue-- },
-                    onIncrement = { if (modifierValue < 40) modifierValue++ },
-                    modifier = Modifier.weight(1f),
-                  )
-                }
-
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  // Load button: load (folder open) icon, rounded corners, no text
-                  FilledTonalIconButton(
-                    onClick = { showSavedRollsSheet = true },
-                    modifier = Modifier
-                      .size(56.dp)
-                      .semantics { contentDescription = "Load saved rolls" }
-                      .testTag("dice_roller_load_button"),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                      containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                      contentColor = MaterialTheme.colorScheme.primary,
-                    ),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.FolderOpen,
-                      contentDescription = "Load saved rolls",
-                      modifier = Modifier.size(24.dp),
-                    )
-                  }
-
-                  // Roll button: rounded corners
-                  Button(
-                    onClick = ::performRoll,
-                    modifier = Modifier
-                      .weight(1f)
-                      .height(56.dp)
-                      .testTag("dice_roller_roll_button"),
-                    shape = CircleShape,
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
-                  ) {
-                    PolyhedralDieIcon(
-                      dieType = selectedDie,
-                      color = LocalContentColor.current,
-                      modifier = Modifier
-                        .padding(end = 8.dp)
-                        .size(22.dp),
-                    )
-                    Text(
-                      text = "Roll $currentNotation",
-                      style = MaterialTheme.typography.titleMedium,
-                      fontWeight = FontWeight.Bold,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-
-                  // Save button: floppy disk icon, rounded corners, no text
-                  FilledTonalIconButton(
-                    onClick = { showSaveDialog = true },
-                    modifier = Modifier
-                      .size(56.dp)
-                      .semantics { contentDescription = "Save roll" }
-                      .testTag("dice_roller_save_button"),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                      containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                      contentColor = MaterialTheme.colorScheme.primary,
-                    ),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.Save,
-                      contentDescription = "Save roll",
-                      modifier = Modifier.size(24.dp),
-                    )
-                  }
                 }
               }
             }
           }
 
-          // Scrim overlay behind history sheet when expanded
-          androidx.compose.animation.AnimatedVisibility(
-            visible = isSheetExpanded,
-            enter = fadeIn(tween(250)),
-            exit = fadeOut(tween(200)),
+          BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val totalDice = DieType.entries.size
+            val targetSpacing = if (maxWidth < 320.dp) 2.dp else 4.dp
+            val maxButtonSize = 40.dp
+            val calculatedSize = (maxWidth - (targetSpacing * (totalDice - 1))) / totalDice
+            val buttonSize = minOf(maxButtonSize, calculatedSize)
+            val spacing = if (totalDice > 1) {
+              minOf(targetSpacing, (maxWidth - (buttonSize * totalDice)) / (totalDice - 1))
+            } else {
+              targetSpacing
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(spacing, Alignment.CenterHorizontally),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              DieType.entries.forEach { die ->
+                DieSelectionButton(
+                  die = die,
+                  isSelected = die == selectedDie,
+                  onClick = {
+                    selectedDie = die
+                    if (diceCount <= 0) diceCount = 1
+                  },
+                  size = buttonSize,
+                )
+              }
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            StepperCard(
+              label = "Dice Count",
+              inlinePrefix = "Count",
+              valueText = "${diceCount}${selectedDie.label}",
+              onDecrement = { if (diceCount > 1) diceCount-- },
+              onIncrement = { if (diceCount < 20) diceCount++ },
+              modifier = Modifier.weight(1f),
+            )
+            StepperCard(
+              label = "Modifier",
+              inlinePrefix = "Mod",
+              valueText = if (modifierValue >= 0) "+$modifierValue" else "$modifierValue",
+              onDecrement = { if (modifierValue > -20) modifierValue-- },
+              onIncrement = { if (modifierValue < 40) modifierValue++ },
+              modifier = Modifier.weight(1f),
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            // Load button: load (folder open) icon, rounded corners, no text
+            FilledTonalIconButton(
+              onClick = { showSavedRollsSheet = true },
+              modifier = Modifier
+                .size(56.dp)
+                .semantics { contentDescription = "Load saved rolls" }
+                .testTag("dice_roller_load_button"),
+              shape = CircleShape,
+              colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.primary,
+              ),
+            ) {
+              Icon(
+                imageVector = Icons.Default.FolderOpen,
+                contentDescription = "Load saved rolls",
+                modifier = Modifier.size(24.dp),
+              )
+            }
+
+            // Roll button: rounded corners
+            Button(
+              onClick = ::performRoll,
+              modifier = Modifier
+                .weight(1f)
+                .height(56.dp)
+                .testTag("dice_roller_roll_button"),
+              shape = CircleShape,
+              elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
+            ) {
+              PolyhedralDieIcon(
+                dieType = selectedDie,
+                color = LocalContentColor.current,
+                modifier = Modifier
+                  .padding(end = 8.dp)
+                  .size(22.dp),
+              )
+              Text(
+                text = "Roll $currentNotation",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+
+            // Save button: floppy disk icon, rounded corners, no text
+            FilledTonalIconButton(
+              onClick = { showSaveDialog = true },
+              modifier = Modifier
+                .size(56.dp)
+                .semantics { contentDescription = "Save roll" }
+                .testTag("dice_roller_save_button"),
+              shape = CircleShape,
+              colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.primary,
+              ),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Save,
+                contentDescription = "Save roll",
+                modifier = Modifier.size(24.dp),
+              )
+            }
+          }
+
+          // Integrated Roll History Grab Handle Bar (modeled after Music Player Queue grab handle)
+          val arrowRotation by animateFloatAsState(
+            targetValue = if (isHistoryExpanded) 180f else 0f,
+            label = "HistoryChevronRotation",
+          )
+          var handleLayoutCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(bottom = ((1f - historyFraction) * 4f).dp)
+              .onGloballyPositioned { coords ->
+                handleLayoutCoordinates = coords
+              }
+              .pointerInput(Unit) {
+                var dragStartFraction = 0f
+                var dragStartRootY = 0f
+                var totalRootDragY = 0f
+                var lastStepRootDeltaY = 0f
+                detectVerticalDragGestures(
+                  onDragStart = { startOffset ->
+                    dragStartFraction = historyExpandAnimatable.value
+                    dragStartRootY = handleLayoutCoordinates?.localToRoot(startOffset)?.y ?: startOffset.y
+                    totalRootDragY = 0f
+                    lastStepRootDeltaY = 0f
+                    coroutineScope.launch {
+                      historyExpandAnimatable.stop()
+                    }
+                  },
+                  onVerticalDrag = { change, dragAmount ->
+                    change.consume()
+                    val currentRootY = handleLayoutCoordinates?.localToRoot(change.position)?.y
+                    val newTotalRootDragY = if (currentRootY != null) {
+                      currentRootY - dragStartRootY
+                    } else {
+                      totalRootDragY + dragAmount
+                    }
+                    val stepDelta = newTotalRootDragY - totalRootDragY
+                    if (abs(stepDelta) > 0.5f) {
+                      lastStepRootDeltaY = stepDelta
+                    }
+                    totalRootDragY = newTotalRootDragY
+                    val rangePx = currentHistoryDragRangePx.coerceAtLeast(1f)
+                    val nextFraction = (dragStartFraction - (totalRootDragY / rangePx)).coerceIn(0f, 1f)
+                    coroutineScope.launch {
+                      historyExpandAnimatable.snapTo(nextFraction)
+                    }
+                  },
+                  onDragEnd = {
+                    val cur = historyExpandAnimatable.value
+                    val shouldExpand = when {
+                      lastStepRootDeltaY < -6f || (totalRootDragY < -24f && lastStepRootDeltaY <= 0f) -> true
+                      lastStepRootDeltaY > 6f || (totalRootDragY > 24f && lastStepRootDeltaY >= 0f) -> false
+                      else -> cur >= 0.5f
+                    }
+                    animateHistoryTo(shouldExpand)
+                  },
+                  onDragCancel = {
+                    animateHistoryTo(historyExpandAnimatable.value >= 0.5f)
+                  },
+                )
+              }
+              .pointerInput(Unit) {
+                detectTapGestures(
+                  onTap = { toggleHistoryPanel() },
+                )
+              }
+              .semantics {
+                onClick {
+                  toggleHistoryPanel()
+                  true
+                }
+              }
+              .testTag("dice_history_panel_toggle"),
           ) {
             Box(
               modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.5f))
-                .pointerInput(Unit) {
-                  detectTapGestures {
-                    coroutineScope.launch {
-                      sheetState.partialExpand()
-                    }
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .heightIn(min = 22.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              // Left: History icon, label, and roll count badge
+              Row(
+                modifier = Modifier.align(Alignment.CenterStart),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.History,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  text = "Roll History",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (history.isNotEmpty()) {
+                  Badge(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                  ) {
+                    Text(
+                      text = history.size.toString(),
+                      modifier = Modifier.padding(horizontal = 4.dp),
+                    )
                   }
-                },
+                }
+              }
+
+              // Center: Drag bar pill
+              Box(
+                modifier = Modifier
+                  .align(Alignment.Center)
+                  .width(36.dp)
+                  .height(4.dp)
+                  .background(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    shape = CircleShape,
+                  )
+                  .testTag("dice_history_grab_handle"),
+              )
+
+              // Right: Last roll preview & rotating chevron
+              Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                if (!isHistoryExpanded && history.isNotEmpty()) {
+                  val last = history.first()
+                  val previewText = if (!last.label.isNullOrBlank()) {
+                    "Last: ${last.label} (${last.total})"
+                  } else {
+                    "Last: ${last.total}"
+                  }
+                  Text(
+                    text = previewText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 132.dp),
+                  )
+                }
+                Icon(
+                  imageVector = Icons.Default.KeyboardArrowUp,
+                  contentDescription = "Toggle history panel",
+                  modifier = Modifier
+                    .size(18.dp)
+                    .rotate(arrowRotation),
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
+
+        // 3. Lower Flexible Zone: Integrated Slide-Up Roll History Panel (shares flexible height with Hero Card while keeping controls live)
+        if (showHistoryPanel) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .weight(historyWeight)
+              .onSizeChanged { size ->
+                if (historyFraction >= 0.999f && size.height > 0) {
+                  settledHistoryHeightPx = size.height
+                }
+              }
+              .clipToBounds()
+              .graphicsLayer {
+                alpha = (historyFraction * 1.35f).coerceIn(0f, 1f)
+              }
+              .layout { measurable, constraints ->
+                val hasBoundedHeight = constraints.hasBoundedHeight
+                val boxHeight = if (hasBoundedHeight) constraints.maxHeight else 0
+                val desiredHeight = if (hasBoundedHeight && targetHistoryHeightPx > 0 && historyFraction < 0.999f) {
+                  targetHistoryHeightPx.coerceAtLeast(boxHeight)
+                } else {
+                  boxHeight
+                }
+                val childConstraints = if (hasBoundedHeight) {
+                  constraints.copy(
+                    minHeight = desiredHeight.coerceAtLeast(0),
+                    maxHeight = desiredHeight.coerceAtLeast(0),
+                  )
+                } else {
+                  constraints
+                }
+                val placeable = measurable.measure(childConstraints)
+                val layoutHeight = if (hasBoundedHeight) boxHeight else placeable.height
+                layout(placeable.width, layoutHeight) {
+                  placeable.placeRelative(0, 0)
+                }
+              },
+          ) {
+            RollHistoryPanelContent(
+              history = history,
+              onSelectRoll = { item ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                selectedDie = item.dieType
+                diceCount = item.diceCount
+                modifierValue = item.modifier
+                rollMode = item.rollMode
+                currentRollLabel = item.label
+                currentSpellId = item.spellId
+              },
+              onShowSpellInfo = { spellId ->
+                currentSpellId = spellId
+                showSpellInfoModal = true
+              },
+              onClearHistory = {
+                history.clear()
+                currentRollLabel = null
+                currentSpellId = null
+                showSpellInfoModal = false
+                if (!isInspection) {
+                  DiceRollerWidgets.saveLatestRoll(context, null, rollCounter)
+                  DiceRollerWidgets.updateAllWidgets(context)
+                }
+              },
             )
           }
         }
@@ -937,6 +1216,7 @@ internal fun DiceRollerScreen(
 
   if (showSaveDialog) {
     val activeLabelForSave = currentRollLabel ?: history.firstOrNull()?.label
+    val activeSpellIdForSave = currentSpellId ?: history.firstOrNull()?.spellId
     SaveRollDialog(
       dieType = selectedDie,
       diceCount = diceCount,
@@ -946,6 +1226,10 @@ internal fun DiceRollerScreen(
       initialName = activeLabelForSave.orEmpty(),
       onDismiss = { showSaveDialog = false },
       onSave = { name ->
+        val linkedSpellId = resolveLinkedSpellIdForSave(
+          savedName = name,
+          activeSpellId = activeSpellIdForSave,
+        )
         val newSavedRoll = SavedDiceRoll(
           id = java.util.UUID.randomUUID().toString(),
           name = name,
@@ -953,14 +1237,27 @@ internal fun DiceRollerScreen(
           diceCount = diceCount,
           modifier = modifierValue,
           rollMode = effectiveRollMode,
+          spellId = linkedSpellId,
         )
         savedRolls.add(0, newSavedRoll)
         onSaveRolls(savedRolls.toList())
         if (currentRollLabel != null || history.isNotEmpty()) {
           currentRollLabel = name
+          currentSpellId = linkedSpellId
         }
         showSaveDialog = false
       },
+    )
+  }
+
+  val modalSpellId = currentSpellId ?: history.firstOrNull()?.spellId
+  val modalSpell = remember(modalSpellId) {
+    DndSpellCatalog.findById(modalSpellId)
+  }
+  if (showSpellInfoModal && modalSpell != null) {
+    SpellInfoDialog(
+      spell = modalSpell,
+      onDismiss = { showSpellInfoModal = false },
     )
   }
 
@@ -1151,90 +1448,14 @@ private fun DndSpellSearchView(
                 items = pageSpells,
                 key = { it.id },
               ) { spell ->
-                Card(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onSelectSpell(spell) }
-                    .then(if (isActivePage) Modifier.testTag("spell_card_${spell.id}") else Modifier),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(
-                  containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-              ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                  verticalAlignment = Alignment.Top,
-                ) {
-                  Box(
-                    modifier = Modifier
-                      .size(40.dp)
-                      .clip(CircleShape)
-                      .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    PolyhedralDieIcon(
-                      dieType = spell.dieType,
-                      color = MaterialTheme.colorScheme.primary,
-                      modifier = Modifier.size(24.dp),
-                    )
-                  }
-
-                  Spacer(modifier = Modifier.width(12.dp))
-
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = spell.name,
-                      style = MaterialTheme.typography.bodyLarge,
-                      fontWeight = FontWeight.SemiBold,
-                      color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                      text = "${spell.levelLabel} • ${spell.school} • ${spell.damageType}",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                      text = spell.description,
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
-                    )
-                  }
-
-                  Spacer(modifier = Modifier.width(10.dp))
-
-                  Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                  ) {
-                    Row(
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                      PolyhedralDieIcon(
-                        dieType = spell.dieType,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
-                      )
-                      Text(
-                        text = spell.notation,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                      )
-                    }
-                  }
-                }
+                DndSpellCard(
+                  spell = spell,
+                  onClick = { onSelectSpell(spell) },
+                  modifier = if (isActivePage) Modifier.testTag("spell_card_${spell.id}") else Modifier,
+                )
               }
             }
           }
-        }
         }
       }
 
@@ -1263,6 +1484,265 @@ private fun DndSpellSearchView(
   if (showAttributionDialog) {
     SrdAttributionDialog(
       onDismiss = { showAttributionDialog = false },
+    )
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DndSpellCard(
+  spell: DndSpell,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val weapon = spell.weaponDetails
+  Card(
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .clickable(onClick = onClick),
+    shape = RoundedCornerShape(14.dp),
+    colors = CardDefaults.cardColors(
+      containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    ),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(
+          modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+          contentAlignment = Alignment.Center,
+        ) {
+          PolyhedralDieIcon(
+            dieType = spell.dieType,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = spell.name,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = listOf(spell.levelLabel, spell.schoolOrTypeLabel, spell.damageType)
+              .filter { it.isNotBlank() }
+              .joinToString(" • "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          if (spell.classes.isNotEmpty()) {
+            Text(
+              text = spell.classesLabel,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        Surface(
+          shape = RoundedCornerShape(20.dp),
+          color = MaterialTheme.colorScheme.primaryContainer,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            PolyhedralDieIcon(
+              dieType = spell.dieType,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(14.dp),
+            )
+            Text(
+              text = spell.notation,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+          }
+        }
+      }
+
+      if (weapon != null) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          weapon.properties.forEach { property ->
+            SpellMetadataBadge(label = property)
+          }
+          weapon.weight?.let { weight ->
+            SpellMetadataBadge(label = "Weight: $weight")
+          }
+          SpellMetadataBadge(label = "Cost: ${weapon.cost}")
+        }
+
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            Text(
+              text = "Mastery • ${weapon.mastery}",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = spell.description,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      } else {
+        val hasStatChips = spell.castingTime != null ||
+          spell.isRitual ||
+          spell.isConcentration ||
+          spell.range != null ||
+          spell.components.isNotEmpty() ||
+          spell.duration != null
+
+        if (hasStatChips) {
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            spell.castingTime?.let { ct ->
+              SpellMetadataBadge(label = "Cast: $ct")
+            }
+            if (spell.isRitual) {
+              SpellMetadataBadge(label = "Ritual", isAccent = true)
+            }
+            if (spell.isConcentration) {
+              SpellMetadataBadge(label = "Concentration", isAccent = true)
+            }
+            spell.range?.let { range ->
+              SpellMetadataBadge(label = "Range: $range")
+            }
+            if (spell.components.isNotEmpty()) {
+              SpellMetadataBadge(label = "Comp: ${spell.componentsLabel}")
+            }
+            spell.duration?.let { dur ->
+              SpellMetadataBadge(label = "Duration: $dur")
+            }
+          }
+        }
+
+        spell.castingTrigger?.let { trigger ->
+          Text(
+            text = "Trigger: $trigger",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        spell.materialComponent?.let { material ->
+          Text(
+            text = if (spell.isMaterialConsumed) {
+              "Material (consumed): $material"
+            } else {
+              "Material: $material"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        Text(
+          text = spell.description,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+        )
+
+        val higherTitle = spell.higherLevelTitle
+        val higherBody = spell.higherLevelDescription
+        if (higherTitle != null && higherBody != null) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Text(
+                text = higherTitle,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = higherBody,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SpellMetadataBadge(
+  label: String,
+  isAccent: Boolean = false,
+) {
+  Surface(
+    shape = RoundedCornerShape(20.dp),
+    color = if (isAccent) {
+      MaterialTheme.colorScheme.tertiaryContainer
+    } else {
+      MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+    },
+    border = BorderStroke(
+      width = 1.dp,
+      color = if (isAccent) {
+        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
+      } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+      },
+    ),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = FontWeight.Medium,
+      color = if (isAccent) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+      } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+      },
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
     )
   }
 }
@@ -1357,6 +1837,262 @@ private fun SrdAttributionDialog(
         onClick = onDismiss,
         shape = CircleShape,
         modifier = Modifier.testTag("srd_attribution_close_button"),
+      ) {
+        Text("Close")
+      }
+    },
+  )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpellInfoDialog(
+  spell: DndSpell,
+  onDismiss: () -> Unit,
+) {
+  val weapon = spell.weaponDetails
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    shape = RoundedCornerShape(28.dp),
+    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    tonalElevation = 6.dp,
+    modifier = Modifier.testTag("spell_info_dialog"),
+    title = {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+          contentAlignment = Alignment.Center,
+        ) {
+          PolyhedralDieIcon(
+            dieType = spell.dieType,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = spell.name,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = listOf(spell.levelLabel, spell.schoolOrTypeLabel, spell.damageType)
+              .filter { it.isNotBlank() }
+              .joinToString(" • "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 420.dp)
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+          ),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Surface(
+              shape = RoundedCornerShape(20.dp),
+              color = MaterialTheme.colorScheme.primaryContainer,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                PolyhedralDieIcon(
+                  dieType = spell.dieType,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(14.dp),
+                )
+                Text(
+                  text = spell.notation,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+              }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "${spell.damageType} • ${spell.category.displayName}",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              val secondarySummary = if (spell.classes.isNotEmpty()) {
+                "Classes: ${spell.classesLabel}"
+              } else if (weapon != null) {
+                weapon.weaponType.displayName
+              } else {
+                spell.levelLabel
+              }
+              Text(
+                text = secondarySummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+
+        if (weapon != null) {
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            weapon.properties.forEach { property ->
+              SpellMetadataBadge(label = property)
+            }
+            weapon.weight?.let { weight ->
+              SpellMetadataBadge(label = "Weight: $weight")
+            }
+            SpellMetadataBadge(label = "Cost: ${weapon.cost}")
+          }
+
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Text(
+                text = "Mastery • ${weapon.mastery}",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = spell.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+        } else {
+          val hasStatChips = spell.castingTime != null ||
+            spell.isRitual ||
+            spell.isConcentration ||
+            spell.range != null ||
+            spell.components.isNotEmpty() ||
+            spell.duration != null
+
+          if (hasStatChips) {
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              spell.castingTime?.let { ct ->
+                SpellMetadataBadge(label = "Cast: $ct")
+              }
+              if (spell.isRitual) {
+                SpellMetadataBadge(label = "Ritual", isAccent = true)
+              }
+              if (spell.isConcentration) {
+                SpellMetadataBadge(label = "Concentration", isAccent = true)
+              }
+              spell.range?.let { range ->
+                SpellMetadataBadge(label = "Range: $range")
+              }
+              if (spell.components.isNotEmpty()) {
+                SpellMetadataBadge(label = "Comp: ${spell.componentsLabel}")
+              }
+              spell.duration?.let { dur ->
+                SpellMetadataBadge(label = "Duration: $dur")
+              }
+            }
+          }
+
+          spell.castingTrigger?.let { trigger ->
+            Text(
+              text = "Trigger: $trigger",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
+          spell.materialComponent?.let { material ->
+            Text(
+              text = if (spell.isMaterialConsumed) {
+                "Material (consumed): $material"
+              } else {
+                "Material: $material"
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
+          Text(
+            text = spell.description,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+
+          val higherTitle = spell.higherLevelTitle
+          val higherBody = spell.higherLevelDescription
+          if (higherTitle != null && higherBody != null) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Text(
+                  text = higherTitle,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                  text = higherBody,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = onDismiss,
+        shape = CircleShape,
+        modifier = Modifier.testTag("spell_info_close_button"),
       ) {
         Text("Close")
       }
@@ -1758,6 +2494,8 @@ internal fun RollResultHero(
   modifierValue: Int = 0,
   currentNotation: String,
   rollLabel: String? = latestRoll?.label,
+  linkedSpell: DndSpell? = null,
+  onShowSpellInfo: (() -> Unit)? = null,
   isDiceJailed: Boolean = false,
   onTapToRoll: () -> Unit,
   modifier: Modifier = Modifier,
@@ -1933,10 +2671,33 @@ internal fun RollResultHero(
             }
           }
 
+          val haptic = LocalHapticFeedback.current
           Box(
             modifier = Modifier.align(Alignment.CenterEnd),
           ) {
             when {
+              linkedSpell != null && onShowSpellInfo != null -> {
+                FilledTonalIconButton(
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onShowSpellInfo()
+                  },
+                  modifier = Modifier
+                    .size(32.dp)
+                    .testTag("dice_roller_hero_spell_info_button"),
+                  shape = CircleShape,
+                  colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    contentColor = MaterialTheme.colorScheme.primary,
+                  ),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = "View ${linkedSpell.name} info",
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
               isDiceJailed -> {
                 Badge(
                   containerColor = MaterialTheme.colorScheme.error,
@@ -2566,23 +3327,25 @@ private fun RollRangeIndicator(
 }
 
 @Composable
-private fun RollHistorySheetContent(
+private fun RollHistoryPanelContent(
   history: List<DiceRollResult>,
-  isExpanded: Boolean,
-  peekHeight: Dp = 32.dp,
-  onToggleSheet: () -> Unit,
+  onSelectRoll: (DiceRollResult) -> Unit = {},
+  onShowSpellInfo: (String) -> Unit = {},
   onClearHistory: () -> Unit,
 ) {
   var sortOrder by rememberSaveable { mutableStateOf(HistorySortOrder.NEWEST_FIRST) }
   var filterDie by rememberSaveable { mutableStateOf<DieType?>(null) }
   var sortMenuExpanded by remember { mutableStateOf(false) }
   var filterMenuExpanded by remember { mutableStateOf(false) }
+  val listState = rememberLazyListState()
+  val haptic = LocalHapticFeedback.current
 
   val availableDice = remember(history.toList()) {
     DieType.entries.filter { die -> history.any { it.dieType == die } }
   }
 
   val activeFilterDie = filterDie?.takeIf { it in availableDice }
+  val latestRollId = history.firstOrNull()?.id
 
   val displayedHistory = remember(history.toList(), sortOrder, activeFilterDie) {
     val filtered = if (activeFilterDie != null) {
@@ -2598,104 +3361,19 @@ private fun RollHistorySheetContent(
     }
   }
 
-  val arrowRotation by animateFloatAsState(
-    targetValue = if (isExpanded) 180f else 0f,
-    label = "HistoryChevronRotation",
-  )
+  LaunchedEffect(latestRollId, sortOrder) {
+    if (latestRollId != null && sortOrder == HistorySortOrder.NEWEST_FIRST && displayedHistory.isNotEmpty()) {
+      listState.animateScrollToItem(0)
+    }
+  }
 
   Column(
     modifier = Modifier
-      .fillMaxWidth()
-      .fillMaxHeight(0.60f),
+      .fillMaxSize()
+      .testTag("dice_history_panel"),
   ) {
-    // Peek Header Bar (Drag or Tap to Pull Up Over the Roller)
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(peekHeight)
-        .clickable(onClick = onToggleSheet)
-        .testTag("dice_history_panel_toggle")
-        .padding(horizontal = 20.dp, vertical = 3.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.Center,
-    ) {
-      // Drag handle pill
-      Box(
-        modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
-      ) {
-        Box(
-          modifier = Modifier
-            .width(28.dp)
-            .height(2.5.dp)
-            .background(
-              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-              shape = CircleShape,
-            ),
-        )
-      }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-      Spacer(modifier = Modifier.height(2.dp))
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Default.History,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(15.dp),
-          )
-          Text(
-            text = "Roll History",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-          )
-          if (history.isNotEmpty()) {
-            Badge(
-              containerColor = MaterialTheme.colorScheme.primaryContainer,
-              contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ) {
-              Text(
-                text = history.size.toString(),
-                modifier = Modifier.padding(horizontal = 4.dp),
-              )
-            }
-          }
-        }
-
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          if (!isExpanded && history.isNotEmpty()) {
-            Text(
-              text = "Last: ${history.first().total}",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-          Icon(
-            imageVector = Icons.Default.KeyboardArrowUp,
-            contentDescription = "Toggle history panel",
-            modifier = Modifier
-              .size(18.dp)
-              .rotate(arrowRotation),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    }
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-    // Expanded History Content
     if (history.isEmpty()) {
       Box(
         modifier = Modifier
@@ -2705,7 +3383,7 @@ private fun RollHistorySheetContent(
         contentAlignment = Alignment.Center,
       ) {
         Text(
-          text = "No rolls yet — roll some dice to build your adventure log!",
+          text = "No rolls yet — tap Roll above to start your roll log!",
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           textAlign = TextAlign.Center,
@@ -2843,6 +3521,7 @@ private fun RollHistorySheetContent(
             filterDie = null
             onClearHistory()
           },
+          modifier = Modifier.testTag("dice_history_clear_button"),
         ) {
           Icon(
             imageVector = Icons.Default.DeleteSweep,
@@ -2869,17 +3548,38 @@ private fun RollHistorySheetContent(
         }
       } else {
         LazyColumn(
+          state = listState,
           modifier = Modifier
             .fillMaxWidth()
-            .weight(1f),
-          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            .weight(1f)
+            .testTag("dice_history_list"),
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           items(displayedHistory, key = { it.id }) { item ->
+            val isLatest = item.id == latestRollId
+            val linkedSpell = remember(item.spellId) { DndSpellCatalog.findById(item.spellId) }
             Surface(
               shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.surfaceContainer,
-              modifier = Modifier.fillMaxWidth(),
+              color = if (isLatest) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+              } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+              },
+              border = BorderStroke(
+                width = 1.dp,
+                color = if (isLatest) {
+                  MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                } else {
+                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                },
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { onSelectRoll(item) }
+                .animateItem()
+                .testTag("dice_history_item_${item.id}"),
             ) {
               Row(
                 modifier = Modifier
@@ -2889,32 +3589,50 @@ private fun RollHistorySheetContent(
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Row(
+                  modifier = Modifier.weight(1f),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                  Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.size(36.dp),
+                  Box(
+                    modifier = Modifier
+                      .size(40.dp)
+                      .clip(CircleShape)
+                      .background(
+                        if (isLatest) {
+                          MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                          MaterialTheme.colorScheme.secondaryContainer
+                        }
+                      ),
+                    contentAlignment = Alignment.Center,
                   ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Text(
-                        text = "#${item.id}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                      )
-                    }
+                    PolyhedralDieIcon(
+                      dieType = item.dieType,
+                      color = if (isLatest) {
+                        MaterialTheme.colorScheme.primary
+                      } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
+                      },
+                      modifier = Modifier.size(22.dp),
+                    )
                   }
-                  Column {
+                  Column(modifier = Modifier.weight(1f)) {
                     Row(
                       verticalAlignment = Alignment.CenterVertically,
                       horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                       Text(
-                        text = item.notation,
+                        text = if (!item.label.isNullOrBlank()) {
+                          "${item.label} • ${item.notation}"
+                        } else {
+                          item.notation
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                       )
                       if (item.isNatural20) {
                         Badge(containerColor = MaterialTheme.colorScheme.primary) {
@@ -2927,22 +3645,56 @@ private fun RollHistorySheetContent(
                       }
                     }
                     Text(
-                      text = item.breakdown,
+                      text = "#${item.id} · ${item.breakdown}",
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                     )
                   }
                 }
-                Text(
-                  text = item.total.toString(),
-                  style = MaterialTheme.typography.headlineSmall,
-                  fontWeight = FontWeight.ExtraBold,
-                  color = when {
-                    item.isNatural20 -> MaterialTheme.colorScheme.primary
-                    item.isNatural1 -> MaterialTheme.colorScheme.error
-                    else -> MaterialTheme.colorScheme.onSurface
-                  },
-                )
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  if (linkedSpell != null) {
+                    FilledTonalIconButton(
+                      onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onShowSpellInfo(linkedSpell.id)
+                      },
+                      modifier = Modifier
+                        .size(28.dp)
+                        .testTag("dice_history_spell_info_${item.id}"),
+                      shape = CircleShape,
+                      colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                      ),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = "View ${linkedSpell.name} info",
+                        modifier = Modifier.size(15.dp),
+                      )
+                    }
+                  }
+
+                  Text(
+                    text = item.total.toString(),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = when {
+                      item.isNatural20 -> MaterialTheme.colorScheme.primary
+                      item.isNatural1 -> MaterialTheme.colorScheme.error
+                      isLatest -> MaterialTheme.colorScheme.primary
+                      else -> MaterialTheme.colorScheme.onSurface
+                    },
+                  )
+                }
               }
             }
           }

@@ -544,6 +544,13 @@ class CameraScreenTest {
 
   @Test
   fun cameraScreen_autoNightTelemetry_surfacesNightBadgeInStatusPillWhenLowLightDetected() {
+    // Even if a legacy preference had stored "OFF", opening CameraScreen always defaults to Auto -> On -> Off
+    composeTestRule.activity
+      .getSharedPreferences(CAMERA_PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(PREF_KEY_CAMERA_NIGHT_MODE, CameraNightMode.OFF.name)
+      .commit()
+
     composeTestRule.setContent {
       ToolboxTheme {
         CameraScreen(
@@ -564,10 +571,12 @@ class CameraScreenTest {
     // Cycle Auto -> On (still "• Night") -> Off ("Back" without "• Night")
     composeTestRule.onNodeWithTag("camera_night_mode_button").performClick()
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("camera_night_mode_button").assertContentDescriptionEquals("Night Mode On")
     composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Back • Night")
 
     composeTestRule.onNodeWithTag("camera_night_mode_button").performClick()
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("camera_night_mode_button").assertContentDescriptionEquals("Night Mode Off")
     composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Back")
   }
 }

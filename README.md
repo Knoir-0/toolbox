@@ -43,7 +43,7 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **📺 Remote** | Devices | Bluetooth HID remote for TVs and PCs with D-Pad, media/volume controls, wireless keyboard, and touchpad / gyroscope air-mouse. |
 | **🎮 Gamepad** `†` | Devices | Bluetooth HID wireless game controller with dual thumbsticks, D-Pad, ABXY (with layout flip), shoulder triggers, and haptic feedback. |
 | **🚗 OBD2** `†` | Devices | BLE ELM327 vehicle diagnostics scanner with live Mode 01 gauges/telemetry, trouble code scanner & MIL reset, VIN decoder, I/M readiness, and Demo mode. |
-| **🎲 Dice** | Misc | Tabletop RPG polyhedral dice roller (D4–D100) with 3D physics, Advantage/Disadvantage, presets, searchable SRD 5.2.1 spells & weapons, and D20 AppWidget. |
+| **🎲 Dice** | Misc | Tabletop RPG polyhedral dice roller (D4–D100) with 3D physics, Advantage/Disadvantage, presets, searchable structured SRD 5.2.1 spell & weapon stat cards, and D20 AppWidget. |
 | **😊 Good** | Misc | Minimalist daily encouragement canvas with smart repeat avoidance and a compact refreshable AppWidget. |
 | **🔍 Search** | System | Universal launcher and instant evaluator for math, units, colors, dice formulas, user data, and built-in tool catalogs. |
 | **💻 Terminal** `†` | System | Local Android shell (`/system/bin/sh`) plus Wireless ADB (`uid=2000`) powered by a bundled `arm64-v8a` `adb` binary (`libadb.so`) with pairing, extra keys, and command presets. |

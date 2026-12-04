@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.example.toolbox.ui.theme.ToolboxTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -175,11 +176,93 @@ class DiceRollerScreenTest {
     composeTestRule.onNodeWithText("Save Roll").assertIsDisplayed()
     composeTestRule.onNodeWithText("Magic Missile").assertIsDisplayed()
 
-    // Confirming save immediately saves with the prefilled label
+    // Confirming save immediately saves with the prefilled label and links to the spell
     composeTestRule.onNodeWithTag("save_roll_confirm_button").performClick()
     composeTestRule.waitForIdle()
 
-    assertTrue(savedList.any { it.name == "Magic Missile" && it.notation == "3d4 + 3" })
+    assertTrue(
+      savedList.any {
+        it.name == "Magic Missile" && it.notation == "3d4 + 3" && it.spellId == "magic_missile"
+      },
+    )
+  }
+
+  @OptIn(ExperimentalMaterial3Api::class)
+  @Test
+  fun testSpellInfoButtonAndModal_fromSpellbookAndSavedRolls() {
+    val savedList = mutableListOf<SavedDiceRoll>()
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        DiceRollerScreen(
+          initialSheetValue = SheetValue.PartiallyExpanded,
+          initialHistory = emptyList(),
+          initialSavedRolls = savedList,
+          onSaveRolls = { updated ->
+            savedList.clear()
+            savedList.addAll(updated)
+          },
+        )
+      }
+    }
+
+    // 1. Initially, hero card shows "TAP TO ROLL" and no spell info button
+    composeTestRule.onNodeWithText("TAP TO ROLL").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dice_roller_hero_spell_info_button").assertDoesNotExist()
+
+    // 2. Roll Fireball from spellbook -> TAP TO ROLL is replaced by the info icon button
+    composeTestRule.onNodeWithTag("toggle_search_bar_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("spell_search_input").performTextInput("Fireball")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("spell_card_fireball").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithText("TAP TO ROLL").assertDoesNotExist()
+    val infoBtn = composeTestRule.onNodeWithTag("dice_roller_hero_spell_info_button")
+    infoBtn.assertIsDisplayed()
+
+    // 3. Tap info icon button -> opens modal with Fireball spell information
+    infoBtn.performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("spell_info_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Fireball").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Range: 150 feet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("spell_info_close_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("spell_info_dialog").assertDoesNotExist()
+
+    // 4. Save Fireball without changing the name -> stays linked to fireball
+    composeTestRule.onNodeWithTag("dice_roller_save_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("save_roll_confirm_button").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("fireball", savedList.first().spellId)
+
+    // 5. Save again AFTER changing the name -> unlinks spellId and hides info icon button
+    composeTestRule.onNodeWithTag("dice_roller_save_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithContentDescription("Clear text").performClick()
+    composeTestRule.onNodeWithTag("save_roll_name_input").performTextInput("Custom Blast")
+    composeTestRule.onNodeWithTag("save_roll_confirm_button").performClick()
+    composeTestRule.waitForIdle()
+
+    val renamedRoll = savedList.first { it.name == "Custom Blast" }
+    assertNull(renamedRoll.spellId)
+    composeTestRule.onNodeWithTag("dice_roller_hero_spell_info_button").assertDoesNotExist()
+
+    // 6. Roll the linked Fireball preset from Saved Rolls -> info icon button reappears and opens modal
+    composeTestRule.onNodeWithTag("dice_roller_load_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Fireball").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("dice_roller_hero_spell_info_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("spell_info_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Fireball").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("spell_info_close_button").performClick()
+    composeTestRule.waitForIdle()
   }
 
   @OptIn(ExperimentalMaterial3Api::class)
@@ -375,5 +458,73 @@ class DiceRollerScreenTest {
       2f,
     )
     assertTrue("Attribution FAB should move up when keyboard opens", fabBottomOpen < fabBottomClosed)
+  }
+
+  @OptIn(ExperimentalMaterial3Api::class)
+  @Test
+  fun testIntegratedRollHistoryPanel_keepsControlsLiveLikeMusicQueue() {
+    composeTestRule.setContent {
+      ToolboxTheme {
+        DiceRollerScreen(
+          initialSheetValue = SheetValue.PartiallyExpanded,
+          initialHistory = emptyList(),
+          initialSavedRolls = emptyList(),
+        )
+      }
+    }
+
+    // 1. Collapsed state: hero card is displayed, history panel is hidden, grab handle is visible
+    composeTestRule.onNodeWithTag("dice_roller_hero_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dice_history_panel").assertDoesNotExist()
+    val toggleHandle = composeTestRule.onNodeWithTag("dice_history_panel_toggle")
+    val rollButton = composeTestRule.onNodeWithTag("dice_roller_roll_button")
+    toggleHandle.assertIsDisplayed()
+    rollButton.assertIsDisplayed()
+
+    val rollTopCollapsed = rollButton.getUnclippedBoundsInRoot().top.value
+
+    // 2. Expand Roll History via the integrated grab handle
+    toggleHandle.performClick()
+    composeTestRule.waitForIdle()
+
+    // Hero card smoothly slides away while Roll button and controls shift up and stay interactive above History
+    composeTestRule.onNodeWithTag("dice_roller_hero_card").assertDoesNotExist()
+    val historyPanel = composeTestRule.onNodeWithTag("dice_history_panel")
+    historyPanel.assertIsDisplayed()
+    rollButton.assertIsDisplayed()
+
+    val rollBoundsExpanded = rollButton.getUnclippedBoundsInRoot()
+    val historyBoundsExpanded = historyPanel.getUnclippedBoundsInRoot()
+    assertTrue(
+      "Roll button should move upward as history expands underneath it",
+      rollBoundsExpanded.top.value < rollTopCollapsed,
+    )
+    assertTrue(
+      "History panel should sit beneath the live Roll button rather than covering it",
+      historyBoundsExpanded.top.value >= rollBoundsExpanded.bottom.value,
+    )
+
+    // 3. Roll dice live while Roll History is open -> new roll appears immediately in the history list
+    rollButton.performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dice_history_item_1").assertIsDisplayed()
+
+    // Switch die to d8 and roll again while History remains open
+    composeTestRule.onNodeWithContentDescription("d8").performClick()
+    composeTestRule.waitForIdle()
+    rollButton.performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dice_history_item_2").assertIsDisplayed()
+
+    // 4. Tapping an earlier history item cues its die configuration back into the live Roll button
+    composeTestRule.onNodeWithTag("dice_history_item_1").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Roll 1d20").assertIsDisplayed()
+
+    // 5. Collapse Roll History -> hero card returns seamlessly
+    toggleHandle.performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dice_history_panel").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("dice_roller_hero_card").assertIsDisplayed()
   }
 }

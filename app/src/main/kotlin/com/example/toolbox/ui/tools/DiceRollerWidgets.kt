@@ -128,6 +128,9 @@ object DiceRollerWidgets {
     if (!roll.label.isNullOrBlank()) {
       put("label", roll.label)
     }
+    if (!roll.spellId.isNullOrBlank()) {
+      put("spellId", roll.spellId)
+    }
   }
 
   /**
@@ -167,6 +170,7 @@ object DiceRollerWidgets {
     }
     val total = json.optInt("total", keptRolls.sum() + modifier)
     val label = json.optString("label", "").takeIf { it.isNotBlank() }
+    val spellId = json.optString("spellId", "").takeIf { it.isNotBlank() }
     return DiceRollResult(
       id = id,
       dieType = dieType,
@@ -177,6 +181,7 @@ object DiceRollerWidgets {
       droppedRolls = droppedRolls,
       total = total,
       label = label,
+      spellId = spellId,
     )
   }
 

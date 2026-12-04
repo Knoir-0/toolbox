@@ -4051,7 +4051,7 @@ object CameraEngine {
     exposureEv: Float = 0f,
     mirrorFront: Boolean = false,
     flashMode: CameraFlashMode = CameraFlashMode.OFF,
-    nightMode: CameraNightMode = CameraNightMode.OFF,
+    nightMode: CameraNightMode = CameraNightMode.DEFAULT,
     orientationDegrees: Int = 0,
     epochMs: Long = System.currentTimeMillis(),
   ): File {
@@ -4203,7 +4203,7 @@ object CameraEngine {
     filter: CameraColorFilter = CameraColorFilter.NONE,
     exposureEv: Float = 0f,
     flashMode: CameraFlashMode = CameraFlashMode.OFF,
-    nightMode: CameraNightMode = CameraNightMode.OFF,
+    nightMode: CameraNightMode = CameraNightMode.DEFAULT,
     hasHardwareFlash: Boolean = true,
     telemetry: CameraNightTelemetry? = null,
     screenFillLightActive: Boolean = false,
