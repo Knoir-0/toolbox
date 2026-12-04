@@ -6,8 +6,7 @@
     <FrameLayout
         android:id="@android:id/background"
         android:layout_width="match_parent"
-        android:layout_height="112dp"
-        android:layout_gravity="center_vertical"
+        android:layout_height="match_parent"
         android:background="@drawable/bg_music_widget_medium"
         android:clipToOutline="true">
 
@@ -32,7 +31,7 @@
 
             <ImageView
                 android:id="@+id/widget_medium_album_art"
-                android:layout_width="112dp"
+                android:layout_width="wrap_content"
                 android:layout_height="match_parent"
                 android:adjustViewBounds="true"
                 android:contentDescription="Album Art"
@@ -47,13 +46,14 @@
                 android:layout_weight="1"
                 android:gravity="center_vertical"
                 android:orientation="vertical"
-                android:paddingTop="8dp"
-                android:paddingBottom="8dp">
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp">
 
                 <LinearLayout
                     android:id="@+id/widget_medium_info_row"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
@@ -118,8 +118,8 @@
                 <LinearLayout
                     android:id="@+id/widget_medium_controls_row"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_height="0dp"
+                    android:layout_weight="1.15"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 

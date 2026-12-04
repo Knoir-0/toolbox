@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -1643,5 +1645,80 @@ class NotesScreenTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("todo_due_notification_banner").assertDoesNotExist()
     composeTestRule.onNodeWithTag("todo_schedule_dialog").assertIsDisplayed()
+  }
+
+  @Test
+  fun todoListScreen_tappingTaskAndSubtaskText_placesCursorAtTappedOffsetAndSavesWhenSwitching() {
+    val task1 = TodoItem(
+      id = "tap-task-1",
+      title = "Calibrate bench oscilloscope probes",
+      subtasks = listOf(
+        TodoSubTask(
+          id = "tap-sub-1",
+          title = "Adjust 10x compensation capacitor",
+          isCompleted = false,
+        ),
+      ),
+    )
+    val task2 = TodoItem(
+      id = "tap-task-2",
+      title = "Label BNC cables",
+    )
+    val todoRepo = InMemoryTodoListRepository(initialTasks = listOf(task1, task2))
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        TodoListScreen(repository = todoRepo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // 1. Tap near the beginning of task1's title -> cursor should land near the start (not at the end)
+    composeTestRule.onNodeWithTag("todo_item_title_tap-task-1").performTouchInput {
+      click(Offset(x = 8f, y = centerY))
+    }
+    composeTestRule.waitForIdle()
+
+    val startSelection = composeTestRule.onNodeWithTag("todo_edit_title")
+      .fetchSemanticsNode()
+      .config[SemanticsProperties.TextSelectionRange]
+    assertTrue(
+      "Expected cursor near start of task title when tapping left edge, got $startSelection",
+      startSelection.collapsed && startSelection.start < 5,
+    )
+
+    // Insert text at the tapped cursor position, then tap directly into the middle of task2's title
+    composeTestRule.onNodeWithTag("todo_edit_title").performTextInput("Now: ")
+    composeTestRule.onNodeWithTag("todo_item_title_tap-task-2").performTouchInput {
+      click(Offset(x = width * 0.35f, y = centerY))
+    }
+    composeTestRule.waitForIdle()
+
+    // Verify task1 saved its edit without losing task2's new inline edit session
+    assertTrue(
+      "Expected task1 edit to be saved when tapping task2",
+      todoRepo.loadTasks().first { it.id == "tap-task-1" }.title.startsWith("Now: "),
+    )
+    val midSelection = composeTestRule.onNodeWithTag("todo_edit_title")
+      .fetchSemanticsNode()
+      .config[SemanticsProperties.TextSelectionRange]
+    assertTrue(
+      "Expected cursor inside middle of task2 title, got $midSelection",
+      midSelection.collapsed && midSelection.start in 1 until task2.title.length,
+    )
+
+    // 2. Tap near the beginning of subtask text -> cursor lands near start of subtask
+    composeTestRule.onNodeWithTag("todo_subtask_title_tap-sub-1").performTouchInput {
+      click(Offset(x = 6f, y = centerY))
+    }
+    composeTestRule.waitForIdle()
+
+    val subtaskSelection = composeTestRule.onNodeWithTag("todo_subtask_edit_tap-sub-1")
+      .fetchSemanticsNode()
+      .config[SemanticsProperties.TextSelectionRange]
+    assertTrue(
+      "Expected cursor near start of subtask title when tapping left edge, got $subtaskSelection",
+      subtaskSelection.collapsed && subtaskSelection.start < 5,
+    )
   }
 }

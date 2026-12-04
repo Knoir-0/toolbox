@@ -2468,4 +2468,161 @@ class CameraEngineTest {
     )
     assertTrue(clampedLeft.centerXPx - clampedLeft.visualWidthPx * 0.5f >= margin - 0.1f)
   }
+
+  @Test
+  fun multiLensZoom_resolvesRange_switchesLensesWithHysteresis_andTargetsLogicalOrStandaloneSessions() {
+    val catalog = CameraEngine.buildSystemCameraCatalog(
+      listOf(
+        // Logical primary 1x Wide Back camera (~26mm eq, zoomRatioRange 0.6f..10.0f)
+        RawCameraCharacteristicsInfo(
+          cameraId = "0",
+          openCameraId = "0",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 4.62f,
+          sensorWidthMm = 6.4f,
+          sensorHeightMm = 4.8f,
+          aperture = 1.8f,
+          hasFlash = true,
+          isLogicalMultiCamera = true,
+          zoomRatioRangeLower = 0.6f,
+          zoomRatioRangeUpper = 10.0f,
+          backedPhysicalCameraIds = setOf("2", "3"),
+        ),
+        // Hidden physical 0.6x Ultra-Wide Back camera (~15.6mm -> 16mm / 26mm ≈ 0.6x)
+        RawCameraCharacteristicsInfo(
+          cameraId = "2",
+          openCameraId = "0",
+          physicalCameraId = "2",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 2.1f,
+          sensorWidthMm = 4.8f,
+          sensorHeightMm = 3.6f,
+          aperture = 2.2f,
+        ),
+        // Hidden physical 2.9x Telephoto Back camera (~75mm / 26mm ≈ 2.9x)
+        RawCameraCharacteristicsInfo(
+          cameraId = "3",
+          openCameraId = "0",
+          physicalCameraId = "3",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 10.0f,
+          sensorWidthMm = 4.8f,
+          sensorHeightMm = 3.6f,
+          aperture = 2.8f,
+        ),
+        // Standalone 1x Macro Back camera (excluded from auto-zoom switching)
+        RawCameraCharacteristicsInfo(
+          cameraId = "4",
+          openCameraId = "4",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 4.62f,
+          sensorWidthMm = 6.4f,
+          sensorHeightMm = 4.8f,
+          minFocusDistanceDiopters = 22.0f,
+        ),
+        // Front camera
+        RawCameraCharacteristicsInfo(
+          cameraId = "1",
+          openCameraId = "1",
+          lensFacing = CameraLensFacing.FRONT,
+          focalLengthMm = 3.2f,
+          sensorWidthMm = 4.0f,
+          sensorHeightMm = 3.0f,
+        ),
+      )
+    )
+
+    val ultra = catalog.first { it.cameraId == "2" }
+    val wide = catalog.first { it.cameraId == "0" }
+    val tele = catalog.first { it.cameraId == "3" }
+    val macro = catalog.first { it.cameraId == "4" }
+    val front = catalog.first { it.cameraId == "1" }
+
+    assertEquals(0.6f, ultra.opticalZoomFactor, 0.01f)
+    assertEquals(1.0f, wide.opticalZoomFactor, 0.01f)
+    assertEquals(2.9f, tele.opticalZoomFactor, 0.01f)
+    assertEquals("0.6x", CameraEngine.formatZoomLabel(0.6f))
+    assertEquals("2.9x", CameraEngine.formatZoomLabel(2.9f))
+
+    // Auto-zoom ladder includes Ultra, Wide, Tele in ascending optical order and excludes Macro
+    val autoBack = CameraEngine.getAutoZoomCamerasForFacing(catalog, CameraLensFacing.BACK)
+    assertEquals(listOf("2", "0", "3"), autoBack.map { it.cameraId })
+
+    // Unified zoom range spans 0.6x..8.0x on Back, 1.0x..8.0x on Front, and 1.0x..8.0x when Macro is pinned
+    assertEquals(Pair(0.6f, 8.0f), CameraEngine.resolveZoomRangeForFacing(catalog, CameraLensFacing.BACK, activeCamera = wide))
+    assertEquals(Pair(1.0f, 8.0f), CameraEngine.resolveZoomRangeForFacing(catalog, CameraLensFacing.FRONT, activeCamera = front))
+    assertEquals(Pair(1.0f, 8.0f), CameraEngine.resolveZoomRangeForFacing(catalog, CameraLensFacing.BACK, activeCamera = macro))
+
+    // Tier 1 (API 30+ logical multi-camera): Ultra, Wide, and Tele share a single logical session ("0", null)
+    val ultraTargetApi30 = CameraEngine.resolveHardwareSessionTarget(ultra, catalog, isApi30Plus = true)
+    val wideTargetApi30 = CameraEngine.resolveHardwareSessionTarget(wide, catalog, isApi30Plus = true)
+    val teleTargetApi30 = CameraEngine.resolveHardwareSessionTarget(tele, catalog, isApi30Plus = true)
+    assertTrue(ultraTargetApi30.isSeamlessLogicalStream)
+    assertEquals("0", ultraTargetApi30.openCameraId)
+    assertEquals(null, ultraTargetApi30.pinnedPhysicalCameraId)
+    assertEquals(ultraTargetApi30, wideTargetApi30)
+    assertEquals(wideTargetApi30, teleTargetApi30)
+    assertTrue(CameraEngine.usesSameCaptureSession(ultra, tele, catalog, isApi30Plus = true))
+    assertEquals(0.6f, CameraEngine.computeSensorTargetZoom(0.6f, ultraTargetApi30.activeSensorOpticalZoom, isSeamlessLogicalStream = true), 0.001f)
+    assertEquals(1.0f, CameraEngine.computeResidualDigitalZoom(0.6f, 0.6f), 0.001f)
+
+    // Tier 2 (Pre-API 30 / standalone sessions): pins physical cameras and scales sensor zoom relative to opticalZoomFactor
+    val ultraTargetLegacy = CameraEngine.resolveHardwareSessionTarget(ultra, catalog, isApi30Plus = false)
+    val teleTargetLegacy = CameraEngine.resolveHardwareSessionTarget(tele, catalog, isApi30Plus = false)
+    assertFalse(ultraTargetLegacy.isSeamlessLogicalStream)
+    assertEquals("2", ultraTargetLegacy.pinnedPhysicalCameraId)
+    assertEquals(0.6f, ultraTargetLegacy.activeSensorOpticalZoom, 0.01f)
+    assertEquals(1.5f, CameraEngine.computeSensorTargetZoom(0.9f, ultraTargetLegacy.activeSensorOpticalZoom, isSeamlessLogicalStream = false), 0.001f)
+    assertEquals(2.0f, CameraEngine.computeSensorTargetZoom(5.8f, teleTargetLegacy.activeSensorOpticalZoom, isSeamlessLogicalStream = false), 0.01f)
+    assertFalse(CameraEngine.usesSameCaptureSession(ultra, tele, catalog, isApi30Plus = false))
+
+    // Continuous zoom in: 0.6x -> 0.95x (Ultra) -> 1.0x..2.8x (Wide) -> 2.9x..6.0x (Tele)
+    var active = ultra
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 0.95f, isApi30Plus = true)
+    assertEquals("2", active.cameraId)
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 1.0f, isApi30Plus = true)
+    assertEquals("0", active.cameraId)
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 2.8f, isApi30Plus = true)
+    assertEquals("0", active.cameraId)
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 2.9f, isApi30Plus = true)
+    assertEquals("3", active.cameraId)
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 6.0f, isApi30Plus = true)
+    assertEquals("3", active.cameraId)
+
+    // Downward hysteresis prevents jitter right at 2.89x, then cleanly drops to Wide at 2.8x and Ultra at 0.9x
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 2.89f, isApi30Plus = false)
+    assertEquals("3", active.cameraId)
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 2.8f, isApi30Plus = false)
+    assertEquals("0", active.cameraId)
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 0.99f, isApi30Plus = false)
+    assertEquals("0", active.cameraId)
+    active = CameraEngine.resolveCameraForZoom(catalog, active, 0.9f, isApi30Plus = false)
+    assertEquals("2", active.cameraId)
+
+    // Lock capture session during recording: allowed on Tier 1 seamless logical stream, locked on Tier 2 separate sessions
+    assertEquals(
+      "3",
+      CameraEngine.resolveCameraForZoom(catalog, wide, 3.5f, isApi30Plus = true, lockCaptureSession = true).cameraId,
+    )
+    assertEquals(
+      "0",
+      CameraEngine.resolveCameraForZoom(catalog, wide, 3.5f, isApi30Plus = false, lockCaptureSession = true).cameraId,
+    )
+
+    // Explicitly selected Macro lens remains pinned while zooming
+    assertEquals(
+      "4",
+      CameraEngine.resolveCameraForZoom(catalog, macro, 3.5f, isApi30Plus = true).cameraId,
+    )
+
+    // Logarithmic zoom slider round-trip & magnetic optical-stop snapping (1.0x and 2.9x stops inside 0.6x..8.0x)
+    val stopFracs = CameraEngine.computeZoomSliderStopFractions(listOf(0.6f, 1.0f, 2.9f), minZoom = 0.6f, maxZoom = 8.0f)
+    assertEquals(2, stopFracs.size)
+    val oneXFrac = CameraEngine.zoomToSliderFraction(1.0f, minZoom = 0.6f, maxZoom = 8.0f)
+    val teleFrac = CameraEngine.zoomToSliderFraction(2.9f, minZoom = 0.6f, maxZoom = 8.0f)
+    assertEquals(1.0f, CameraEngine.sliderFractionToZoom(oneXFrac + 0.01f, 0.6f, 8.0f, snapOpticalStops = listOf(0.6f, 1.0f, 2.9f)), 0.001f)
+    assertEquals(2.9f, CameraEngine.sliderFractionToZoom(teleFrac - 0.01f, 0.6f, 8.0f, snapOpticalStops = listOf(0.6f, 1.0f, 2.9f)), 0.001f)
+    assertEquals(0.6f, CameraEngine.sliderFractionToZoom(0f, 0.6f, 8.0f), 0.001f)
+    assertEquals(8.0f, CameraEngine.sliderFractionToZoom(1f, 0.6f, 8.0f), 0.001f)
+  }
 }

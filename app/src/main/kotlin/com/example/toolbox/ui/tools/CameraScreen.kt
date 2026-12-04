@@ -549,18 +549,58 @@ fun CameraScreen(
   }
 
   // Live camera adjustments & transient UI states
-  var zoomLevel by rememberSaveable { mutableFloatStateOf(MIN_CAMERA_ZOOM) }
+  val (activeMinZoom, activeMaxZoom) = remember(systemCameras, selectedCamera) {
+    CameraEngine.resolveZoomRangeForFacing(
+      cameras = systemCameras,
+      facing = selectedCamera.lensFacing,
+      activeCamera = selectedCamera,
+    )
+  }
+  val activeFacingAutoZoomCameras = remember(systemCameras, selectedCamera.lensFacing) {
+    CameraEngine.getAutoZoomCamerasForFacing(
+      cameras = systemCameras,
+      facing = selectedCamera.lensFacing,
+    )
+  }
+  val activeSessionTarget = remember(selectedCamera, systemCameras) {
+    CameraEngine.resolveHardwareSessionTarget(
+      selectedCamera = selectedCamera,
+      cameras = systemCameras,
+    )
+  }
+
+  var zoomLevel by rememberSaveable {
+    val initialFacingRange = CameraEngine.resolveZoomRangeForFacing(
+      cameras = systemCameras,
+      facing = selectedCamera.lensFacing,
+      activeCamera = selectedCamera,
+    )
+    val initialZoom = if (CameraEngine.isAutoZoomEligible(selectedCamera)) {
+      selectedCamera.opticalZoomFactor.coerceIn(initialFacingRange.first, initialFacingRange.second)
+    } else {
+      MIN_CAMERA_ZOOM.coerceIn(initialFacingRange.first, initialFacingRange.second)
+    }
+    mutableFloatStateOf(initialZoom)
+  }
   var exposureEv by rememberSaveable { mutableFloatStateOf(0f) }
   var showZoomSlider by rememberSaveable { mutableStateOf(false) }
   var showAdjustmentsPanel by rememberSaveable { mutableStateOf(false) }
   var showFiltersBar by rememberSaveable { mutableStateOf(false) }
 
-  fun selectCameraDevice(device: CameraSystemDevice, resetZoom: Boolean = true) {
-    val changedDevice = selectedCameraId != device.cameraId
+  fun selectCameraDevice(device: CameraSystemDevice, syncZoomToLens: Boolean = true) {
     selectedCameraId = device.cameraId
     lensFacing = device.lensFacing
-    if (resetZoom && changedDevice) {
-      zoomLevel = MIN_CAMERA_ZOOM
+    if (syncZoomToLens) {
+      val facingRange = CameraEngine.resolveZoomRangeForFacing(
+        cameras = systemCameras,
+        facing = device.lensFacing,
+        activeCamera = device,
+      )
+      zoomLevel = if (CameraEngine.isAutoZoomEligible(device)) {
+        device.opticalZoomFactor.coerceIn(facingRange.first, facingRange.second)
+      } else {
+        MIN_CAMERA_ZOOM.coerceIn(facingRange.first, facingRange.second)
+      }
     }
     prefs?.edit()
       ?.putString(PREF_KEY_CAMERA_ID, device.cameraId)
@@ -673,6 +713,69 @@ fun CameraScreen(
   var activeTextureView by remember { mutableStateOf<TextureView?>(null) }
   var activeHardwareZoom by remember { mutableFloatStateOf(1.0f) }
   var activeVideoController by remember { mutableStateOf<CameraHardwareVideoController?>(null) }
+
+  fun computeActiveResidualZoom(): Float {
+    val clampedEffective = CameraEngine.coerceZoom(
+      zoom = zoomLevel,
+      minZoom = activeMinZoom,
+      maxZoom = activeMaxZoom,
+    )
+    val sensorTarget = CameraEngine.computeSensorTargetZoom(
+      effectiveZoom = clampedEffective,
+      activeCameraOpticalZoom = activeSessionTarget.activeSensorOpticalZoom,
+      isSeamlessLogicalStream = activeSessionTarget.isSeamlessLogicalStream,
+    )
+    return CameraEngine.computeResidualDigitalZoom(
+      sensorTargetZoom = sensorTarget,
+      appliedHardwareZoom = activeHardwareZoom,
+    )
+  }
+
+  fun applyUserZoomChange(requestedZoom: Float) {
+    val clamped = CameraEngine.coerceZoom(
+      zoom = requestedZoom,
+      minZoom = activeMinZoom,
+      maxZoom = activeMaxZoom,
+    )
+    val previousZoom = zoomLevel
+    zoomLevel = clamped
+    val nextCamera = CameraEngine.resolveCameraForZoom(
+      cameras = systemCameras,
+      currentCamera = selectedCamera,
+      targetZoom = clamped,
+      lockCaptureSession = isRecordingVideo || isCapturingPanorama,
+    )
+    if (nextCamera.cameraId != selectedCameraId) {
+      selectedCameraId = nextCamera.cameraId
+      lensFacing = nextCamera.lensFacing
+      prefs?.edit()
+        ?.putString(PREF_KEY_CAMERA_ID, nextCamera.cameraId)
+        ?.putString(PREF_KEY_CAMERA_LENS, nextCamera.lensFacing.name)
+        ?.apply()
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    } else if (abs(clamped - previousZoom) > 1e-4f) {
+      val hitOpticalStop = CameraEngine.isAutoZoomEligible(selectedCamera) &&
+        activeFacingAutoZoomCameras.any { stopCam ->
+          abs(clamped - stopCam.opticalZoomFactor) < 1e-3f &&
+            abs(previousZoom - stopCam.opticalZoomFactor) >= 1e-3f
+        }
+      if (hitOpticalStop) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+      }
+    }
+  }
+
+  val currentApplyPinchZoom by rememberUpdatedState<(Float) -> Unit> { zoomChange ->
+    if (!isCountingDown && zoomChange != 1f) {
+      val nextZoom = CameraEngine.calculatePinchZoom(
+        currentZoom = zoomLevel,
+        zoomChange = zoomChange,
+        minZoom = activeMinZoom,
+        maxZoom = activeMaxZoom,
+      )
+      applyUserZoomChange(nextZoom)
+    }
+  }
 
   // Physical device orientation tracking (independent of system rotation lock) so icons rotate
   // with the device while overlays remain fixed at the physical top/bottom, and captured media
@@ -877,7 +980,7 @@ fun CameraScreen(
       if (raw.width <= 16 || raw.height <= 16) return null
       latestRawPreviewBitmap = raw
       lastPreviewGrabUptimeMs = android.os.SystemClock.uptimeMillis()
-      val residualZoom = (CameraEngine.coerceZoom(zoomLevel) / activeHardwareZoom.coerceAtLeast(1f)).coerceAtLeast(1f)
+      val residualZoom = computeActiveResidualZoom()
       CameraEngine.transformCapturedPreviewBitmap(
         rawBitmap = raw,
         textureTransformMatrix = tv.getTransform(null),
@@ -1110,7 +1213,7 @@ fun CameraScreen(
     } catch (_: Throwable) {
       null
     }
-    val residualZoom = (CameraEngine.coerceZoom(zoomLevel) / activeHardwareZoom.coerceAtLeast(1f)).coerceAtLeast(1f)
+    val residualZoom = computeActiveResidualZoom()
     return CameraEngine.sampleLiveFocusColorHexFromRawTextureBitmap(
       rawBitmap = bmp,
       normX = normX,
@@ -1479,7 +1582,7 @@ fun CameraScreen(
       val tv = activeTextureView
       val raw = if (tv != null && tv.isAvailable) tv.bitmap else null
       if (raw != null && tv != null && raw.width > 16 && raw.height > 16) {
-        val residualZoom = (CameraEngine.coerceZoom(zoomLevel) / activeHardwareZoom.coerceAtLeast(1f)).coerceAtLeast(1f)
+        val residualZoom = computeActiveResidualZoom()
         val captureRotationDegrees = CameraEngine.computePreviewCaptureRotationDegrees(
           deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
           displayRotationDegrees = currentDisplayRotationDegrees(),
@@ -2175,7 +2278,7 @@ fun CameraScreen(
           .pointerInput(Unit) {
             detectTransformGestures { _, _, zoomChange, _ ->
               if (zoomChange != 1f) {
-                zoomLevel = CameraEngine.calculatePinchZoom(zoomLevel, zoomChange)
+                currentApplyPinchZoom(zoomChange)
               }
             }
           }
@@ -2202,9 +2305,12 @@ fun CameraScreen(
         if (hasCameraPermission && !isInspection) {
           HardwareCamera2Preview(
             selectedCamera = selectedCamera,
+            sessionTarget = activeSessionTarget,
             lensFacing = lensFacing,
             aspectRatio = aspectRatio,
             zoomLevel = zoomLevel,
+            minZoom = activeMinZoom,
+            maxZoom = activeMaxZoom,
             exposureEv = exposureEv,
             flashMode = flashMode,
             mirrorFront = mirrorFrontCamera,
@@ -2650,7 +2756,7 @@ fun CameraScreen(
             .testTag("viewfinder_telemetry_pill"),
         ) {
           Text(
-            text = "${CameraEngine.formatZoomLabel(zoomLevel)} • ${CameraEngine.formatExposureEvLabel(exposureEv)}",
+            text = "${CameraEngine.formatZoomLabel(zoomLevel, minZoom = activeMinZoom, maxZoom = activeMaxZoom)} • ${CameraEngine.formatExposureEvLabel(exposureEv)}",
             style = MaterialTheme.typography.labelSmall,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Medium,
@@ -2749,6 +2855,10 @@ fun CameraScreen(
         ) {
           activeFacingCameras.forEach { camera ->
             val isSelected = camera.cameraId == selectedCamera.cameraId
+            val canSelectLens = !isCountingDown && (
+              (!isRecordingVideo && !isCapturingPanorama) ||
+                CameraEngine.usesSameCaptureSession(selectedCamera, camera, systemCameras)
+              )
             Surface(
               shape = lensPillShape,
               color = if (isSelected) {
@@ -2759,7 +2869,7 @@ fun CameraScreen(
               modifier = Modifier
                 .height(28.dp)
                 .clip(lensPillShape)
-                .clickable(enabled = !isCountingDown) {
+                .clickable(enabled = canSelectLens) {
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   selectCameraDevice(camera)
                 }
@@ -3256,6 +3366,25 @@ fun CameraScreen(
 
           // Smooth Zoom Scroll Bar (replaces the active camera mode tool selector bar when selected)
           val hexagonEnabled = currentHexagonIconButtons()
+          val opticalStopZooms = remember(activeFacingAutoZoomCameras, selectedCamera) {
+            if (CameraEngine.isAutoZoomEligible(selectedCamera)) {
+              activeFacingAutoZoomCameras.map { it.opticalZoomFactor }
+            } else {
+              emptyList()
+            }
+          }
+          val zoomStopFractions = remember(opticalStopZooms, activeMinZoom, activeMaxZoom) {
+            CameraEngine.computeZoomSliderStopFractions(
+              opticalStops = opticalStopZooms,
+              minZoom = activeMinZoom,
+              maxZoom = activeMaxZoom,
+            )
+          }
+          val zoomSliderFraction = CameraEngine.zoomToSliderFraction(
+            zoom = zoomLevel,
+            minZoom = activeMinZoom,
+            maxZoom = activeMaxZoom,
+          )
           AnimatedVisibility(
             visible = showZoomSlider,
             enter = slideInVertically(initialOffsetY = { it / 2 }) + expandVertically() + fadeIn(),
@@ -3285,15 +3414,29 @@ fun CameraScreen(
                     .graphicsLayer { rotationZ = iconRotationDegrees },
                 )
                 CameraSlimDotSlider(
-                  value = zoomLevel,
-                  onValueChange = { zoomLevel = CameraEngine.coerceZoom(it) },
-                  valueRange = MIN_CAMERA_ZOOM..MAX_CAMERA_ZOOM,
+                  value = zoomSliderFraction,
+                  onValueChange = { frac ->
+                    applyUserZoomChange(
+                      CameraEngine.sliderFractionToZoom(
+                        fraction = frac,
+                        minZoom = activeMinZoom,
+                        maxZoom = activeMaxZoom,
+                        snapOpticalStops = opticalStopZooms,
+                      )
+                    )
+                  },
+                  valueRange = 0f..1f,
+                  stopFractions = zoomStopFractions,
                   modifier = Modifier
                     .weight(1f)
                     .testTag("camera_zoom_slider"),
                 )
                 Text(
-                  text = CameraEngine.formatZoomLabel(zoomLevel),
+                  text = CameraEngine.formatZoomLabel(
+                    zoom = zoomLevel,
+                    minZoom = activeMinZoom,
+                    maxZoom = activeMaxZoom,
+                  ),
                   style = MaterialTheme.typography.labelSmall,
                   fontFamily = FontFamily.Monospace,
                   fontWeight = FontWeight.Bold,
@@ -3841,6 +3984,7 @@ private fun CameraSlimDotSlider(
   onValueChangeFinished: (() -> Unit)? = null,
   valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
   steps: Int = 0,
+  stopFractions: List<Float> = emptyList(),
   enabled: Boolean = true,
   accentColor: Color = MaterialTheme.colorScheme.primary,
 ) {
@@ -3849,6 +3993,8 @@ private fun CameraSlimDotSlider(
     activeTrackColor = accentColor,
     inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
   )
+  val inactiveStopColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+  val activeStopColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
   Slider(
     value = value,
     onValueChange = onValueChange,
@@ -3867,11 +4013,34 @@ private fun CameraSlimDotSlider(
       )
     },
     track = { sliderState ->
-      SliderDefaults.Track(
-        sliderState = sliderState,
-        modifier = Modifier.height(4.dp),
-        colors = sliderColors,
-      )
+      Box(contentAlignment = Alignment.Center) {
+        SliderDefaults.Track(
+          sliderState = sliderState,
+          modifier = Modifier.height(4.dp),
+          colors = sliderColors,
+        )
+        if (stopFractions.isNotEmpty()) {
+          val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
+          val normValue = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+          Canvas(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(6.dp),
+          ) {
+            val cy = size.height * 0.5f
+            val dotRadius = 2.2.dp.toPx()
+            for (frac in stopFractions) {
+              val clampedFrac = frac.coerceIn(0f, 1f)
+              val cx = clampedFrac * size.width
+              drawCircle(
+                color = if (clampedFrac <= normValue) activeStopColor else inactiveStopColor,
+                radius = dotRadius,
+                center = Offset(cx, cy),
+              )
+            }
+          }
+        }
+      }
     },
   )
 }
@@ -3943,9 +4112,12 @@ private interface CameraHardwareVideoController {
 @Composable
 private fun HardwareCamera2Preview(
   selectedCamera: CameraSystemDevice,
+  sessionTarget: CameraHardwareSessionTarget,
   lensFacing: CameraLensFacing,
   aspectRatio: CameraAspectRatio,
   zoomLevel: Float,
+  minZoom: Float,
+  maxZoom: Float,
   exposureEv: Float,
   flashMode: CameraFlashMode,
   mirrorFront: Boolean,
@@ -3965,6 +4137,9 @@ private fun HardwareCamera2Preview(
   val currentOnVideoControllerReady by rememberUpdatedState(onVideoControllerReady)
   val currentOnPreviewFrameUpdated by rememberUpdatedState(onPreviewFrameUpdated)
   val currentZoomLevel by rememberUpdatedState(zoomLevel)
+  val currentMinZoom by rememberUpdatedState(minZoom)
+  val currentMaxZoom by rememberUpdatedState(maxZoom)
+  val currentSessionTarget by rememberUpdatedState(sessionTarget)
   val currentLensFacing by rememberUpdatedState(lensFacing)
   var cameraDevice by remember { mutableStateOf<CameraDevice?>(null) }
   var captureSession by remember { mutableStateOf<CameraCaptureSession?>(null) }
@@ -3984,6 +4159,65 @@ private fun HardwareCamera2Preview(
   var lifecycleResumeTrigger by remember { mutableIntStateOf(0) }
   var cameraRetryTrigger by remember { mutableIntStateOf(0) }
   var textureViewInstance by remember { mutableStateOf<TextureView?>(null) }
+
+  fun applyZoomToBuilder(
+    reqBuilder: CaptureRequest.Builder,
+    chars: CameraCharacteristics?,
+    effectiveZoom: Float,
+    targetSession: CameraHardwareSessionTarget,
+    minZ: Float,
+    maxZ: Float,
+  ): Triple<Float, Float, Boolean> {
+    val clampedEffective = CameraEngine.coerceZoom(
+      zoom = effectiveZoom,
+      minZoom = minZ,
+      maxZoom = maxZ,
+    )
+    val sensorTargetZoom = CameraEngine.computeSensorTargetZoom(
+      effectiveZoom = clampedEffective,
+      activeCameraOpticalZoom = targetSession.activeSensorOpticalZoom,
+      isSeamlessLogicalStream = targetSession.isSeamlessLogicalStream,
+    )
+    if (chars == null) {
+      return Triple(sensorTargetZoom, 1.0f, false)
+    }
+
+    var hwZoomApplied = 1.0f
+    var usedControlZoomRatio = false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val zoomRange: Range<Float>? = try {
+        chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+      } catch (_: Throwable) {
+        null
+      }
+      if (zoomRange != null && zoomRange.upper > zoomRange.lower) {
+        val safeLower = zoomRange.lower.coerceAtLeast(MIN_CAMERA_OPTICAL_ZOOM)
+        val hwZoom = sensorTargetZoom.coerceIn(safeLower, zoomRange.upper)
+        reqBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO, hwZoom)
+        hwZoomApplied = hwZoom
+        usedControlZoomRatio = true
+      }
+    }
+
+    if (!usedControlZoomRatio) {
+      val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+      val maxDigitalZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f)
+        .takeIf { it.isFinite() && it > 1.0f } ?: 1.0f
+      if (activeArray != null && maxDigitalZoom > 1.0f && activeArray.width() > 32 && activeArray.height() > 32) {
+        val hwZoom = sensorTargetZoom.coerceIn(1.0f, maxDigitalZoom)
+        val cropW = (activeArray.width() / hwZoom).roundToInt().coerceIn(32, activeArray.width())
+        val cropH = (activeArray.height() / hwZoom).roundToInt().coerceIn(32, activeArray.height())
+        val cropLeft = activeArray.left + (activeArray.width() - cropW) / 2
+        val cropTop = activeArray.top + (activeArray.height() - cropH) / 2
+        reqBuilder.set(
+          CaptureRequest.SCALER_CROP_REGION,
+          android.graphics.Rect(cropLeft, cropTop, cropLeft + cropW, cropTop + cropH),
+        )
+        hwZoomApplied = hwZoom
+      }
+    }
+    return Triple(sensorTargetZoom, hwZoomApplied, usedControlZoomRatio)
+  }
 
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
@@ -4048,11 +4282,22 @@ private fun HardwareCamera2Preview(
   // Update repeating request when zoom, exposure, flash, capture mode, or throttled/manual focus target changes.
   // Decouples hardware Camera2 3A updates from 60/120 Hz UI reticle animation frames so the HAL's AF/AE
   // convergence loop is never thrashed mid-glide.
-  LaunchedEffect(zoomLevel, exposureEv, flashMode, captureMode, focusTarget, captureSession, previewBuilder) {
+  LaunchedEffect(
+    zoomLevel,
+    sessionTarget,
+    minZoom,
+    maxZoom,
+    exposureEv,
+    flashMode,
+    captureMode,
+    focusTarget,
+    captureSession,
+    previewBuilder,
+  ) {
     val session = captureSession ?: return@LaunchedEffect
     val builder = previewBuilder ?: return@LaunchedEffect
     val chars = activeCharacteristics
-    val controlSignature = listOf<Any?>(zoomLevel, exposureEv, flashMode, captureMode, session, builder)
+    val controlSignature = listOf<Any?>(zoomLevel, sessionTarget, exposureEv, flashMode, captureMode, session, builder)
     val controlsChanged = controlSignature != lastAppliedControlSignature
     val nowUptimeMs = android.os.SystemClock.uptimeMillis()
     val afUpdateNeeded = CameraEngine.shouldUpdateHardwareAfRegion(
@@ -4088,40 +4333,14 @@ private fun HardwareCamera2Preview(
       // Apply zoom, exposure compensation, and smart ML Kit / manual autofocus metering regions if supported
       if (chars != null) {
         val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-        val targetZoom = CameraEngine.coerceZoom(zoomLevel)
-        var hwZoomApplied = 1.0f
-        var usedControlZoomRatio = false
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-          val zoomRange: Range<Float>? = try {
-            chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
-          } catch (_: Throwable) {
-            null
-          }
-          if (zoomRange != null && zoomRange.upper > 1.0f) {
-            val hwZoom = targetZoom.coerceIn(zoomRange.lower.coerceAtLeast(1.0f), zoomRange.upper)
-            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, hwZoom)
-            hwZoomApplied = hwZoom
-            usedControlZoomRatio = true
-          }
-        }
-
-        if (!usedControlZoomRatio) {
-          val maxDigitalZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f)
-            .takeIf { it.isFinite() && it > 1.0f } ?: 1.0f
-          if (activeArray != null && maxDigitalZoom > 1.0f && activeArray.width() > 32 && activeArray.height() > 32) {
-            val hwZoom = targetZoom.coerceIn(1.0f, maxDigitalZoom)
-            val cropW = (activeArray.width() / hwZoom).roundToInt().coerceIn(32, activeArray.width())
-            val cropH = (activeArray.height() / hwZoom).roundToInt().coerceIn(32, activeArray.height())
-            val cropLeft = activeArray.left + (activeArray.width() - cropW) / 2
-            val cropTop = activeArray.top + (activeArray.height() - cropH) / 2
-            builder.set(
-              CaptureRequest.SCALER_CROP_REGION,
-              android.graphics.Rect(cropLeft, cropTop, cropLeft + cropW, cropTop + cropH),
-            )
-            hwZoomApplied = hwZoom
-          }
-        }
+        val (sensorTargetZoom, hwZoomApplied, usedControlZoomRatio) = applyZoomToBuilder(
+          reqBuilder = builder,
+          chars = chars,
+          effectiveZoom = zoomLevel,
+          targetSession = sessionTarget,
+          minZ = minZoom,
+          maxZ = maxZoom,
+        )
         appliedHardwareZoom = hwZoomApplied
         currentOnHardwareZoomChanged(hwZoomApplied)
 
@@ -4140,9 +4359,12 @@ private fun HardwareCamera2Preview(
 
         if (activeArray != null && focusTarget != null) {
           val meteringZoom = if (usedControlZoomRatio) {
-            (targetZoom / hwZoomApplied.coerceAtLeast(1.0f)).coerceAtLeast(1.0f)
+            CameraEngine.computeResidualDigitalZoom(
+              sensorTargetZoom = sensorTargetZoom,
+              appliedHardwareZoom = hwZoomApplied,
+            )
           } else {
-            targetZoom
+            sensorTargetZoom.coerceAtLeast(1.0f)
           }
           // Send destination coordinates for continuous Smart AF so the optical lens begins pulling
           // smoothly immediately instead of chasing intermediate glide frames.
@@ -4212,9 +4434,9 @@ private fun HardwareCamera2Preview(
   }
 
   DisposableEffect(
-    selectedCamera.cameraId,
-    selectedCamera.openCameraId,
-    selectedCamera.physicalCameraId,
+    sessionTarget.openCameraId,
+    sessionTarget.pinnedPhysicalCameraId,
+    sessionTarget.isSeamlessLogicalStream,
     lensFacing,
     surfaceReadyTrigger,
     isLifecycleResumed,
@@ -4242,6 +4464,7 @@ private fun HardwareCamera2Preview(
     }
 
     val cameraId = when {
+      sessionTarget.openCameraId in availableIds -> sessionTarget.openCameraId
       selectedCamera.openCameraId in availableIds -> selectedCamera.openCameraId
       selectedCamera.cameraId in availableIds -> selectedCamera.cameraId
       else -> {
@@ -4259,7 +4482,7 @@ private fun HardwareCamera2Preview(
       return@DisposableEffect onDispose {}
     }
 
-    val requestedPhysicalCameraId = selectedCamera.physicalCameraId?.takeIf {
+    val requestedPhysicalCameraId = sessionTarget.pinnedPhysicalCameraId?.takeIf {
       it != cameraId && it !in availableIds
     }
 
@@ -4322,7 +4545,7 @@ private fun HardwareCamera2Preview(
 
     try {
       val chars = try {
-        manager.getCameraCharacteristics(selectedCamera.cameraId)
+        manager.getCameraCharacteristics(requestedPhysicalCameraId ?: cameraId)
       } catch (_: Throwable) {
         manager.getCameraCharacteristics(cameraId)
       }
@@ -4448,10 +4671,19 @@ private fun HardwareCamera2Preview(
                             yBuf.get(reusableY, 0, yLen)
                             uBuf.get(reusableU, 0, uLen)
                             vBuf.get(reusableV, 0, vLen)
-                            val residualZoom = (
-                              CameraEngine.coerceZoom(currentZoomLevel) /
-                                appliedHardwareZoom.coerceAtLeast(1f)
-                              ).coerceAtLeast(1f)
+                            val sensorTarget = CameraEngine.computeSensorTargetZoom(
+                              effectiveZoom = CameraEngine.coerceZoom(
+                                zoom = currentZoomLevel,
+                                minZoom = currentMinZoom,
+                                maxZoom = currentMaxZoom,
+                              ),
+                              activeCameraOpticalZoom = currentSessionTarget.activeSensorOpticalZoom,
+                              isSeamlessLogicalStream = currentSessionTarget.isSeamlessLogicalStream,
+                            )
+                            val residualZoom = CameraEngine.computeResidualDigitalZoom(
+                              sensorTargetZoom = sensorTarget,
+                              appliedHardwareZoom = appliedHardwareZoom,
+                            )
                             val alignedBmp = CameraEngine.yuv420ToAlignedPreviewBitmap(
                               yBytes = reusableY,
                               uBytes = reusableU,
@@ -4510,6 +4742,16 @@ private fun HardwareCamera2Preview(
               builder.addTarget(surface)
               analysisReader?.surface?.let { builder.addTarget(it) }
               builder.set(CaptureRequest.CONTROL_AF_MODE, initialSmoothAfMode)
+              val (_, initialHwZoom, _) = applyZoomToBuilder(
+                reqBuilder = builder,
+                chars = chars,
+                effectiveZoom = currentZoomLevel,
+                targetSession = currentSessionTarget,
+                minZ = currentMinZoom,
+                maxZ = currentMaxZoom,
+              )
+              appliedHardwareZoom = initialHwZoom
+              currentOnHardwareZoomChanged(initialHwZoom)
               previewBuilder = builder
 
               @Suppress("DEPRECATION")
@@ -4525,6 +4767,16 @@ private fun HardwareCamera2Preview(
                     targetSurfaces.forEach { addTarget(it) }
                     set(CaptureRequest.CONTROL_AF_MODE, initialSmoothAfMode)
                   }
+                  val (_, stdHwZoom, _) = applyZoomToBuilder(
+                    reqBuilder = previewReqBuilder,
+                    chars = chars,
+                    effectiveZoom = currentZoomLevel,
+                    targetSession = currentSessionTarget,
+                    minZ = currentMinZoom,
+                    maxZ = currentMaxZoom,
+                  )
+                  appliedHardwareZoom = stdHwZoom
+                  currentOnHardwareZoomChanged(stdHwZoom)
                   previewBuilder = previewReqBuilder
                   device.createCaptureSession(
                     targetSurfaces,
@@ -4627,6 +4879,16 @@ private fun HardwareCamera2Preview(
                         CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
                       )
                     }
+                    val (_, recHwZoom, _) = applyZoomToBuilder(
+                      reqBuilder = recordBuilder,
+                      chars = chars,
+                      effectiveZoom = currentZoomLevel,
+                      targetSession = currentSessionTarget,
+                      minZ = currentMinZoom,
+                      maxZ = currentMaxZoom,
+                    )
+                    appliedHardwareZoom = recHwZoom
+                    currentOnHardwareZoomChanged(recHwZoom)
                     latestAnalysisBitmapRef?.set(null)
 
                     try {
@@ -4859,7 +5121,19 @@ private fun HardwareCamera2Preview(
       applyCenterCropTransform(tv)
     },
     modifier = modifier.graphicsLayer {
-      val clampedZoom = (CameraEngine.coerceZoom(zoomLevel) / appliedHardwareZoom.coerceAtLeast(1.0f)).coerceAtLeast(1.0f)
+      val sensorTarget = CameraEngine.computeSensorTargetZoom(
+        effectiveZoom = CameraEngine.coerceZoom(
+          zoom = zoomLevel,
+          minZoom = minZoom,
+          maxZoom = maxZoom,
+        ),
+        activeCameraOpticalZoom = sessionTarget.activeSensorOpticalZoom,
+        isSeamlessLogicalStream = sessionTarget.isSeamlessLogicalStream,
+      )
+      val clampedZoom = CameraEngine.computeResidualDigitalZoom(
+        sensorTargetZoom = sensorTarget,
+        appliedHardwareZoom = appliedHardwareZoom,
+      )
       scaleX = clampedZoom
       scaleY = clampedZoom
     },

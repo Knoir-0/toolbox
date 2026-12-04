@@ -72,13 +72,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -733,43 +731,14 @@ fun Modifier.fadingPillRowUnderFloatingControls(
   }
 
 /**
- * Draws a soft horizontal background-color gradient scrim behind the right-aligned floating
- * [# per row] and [Sort/Filter] controls so scrolling pills seamlessly dissolve into [backgroundColor]
- * without any visual bleed-through under or between the floating buttons.
- */
-fun Modifier.pillBarFloatingControlsBackdrop(
-  backgroundColor: Color = Color.Unspecified,
-  fadeLeadIn: Dp = 28.dp,
-): Modifier = this.drawBehind {
-  if (backgroundColor != Color.Unspecified && size.width > 0f && size.height > 0f) {
-    val leadInPx = fadeLeadIn.toPx()
-    val verticalBleedPx = 6.dp.toPx()
-    val totalWidth = size.width + leadInPx
-    val solidStop = (leadInPx / totalWidth).coerceIn(0f, 1f)
-    drawRect(
-      brush = Brush.horizontalGradient(
-        0f to backgroundColor.copy(alpha = 0f),
-        (solidStop * 0.65f) to backgroundColor.copy(alpha = 0.72f),
-        solidStop to backgroundColor,
-        1f to backgroundColor,
-        startX = -leadInPx,
-        endX = size.width,
-      ),
-      topLeft = Offset(x = -leadInPx, y = -verticalBleedPx),
-      size = Size(width = totalWidth, height = size.height + verticalBleedPx * 2f),
-    )
-  }
-}
-
-/**
  * Shared horizontal pill navigation / filter bar component (`Section 5.4` of `DESIGN_LANGUAGE.md`).
  *
  * Enforces consistent pill bar styling across all tools that display a horizontal row of navigation
  * or filter pills beneath [ToolboxTopBar] (or inside a search catalog overlay):
  * - Horizontally scrollable [Row] with `12.dp` horizontal padding (`6.dp` top/bottom padding) and `8.dp` pill spacing.
- * - Optional pinned floating right-edge control slot ([floatingControls]) with automatic offscreen alpha-fade
- *   masking ([fadingPillRowUnderFloatingControls]) and background backdrop scrim ([pillBarFloatingControlsBackdrop])
- *   so scrolling pills never bleed underneath or between floating buttons.
+ * - Optional pinned floating right-edge control slot ([floatingControls]) with automatic offscreen `BlendMode.DstIn`
+ *   alpha-fade masking ([fadingPillRowUnderFloatingControls]) so scrolling pills smoothly dissolve under the leading
+ *   edge of the fixed buttons without painting an opaque solid-color scrim over gradients or background textures.
  * - Optional [overlayContent] slot inside the outer [Box] for drag-and-drop ghost pills.
  */
 @Composable
@@ -781,7 +750,6 @@ fun ToolboxPillNavigationBar(
   scrollState: ScrollState = rememberScrollState(),
   scrollEnabled: Boolean = true,
   floatingButtonsCount: Int = 0,
-  backgroundColor: Color = MaterialTheme.colorScheme.background,
   startPadding: Dp = 12.dp,
   endPadding: Dp = when {
     floatingButtonsCount <= 0 -> 12.dp
@@ -830,7 +798,6 @@ fun ToolboxPillNavigationBar(
       Row(
         modifier = Modifier
           .align(Alignment.CenterEnd)
-          .pillBarFloatingControlsBackdrop(backgroundColor = backgroundColor)
           .padding(end = 12.dp)
           .zIndex(10f)
           .then(

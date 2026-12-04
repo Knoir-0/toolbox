@@ -1410,7 +1410,6 @@ fun CalendarScreen(
     ToolboxPillNavigationBar(
       barTestTag = "calendar_view_mode_pill_bar",
       floatingButtonsCount = 1,
-      backgroundColor = MaterialTheme.colorScheme.background,
       floatingControls = {
         Surface(
           onClick = {
@@ -1425,8 +1424,18 @@ fun CalendarScreen(
           color = if (isAnyCalendarFiltered) {
             MaterialTheme.colorScheme.primaryContainer
           } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+            MaterialTheme.colorScheme.surfaceContainerHigh
           },
+          tonalElevation = 3.dp,
+          shadowElevation = 4.dp,
+          border = BorderStroke(
+            width = 1.dp,
+            color = if (isAnyCalendarFiltered) {
+              MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            } else {
+              MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            },
+          ),
           modifier = Modifier
             .size(34.dp)
             .graphicsLayer { alpha = if (!isCalendarAccessGranted) 0.72f else 1f }

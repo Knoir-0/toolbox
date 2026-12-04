@@ -2873,6 +2873,12 @@ class MusicPlayerEngineTest {
       assertEquals("CUSTOM:com.spotify.music.ACTION_SHUFFLE_SMART", MusicPlayerEngine.externalSystemMediaLastDispatchedAction)
       assertTrue(MusicPlayerWidgets.handleWidgetAction(null, MusicPlayerEngine.ACTION_MEDIA_CYCLE_REPEAT))
       assertEquals("CUSTOM:com.spotify.music.ACTION_LIKE", MusicPlayerEngine.externalSystemMediaLastDispatchedAction)
+
+      // 9. Medium widget album art width scales 1:1 with dynamic height when width permits, and caps gracefully when tall & narrow
+      assertEquals(112f, MusicPlayerWidgets.resolveMediumAlbumArtWidthDp(widthDp = 280f, heightDp = 112f), 0.01f)
+      assertEquals(168f, MusicPlayerWidgets.resolveMediumAlbumArtWidthDp(widthDp = 360f, heightDp = 168f), 0.01f)
+      assertEquals(204f, MusicPlayerWidgets.resolveMediumAlbumArtWidthDp(widthDp = 360f, heightDp = 240f), 0.01f)
+      assertEquals(84f, MusicPlayerWidgets.resolveMediumAlbumArtWidthDp(widthDp = 200f, heightDp = 160f), 0.01f)
     } finally {
       session.release()
       MusicPlayerEngine.resetPlaybackSession()

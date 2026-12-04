@@ -3131,7 +3131,6 @@ private fun GalleryNavigationAndDensityBar(
     scrollState = scrollState,
     scrollEnabled = draggedFolder == null,
     floatingButtonsCount = floatingCount,
-    backgroundColor = MaterialTheme.colorScheme.background,
     modifier = Modifier
       .onGloballyPositioned { coords ->
         barCoordinates = coords

@@ -1995,7 +1995,6 @@ private fun AudioRecorderFolderPillBar(
     scrollState = scrollState,
     scrollEnabled = draggedFolder == null,
     floatingButtonsCount = 2,
-    backgroundColor = MaterialTheme.colorScheme.background,
     modifier = Modifier
       .onGloballyPositioned { coords ->
         barCoordinates = coords

@@ -1,5 +1,8 @@
 package com.example.toolbox.ui.tools
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -867,6 +870,8 @@ class TodoListTest {
     assertEquals(72f, MusicPlayerWidgets.MINI_BAR_HEIGHT_DP, 0.001f)
     assertEquals(16f, MusicPlayerWidgets.MEDIUM_WIDGET_CORNER_RADIUS_DP, 0.001f)
     assertEquals(112f, MusicPlayerWidgets.MEDIUM_WIDGET_HEIGHT_DP, 0.001f)
+    assertEquals(16f, MusicPlayerWidgets.SPLIT_DECK_WIDGET_CORNER_RADIUS_DP, 0.001f)
+    assertEquals(210f, MusicPlayerWidgets.SPLIT_DECK_WIDGET_HEIGHT_DP, 0.001f)
     assertEquals(16f, MusicPlayerWidgets.ALBUM_WIDGET_CORNER_RADIUS_DP, 0.001f)
     assertEquals(
       MusicWidgetViewStyle.MINI_BAR,
@@ -877,13 +882,18 @@ class TodoListTest {
       MusicPlayerWidgets.resolveWidgetViewStyleForSize(280f, 112f),
     )
     assertEquals(
-      MusicWidgetViewStyle.MEDIUM,
+      MusicWidgetViewStyle.SPLIT_DECK,
       MusicPlayerWidgets.resolveWidgetViewStyleForSize(280f, 220f),
     )
     assertEquals(
-      MusicWidgetViewStyle.ALBUM_ART,
-      MusicPlayerWidgets.resolveWidgetViewStyleForSize(260f, 260f),
+      MusicWidgetViewStyle.SPLIT_DECK,
+      MusicPlayerWidgets.resolveWidgetViewStyleForSize(400f, 290f),
     )
+    assertEquals(
+      MusicWidgetViewStyle.ALBUM_ART,
+      MusicPlayerWidgets.resolveWidgetViewStyleForSize(280f, 290f),
+    )
+    assertTrue(MusicPlayerWidgets.resolveSplitDeckAlbumArtSizeDp(320f, 210f) in 120f..160f)
 
     // Verify external system media left custom action replaces the star button in widget state
     val externalWithLeftAction = SystemMediaPlayingInfo(
@@ -1603,5 +1613,50 @@ class TodoListTest {
     assertTrue(pending!!.openSchedule)
     assertEquals("due-recurring", pending.rescheduleTaskId)
     assertNull(TodoListEngine.consumePendingQuickActionRequest())
+  }
+
+  @Test
+  fun inlineEditHelpers_resolveTappedCursorFallbacksAndSingleParagraphNewlines() {
+    assertEquals(
+      0,
+      resolveTappedCursorOffset(
+        text = "",
+        textLayoutResult = null,
+        tapOffsetInContainer = Offset(24f, 12f),
+      ),
+    )
+    assertEquals(
+      12,
+      resolveTappedCursorOffset(
+        text = "Buy oat milk",
+        textLayoutResult = null,
+        tapOffsetInContainer = Offset(24f, 12f),
+      ),
+    )
+
+    // Normal typing without line breaks passes through unchanged
+    val normalEdit = evaluateSingleParagraphEdit(
+      previousText = "Buy milk",
+      updatedValue = TextFieldValue("Buy oat milk", selection = TextRange(8)),
+    )
+    assertEquals(SingleParagraphInputOutcome.NONE, normalEdit.first)
+    assertEquals("Buy oat milk", normalEdit.second.text)
+    assertEquals(TextRange(8), normalEdit.second.selection)
+
+    // Soft-keyboard Enter inserting a newline without other text changes triggers submit
+    val enterSubmit = evaluateSingleParagraphEdit(
+      previousText = "Buy oat milk",
+      updatedValue = TextFieldValue("Buy \noat milk", selection = TextRange(5)),
+    )
+    assertEquals(SingleParagraphInputOutcome.SUBMIT, enterSubmit.first)
+
+    // Pasted multiline text replaces line breaks with spaces and preserves valid cursor range
+    val multilinePaste = evaluateSingleParagraphEdit(
+      previousText = "Buy",
+      updatedValue = TextFieldValue("Buy milk\r\nand eggs", selection = TextRange(18)),
+    )
+    assertEquals(SingleParagraphInputOutcome.SANITIZED, multilinePaste.first)
+    assertEquals("Buy milk and eggs", multilinePaste.second.text)
+    assertEquals(TextRange(17), multilinePaste.second.selection)
   }
 }

@@ -120,6 +120,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import com.example.toolbox.ui.theme.OutlinedButton
@@ -137,6 +138,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -164,6 +166,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -176,12 +183,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -212,6 +221,75 @@ private enum class TodoFilterTab {
   TASKS,
   SCHEDULED,
   COMPLETED,
+}
+
+private data class InlineTaskEditRequest(
+  val taskId: String,
+  val cursorOffset: Int,
+  val requestId: Long,
+  val startedHistoryVersion: Int,
+)
+
+private data class InlineSubtaskEditRequest(
+  val subtaskId: String,
+  val cursorOffset: Int,
+  val requestId: Long,
+)
+
+internal fun resolveTappedCursorOffset(
+  text: String,
+  textLayoutResult: TextLayoutResult?,
+  tapOffsetInContainer: Offset,
+  containerCoords: LayoutCoordinates? = null,
+  textCoords: LayoutCoordinates? = null,
+): Int {
+  if (text.isEmpty()) return 0
+  val layout = textLayoutResult ?: return text.length
+  if (layout.lineCount == 0) return text.length
+  val localOffset = if (
+    containerCoords != null &&
+    containerCoords.isAttached &&
+    textCoords != null &&
+    textCoords.isAttached
+  ) {
+    textCoords.localPositionOf(containerCoords, tapOffsetInContainer)
+  } else {
+    tapOffsetInContainer
+  }
+  val maxY = (layout.size.height - 1).coerceAtLeast(0).toFloat()
+  val clampedOffset = Offset(
+    x = localOffset.x,
+    y = localOffset.y.coerceIn(0f, maxY),
+  )
+  return layout.getOffsetForPosition(clampedOffset).coerceIn(0, text.length)
+}
+
+internal enum class SingleParagraphInputOutcome {
+  NONE,
+  SUBMIT,
+  SANITIZED,
+}
+
+internal fun evaluateSingleParagraphEdit(
+  previousText: String,
+  updatedValue: TextFieldValue,
+): Pair<SingleParagraphInputOutcome, TextFieldValue> {
+  val raw = updatedValue.text
+  if (!raw.contains('\n') && !raw.contains('\r')) {
+    return SingleParagraphInputOutcome.NONE to updatedValue
+  }
+  val withoutLineBreaks = raw.replace("\r", "").replace("\n", "")
+  val newlineCount = raw.count { it == '\n' || it == '\r' }
+  if (newlineCount <= 2 && withoutLineBreaks == previousText) {
+    return SingleParagraphInputOutcome.SUBMIT to updatedValue
+  }
+  val sanitized = raw.replace(Regex("[\\r\\n]+"), " ")
+  val clampedStart = updatedValue.selection.start.coerceIn(0, sanitized.length)
+  val clampedEnd = updatedValue.selection.end.coerceIn(0, sanitized.length)
+  return SingleParagraphInputOutcome.SANITIZED to TextFieldValue(
+    text = sanitized,
+    selection = TextRange(clampedStart, clampedEnd),
+  )
 }
 
 internal class TodoItemActionDispatcher(
@@ -374,8 +452,10 @@ fun TodoListScreen(
   var newTaskTitle by remember { mutableStateOf("") }
   val taskInputFocusRequester = remember { FocusRequester() }
 
-  // Inline edit state (task ID currently being edited inline)
-  var inlineEditingTaskId by remember { mutableStateOf<String?>(null) }
+  // Inline edit state (task ID and initial tapped cursor offset currently being edited inline)
+  var inlineEditingRequest by remember { mutableStateOf<InlineTaskEditRequest?>(null) }
+  var inlineEditRequestCounter by remember { mutableLongStateOf(0L) }
+  var editingSubtaskParentTaskId by remember { mutableStateOf<String?>(null) }
 
   // Schedule / Reschedule panel state
   var showSchedulePanel by remember { mutableStateOf(false) }
@@ -501,7 +581,8 @@ fun TodoListScreen(
       val openSchedule = pending?.openSchedule ?: initialOpenSchedule
       val focusAddTask = if (pending != null) !pending.openSchedule else initialFocusAddTask
       selectedTaskIds = emptySet()
-      inlineEditingTaskId = null
+      inlineEditingRequest = null
+      editingSubtaskParentTaskId = null
       if (!rescheduleTaskId.isNullOrBlank()) {
         val latestTasks = repo.loadTasks()
         if (latestTasks != tasks) {
@@ -623,6 +704,8 @@ fun TodoListScreen(
   fun undo() {
     if (undoStack.isEmpty()) return
     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    inlineEditingRequest = null
+    editingSubtaskParentTaskId = null
     val previousTasks = tasks
     val previousState = undoStack.first()
     undoStack = undoStack.drop(1)
@@ -646,6 +729,8 @@ fun TodoListScreen(
   fun redo() {
     if (redoStack.isEmpty()) return
     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    inlineEditingRequest = null
+    editingSubtaskParentTaskId = null
     val previousTasks = tasks
     val nextState = redoStack.first()
     redoStack = redoStack.drop(1)
@@ -1045,7 +1130,8 @@ fun TodoListScreen(
     if (draggedSubtaskId != null) {
       endDraggingSubTask()
     }
-    inlineEditingTaskId = null
+    inlineEditingRequest = null
+    editingSubtaskParentTaskId = null
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     draggedTaskId = taskId
     dragOffsetY = 0f
@@ -1119,7 +1205,8 @@ fun TodoListScreen(
     if (draggedTaskId != null) {
       endDragging()
     }
-    inlineEditingTaskId = null
+    inlineEditingRequest = null
+    editingSubtaskParentTaskId = null
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     draggedSubtaskParentTaskId = taskId
     draggedSubtaskId = subtaskId
@@ -1848,7 +1935,11 @@ fun TodoListScreen(
             ToolboxPillHorizontalPager(
               items = TodoFilterTab.entries,
               selectedItem = selectedTab,
-              enabled = !isSelectionMode && draggedTaskId == null && draggedSubtaskId == null,
+              enabled = !isSelectionMode &&
+                draggedTaskId == null &&
+                draggedSubtaskId == null &&
+                inlineEditingRequest == null &&
+                editingSubtaskParentTaskId == null,
               key = { _, tab -> tab.name },
               onSelectItem = { tab ->
                 selectedTab = tab
@@ -1893,10 +1984,16 @@ fun TodoListScreen(
                     }
                   } else {
                     val pageListState = if (isActivePage) listState else rememberLazyListState()
+                    val hasActiveInlineEdit = inlineEditingRequest != null || editingSubtaskParentTaskId != null
                     LazyColumn(
                       state = pageListState,
                       modifier = Modifier
                         .fillMaxSize()
+                        .pointerInput(hasActiveInlineEdit) {
+                          if (hasActiveInlineEdit) {
+                            detectTapGestures(onTap = { focusManager.clearFocus() })
+                          }
+                        }
                         .then(
                           if (isActivePage) {
                             Modifier
@@ -1919,7 +2016,8 @@ fun TodoListScreen(
                         key = { it.id },
                       ) { task ->
                       val isBeingDragged = draggedTaskId == task.id
-                      val isEditingInline = inlineEditingTaskId == task.id
+                      val activeInlineEdit = inlineEditingRequest?.takeIf { it.taskId == task.id }
+                      val isEditingInline = activeInlineEdit != null
                       SwipeableTaskItem(
                         task = task,
                         historyVersion = historyVersion,
@@ -1928,6 +2026,8 @@ fun TodoListScreen(
                         isSelected = task.id in selectedTaskIds,
                         isSelectionMode = isSelectionMode,
                         isEditingInline = isEditingInline,
+                        initialCursorOffset = activeInlineEdit?.cursorOffset ?: task.title.length,
+                        inlineEditRequestId = activeInlineEdit?.requestId ?: 0L,
                         onToggleSelection = { toggleTaskSelection(task.id) },
                         onScheduleClick = {
                           haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1935,14 +2035,40 @@ fun TodoListScreen(
                         },
                         onComplete = { completeTask(task) },
                         onDelete = { deleteTask(task) },
-                        onStartInlineEdit = { inlineEditingTaskId = task.id },
-                        onSaveInlineEdit = { newTitle ->
-                          val trimmed = newTitle.trim()
-                          if (trimmed.isNotEmpty() && trimmed != task.title) {
-                            val updated = tasks.map { if (it.id == task.id) it.copy(title = trimmed) else it }
-                            applyAction(updated)
+                        onStartInlineEdit = { cursorOffset ->
+                          editingSubtaskParentTaskId = null
+                          inlineEditRequestCounter += 1L
+                          inlineEditingRequest = InlineTaskEditRequest(
+                            taskId = task.id,
+                            cursorOffset = cursorOffset,
+                            requestId = inlineEditRequestCounter,
+                            startedHistoryVersion = historyVersion,
+                          )
+                        },
+                        onCancelInlineEdit = {
+                          if (inlineEditingRequest?.taskId == task.id) {
+                            inlineEditingRequest = null
                           }
-                          inlineEditingTaskId = null
+                        },
+                        onSaveInlineEdit = { newTitle, startedHistoryVer ->
+                          if (startedHistoryVer == historyVersion) {
+                            val trimmed = newTitle.trim()
+                            val currentMatchingTask = tasks.firstOrNull { it.id == task.id }
+                            if (currentMatchingTask != null && trimmed.isNotEmpty() && trimmed != currentMatchingTask.title) {
+                              val updated = tasks.map { if (it.id == task.id) it.copy(title = trimmed) else it }
+                              applyAction(updated)
+                            }
+                          }
+                          if (inlineEditingRequest?.taskId == task.id) {
+                            inlineEditingRequest = null
+                          }
+                        },
+                        onSubtaskEditingChange = { isSubtaskEditing ->
+                          if (isSubtaskEditing) {
+                            editingSubtaskParentTaskId = task.id
+                          } else if (editingSubtaskParentTaskId == task.id) {
+                            editingSubtaskParentTaskId = null
+                          }
                         },
                         onToggleSubTask = { subtaskId -> toggleSubTask(task.id, subtaskId) },
                         onToggleCollapseSubtasks = { toggleCollapseSubtasks(task.id) },
@@ -2246,12 +2372,16 @@ private fun SwipeableTaskItem(
   isSelected: Boolean = false,
   isSelectionMode: Boolean = false,
   isEditingInline: Boolean,
+  initialCursorOffset: Int = task.title.length,
+  inlineEditRequestId: Long = 0L,
   onToggleSelection: () -> Unit = {},
   onScheduleClick: () -> Unit = {},
   onComplete: () -> Unit,
   onDelete: () -> Unit,
-  onStartInlineEdit: () -> Unit,
-  onSaveInlineEdit: (String) -> Unit,
+  onStartInlineEdit: (Int) -> Unit,
+  onCancelInlineEdit: () -> Unit = {},
+  onSaveInlineEdit: (String, Int) -> Unit,
+  onSubtaskEditingChange: (Boolean) -> Unit = {},
   onToggleSubTask: (String) -> Unit,
   onToggleCollapseSubtasks: () -> Unit = {},
   onSaveAsTemplate: () -> Unit = {},
@@ -2274,7 +2404,14 @@ private fun SwipeableTaskItem(
   val flattenedForDragCheck = remember(task.subtasks) { flattenTodoSubTasks(task.subtasks) }
   val isSubtaskBeingDragged = draggedSubtaskId != null && flattenedForDragCheck.any { it.subtask.id == draggedSubtaskId }
   var isDragHandlePressed by remember { mutableStateOf(false) }
-  val isSwipeEnabled = !isBeingDragged && !isSubtaskBeingDragged && !isEditingInline && !isDragHandlePressed && !isSelectionMode
+  var isSubtaskEditingInline by remember { mutableStateOf(false) }
+  val isSwipeEnabled =
+    !isBeingDragged &&
+      !isSubtaskBeingDragged &&
+      !isEditingInline &&
+      !isSubtaskEditingInline &&
+      !isDragHandlePressed &&
+      !isSelectionMode
 
   val currentOnComplete by rememberUpdatedState(onComplete)
   val currentOnDelete by rememberUpdatedState(onDelete)
@@ -2386,17 +2523,25 @@ private fun SwipeableTaskItem(
     content = {
       TaskCardContent(
         task = task,
+        historyVersion = historyVersion,
         isBeingDragged = isBeingDragged,
         dragScale = dragScale,
         isSelected = isSelected,
         isSelectionMode = isSelectionMode,
         showDragHandle = true,
         isEditingInline = isEditingInline,
+        initialCursorOffset = initialCursorOffset,
+        inlineEditRequestId = inlineEditRequestId,
         onToggleSelection = onToggleSelection,
         onScheduleClick = onScheduleClick,
         onCheckboxClick = onComplete,
         onStartInlineEdit = onStartInlineEdit,
+        onCancelInlineEdit = onCancelInlineEdit,
         onSaveInlineEdit = onSaveInlineEdit,
+        onSubtaskEditingChange = { active ->
+          isSubtaskEditingInline = active
+          onSubtaskEditingChange(active)
+        },
         onToggleSubTask = onToggleSubTask,
         onToggleCollapseSubtasks = onToggleCollapseSubtasks,
         onSaveAsTemplate = onSaveAsTemplate,
@@ -2439,17 +2584,22 @@ private fun SwipeableTaskItem(
 @Composable
 private fun TaskCardContent(
   task: TodoItem,
+  historyVersion: Int = 0,
   isBeingDragged: Boolean,
   dragScale: Float = 1f,
   isSelected: Boolean = false,
   isSelectionMode: Boolean = false,
   showDragHandle: Boolean = true,
   isEditingInline: Boolean,
+  initialCursorOffset: Int = task.title.length,
+  inlineEditRequestId: Long = 0L,
   onToggleSelection: () -> Unit = {},
   onScheduleClick: () -> Unit = {},
   onCheckboxClick: () -> Unit,
-  onStartInlineEdit: () -> Unit,
-  onSaveInlineEdit: (String) -> Unit,
+  onStartInlineEdit: (Int) -> Unit,
+  onCancelInlineEdit: () -> Unit = {},
+  onSaveInlineEdit: (String, Int) -> Unit,
+  onSubtaskEditingChange: (Boolean) -> Unit = {},
   onToggleSubTask: (String) -> Unit,
   onToggleCollapseSubtasks: () -> Unit = {},
   onSaveAsTemplate: () -> Unit = {},
@@ -2474,14 +2624,22 @@ private fun TaskCardContent(
   val checkScale = remember { Animatable(1f) }
   var newSubtaskInput by remember { mutableStateOf("") }
   var showAddSubtaskInput by remember { mutableStateOf(false) }
-  var editingSubtaskId by remember { mutableStateOf<String?>(null) }
+  var editingSubtaskState by remember { mutableStateOf<InlineSubtaskEditRequest?>(null) }
+  var subtaskEditRequestCounter by remember { mutableLongStateOf(0L) }
   var showContextMenu by remember { mutableStateOf(false) }
   val todoActions = LocalTodoItemActions.current
   val newSubtaskFocusRequester = remember { FocusRequester() }
 
+  val currentTask by rememberUpdatedState(task)
+  val currentHistoryVersion by rememberUpdatedState(historyVersion)
   val currentOnToggleSelection by rememberUpdatedState(onToggleSelection)
   val currentOnScheduleClick by rememberUpdatedState(onScheduleClick)
   val currentOnCheckboxClick by rememberUpdatedState(onCheckboxClick)
+  val currentOnStartInlineEdit by rememberUpdatedState(onStartInlineEdit)
+  val currentOnCancelInlineEdit by rememberUpdatedState(onCancelInlineEdit)
+  val currentOnSaveInlineEdit by rememberUpdatedState(onSaveInlineEdit)
+  val currentOnSubtaskEditingChange by rememberUpdatedState(onSubtaskEditingChange)
+  val currentOnUpdateSubTask by rememberUpdatedState(onUpdateSubTask)
   val currentOnSaveAsTemplate by rememberUpdatedState(onSaveAsTemplate)
   val currentOnStartDrag by rememberUpdatedState(onStartDrag)
   val currentOnDrag by rememberUpdatedState(onDrag)
@@ -2492,17 +2650,33 @@ private fun TaskCardContent(
   val currentOnDragHandlePressedChange by rememberUpdatedState(onDragHandlePressedChange)
   val currentDragScale by rememberUpdatedState(dragScale)
 
+  LaunchedEffect(editingSubtaskState != null) {
+    currentOnSubtaskEditingChange(editingSubtaskState != null)
+  }
+
+  DisposableEffect(task.id) {
+    onDispose {
+      currentOnSubtaskEditingChange(false)
+    }
+  }
+
   LaunchedEffect(isBeingDragged, draggedSubtaskId, isSelectionMode) {
     if (isBeingDragged || draggedSubtaskId != null || isSelectionMode) {
-      editingSubtaskId = null
+      editingSubtaskState = null
       showAddSubtaskInput = false
     }
   }
 
   LaunchedEffect(task.isSubtasksCollapsed) {
     if (task.isSubtasksCollapsed) {
-      editingSubtaskId = null
+      editingSubtaskState = null
       showAddSubtaskInput = false
+    }
+  }
+
+  LaunchedEffect(historyVersion) {
+    if (editingSubtaskState != null) {
+      editingSubtaskState = null
     }
   }
 
@@ -2515,6 +2689,7 @@ private fun TaskCardContent(
   val allFlattenedSubtasks = remember(task.subtasks) { flattenTodoSubTasks(task.subtasks) }
   val subtasksCount = allFlattenedSubtasks.size
   val completedSubtasksCount = allFlattenedSubtasks.count { it.subtask.isCompleted }
+  val hasActiveSubtaskEdit = editingSubtaskState != null
 
   Card(
     modifier = modifier
@@ -2522,8 +2697,8 @@ private fun TaskCardContent(
       .onGloballyPositioned { coords ->
         onHeightMeasured(coords.size.height.toFloat())
       }
-      .pointerInput(task.id, isSelectionMode) {
-        if (!isSelectionMode) {
+      .pointerInput(task.id, isSelectionMode, isEditingInline, hasActiveSubtaskEdit) {
+        if (!isSelectionMode && !isEditingInline && !hasActiveSubtaskEdit) {
           detectTapGestures(
             onDoubleTap = { currentOnSaveAsTemplate() },
           )
@@ -2673,166 +2848,225 @@ private fun TaskCardContent(
           Spacer(modifier = Modifier.width(10.dp))
         }
 
-        // Title or Inline Editor (blends seamlessly into background, cursor at end)
-        if (isEditingInline && !isSelectionMode) {
-          var textFieldValue by remember(task.id, task.title) {
-            mutableStateOf(
-              TextFieldValue(
-                text = task.title,
-                selection = TextRange(task.title.length),
-              )
-            )
-          }
-          val focusRequester = remember { FocusRequester() }
-          var hasBeenFocused by remember { mutableStateOf(false) }
+        // Title or Inline Editor (blends seamlessly into background, cursor placed where user taps)
+        var titleContainerCoords by remember(task.id) { mutableStateOf<LayoutCoordinates?>(null) }
+        var titleTextCoords by remember(task.id) { mutableStateOf<LayoutCoordinates?>(null) }
+        var titleTextLayoutResult by remember(task.id) { mutableStateOf<TextLayoutResult?>(null) }
+        val titleTextStyle = LocalTextStyle.current.merge(MaterialTheme.typography.bodyLarge).copy(
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
 
-          LaunchedEffect(Unit) {
-            focusRequester.requestFocus()
-          }
-
-          BasicTextField(
-            value = textFieldValue,
-            onValueChange = { textFieldValue = it },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.onSurface,
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(
-              onDone = {
-                onSaveInlineEdit(textFieldValue.text)
-              },
-            ),
-            decorationBox = { innerTextField ->
-              Box(
-                modifier = Modifier
-                  .fillMaxSize()
-                  .padding(vertical = 10.dp, horizontal = 4.dp),
-                contentAlignment = Alignment.CenterStart,
-              ) {
-                innerTextField()
-              }
-            },
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxHeight()
-              .heightIn(min = 52.dp)
-              .focusRequester(focusRequester)
-              .onFocusChanged { focusState ->
-                if (focusState.isFocused) {
-                  hasBeenFocused = true
-                } else if (hasBeenFocused) {
-                  onSaveInlineEdit(textFieldValue.text)
-                }
-              }
-              .testTag("todo_edit_title"),
-          )
-        } else {
-          Column(
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxHeight()
-              .heightIn(min = 52.dp)
-              .clip(RoundedCornerShape(8.dp))
-              .combinedClickable(
-                onClick = {
-                  if (isSelectionMode) {
-                    currentOnToggleSelection()
-                  } else {
-                    onStartInlineEdit()
+        Column(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .heightIn(min = 52.dp)
+            .onGloballyPositioned { titleContainerCoords = it }
+            .then(
+              if (!isEditingInline || isSelectionMode) {
+                Modifier
+                  .pointerInput(task.id, isSelectionMode) {
+                    detectTapGestures(
+                      onTap = { tapOffset ->
+                        if (isSelectionMode) {
+                          currentOnToggleSelection()
+                        } else {
+                          editingSubtaskState = null
+                          val cursorOffset = resolveTappedCursorOffset(
+                            text = currentTask.title,
+                            textLayoutResult = titleTextLayoutResult,
+                            tapOffsetInContainer = tapOffset,
+                            containerCoords = titleContainerCoords,
+                            textCoords = titleTextCoords,
+                          )
+                          currentOnStartInlineEdit(cursorOffset)
+                        }
+                      },
+                      onLongPress = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        currentOnToggleSelection()
+                      },
+                    )
                   }
-                },
-                onDoubleClick = {
-                  if (!isSelectionMode) {
-                    currentOnSaveAsTemplate()
+                  .semantics {
+                    onClick {
+                      if (isSelectionMode) {
+                        currentOnToggleSelection()
+                      } else {
+                        editingSubtaskState = null
+                        currentOnStartInlineEdit(currentTask.title.length)
+                      }
+                      true
+                    }
                   }
-                },
-                onLongClick = {
-                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                  currentOnToggleSelection()
-                },
-              )
-              .padding(vertical = 10.dp, horizontal = 4.dp)
-              .testTag("todo_item_title_${task.id}"),
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-          ) {
-            Text(
-              text = task.title,
-              style = MaterialTheme.typography.bodyLarge,
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
+                  .testTag("todo_item_title_${task.id}")
+              } else {
+                Modifier
+              }
             )
-
-            if (task.notes.isNotBlank()) {
-              Text(
-                text = task.notes,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("todo_item_notes_${task.id}"),
+            .padding(vertical = 10.dp, horizontal = 4.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        ) {
+          if (isEditingInline && !isSelectionMode) {
+            val keyboardController = LocalSoftwareKeyboardController.current
+            val focusRequester = remember { FocusRequester() }
+            val startedHistoryVer = remember(task.id, inlineEditRequestId) { currentHistoryVersion }
+            var hasBeenFocused by remember(task.id, inlineEditRequestId) { mutableStateOf(false) }
+            var hasCommitted by remember(task.id, inlineEditRequestId) { mutableStateOf(false) }
+            var textFieldValue by remember(task.id, task.title) {
+              val clamped = initialCursorOffset.coerceIn(0, task.title.length)
+              mutableStateOf(
+                TextFieldValue(
+                  text = task.title,
+                  selection = TextRange(clamped),
+                ),
               )
             }
+            val latestDraftTitle by rememberUpdatedState(textFieldValue.text)
 
-            if (task.scheduledAtMillis != null) {
-              val isDue = task.isDue()
-              val formattedSchedule = TodoListEngine.formatScheduleLabel(
-                scheduledAtMillis = task.scheduledAtMillis,
-                scheduledEndMillis = task.scheduledEndMillis,
-              )
-              val recurrenceSuffix = task.recurrenceRule?.let { " • ${it.formatShortLabel()}" } ?: ""
-              Surface(
-                color = if (isDue) {
-                  MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
-                },
-                shape = CircleShape,
-                modifier = Modifier
-                  .clip(CircleShape)
-                  .clickable(enabled = !isSelectionMode) { currentOnScheduleClick() }
-                  .testTag("todo_item_schedule_label_${task.id}"),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                  Icon(
-                    imageVector = when {
-                      isDue -> Icons.Default.NotificationsActive
-                      task.isRecurring -> Icons.Default.Repeat
-                      else -> Icons.Default.Schedule
-                    },
-                    contentDescription = null,
-                    tint = if (isDue) {
-                      MaterialTheme.colorScheme.onTertiaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.onPrimaryContainer
-                    },
-                    modifier = Modifier.size(13.dp),
-                  )
-                  Text(
-                    text = if (isDue) {
-                      "Scheduled (Due) • $formattedSchedule$recurrenceSuffix"
-                    } else {
-                      "Scheduled • $formattedSchedule$recurrenceSuffix"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isDue) {
-                      MaterialTheme.colorScheme.onTertiaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.onPrimaryContainer
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
+            fun commitTaskInlineEdit(textToSave: String = textFieldValue.text) {
+              if (!hasCommitted) {
+                hasCommitted = true
+                currentOnSaveInlineEdit(textToSave, startedHistoryVer)
+              }
+            }
+
+            DisposableEffect(task.id, inlineEditRequestId) {
+              onDispose {
+                if (hasBeenFocused && !hasCommitted) {
+                  hasCommitted = true
+                  currentOnSaveInlineEdit(latestDraftTitle, startedHistoryVer)
                 }
+              }
+            }
+
+            LaunchedEffect(task.id, inlineEditRequestId) {
+              val clamped = initialCursorOffset.coerceIn(0, textFieldValue.text.length)
+              if (textFieldValue.selection != TextRange(clamped)) {
+                textFieldValue = textFieldValue.copy(selection = TextRange(clamped))
+              }
+              runCatching { focusRequester.requestFocus() }
+              keyboardController?.show()
+            }
+
+            BasicTextField(
+              value = textFieldValue,
+              onValueChange = { updated ->
+                val (outcome, processed) = evaluateSingleParagraphEdit(textFieldValue.text, updated)
+                when (outcome) {
+                  SingleParagraphInputOutcome.SUBMIT -> commitTaskInlineEdit(textFieldValue.text)
+                  SingleParagraphInputOutcome.SANITIZED -> textFieldValue = processed
+                  SingleParagraphInputOutcome.NONE -> textFieldValue = updated
+                }
+              },
+              textStyle = titleTextStyle,
+              cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+              keyboardActions = KeyboardActions(
+                onDone = {
+                  commitTaskInlineEdit(textFieldValue.text)
+                },
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onPreviewKeyEvent { keyEvent ->
+                  if (
+                    keyEvent.type == KeyEventType.KeyDown &&
+                    (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                  ) {
+                    commitTaskInlineEdit(textFieldValue.text)
+                    true
+                  } else {
+                    false
+                  }
+                }
+                .onFocusChanged { focusState ->
+                  if (focusState.isFocused) {
+                    hasBeenFocused = true
+                  } else if (hasBeenFocused) {
+                    commitTaskInlineEdit(textFieldValue.text)
+                  }
+                }
+                .testTag("todo_edit_title"),
+            )
+          } else {
+            Text(
+              text = task.title,
+              style = titleTextStyle,
+              onTextLayout = { titleTextLayoutResult = it },
+              modifier = Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { titleTextCoords = it },
+            )
+          }
+
+          if (task.notes.isNotBlank()) {
+            Text(
+              text = task.notes,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.testTag("todo_item_notes_${task.id}"),
+            )
+          }
+
+          if (task.scheduledAtMillis != null) {
+            val isDue = task.isDue()
+            val formattedSchedule = TodoListEngine.formatScheduleLabel(
+              scheduledAtMillis = task.scheduledAtMillis,
+              scheduledEndMillis = task.scheduledEndMillis,
+            )
+            val recurrenceSuffix = task.recurrenceRule?.let { " • ${it.formatShortLabel()}" } ?: ""
+            Surface(
+              color = if (isDue) {
+                MaterialTheme.colorScheme.tertiaryContainer
+              } else {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+              },
+              shape = CircleShape,
+              modifier = Modifier
+                .clip(CircleShape)
+                .clickable(enabled = !isSelectionMode) { currentOnScheduleClick() }
+                .testTag("todo_item_schedule_label_${task.id}"),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  imageVector = when {
+                    isDue -> Icons.Default.NotificationsActive
+                    task.isRecurring -> Icons.Default.Repeat
+                    else -> Icons.Default.Schedule
+                  },
+                  contentDescription = null,
+                  tint = if (isDue) {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                  } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                  },
+                  modifier = Modifier.size(13.dp),
+                )
+                Text(
+                  text = if (isDue) {
+                    "Scheduled (Due) • $formattedSchedule$recurrenceSuffix"
+                  } else {
+                    "Scheduled • $formattedSchedule$recurrenceSuffix"
+                  },
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = if (isDue) {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                  } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                  },
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
               }
             }
           }
@@ -2856,7 +3090,7 @@ private fun TaskCardContent(
                 .clickable(enabled = !isSelectionMode) {
                   if (!task.isSubtasksCollapsed) {
                     showAddSubtaskInput = false
-                    editingSubtaskId = null
+                    editingSubtaskState = null
                   }
                   onToggleCollapseSubtasks()
                 }
@@ -3197,90 +3431,186 @@ private fun TaskCardContent(
 
                 Spacer(modifier = Modifier.width(6.dp))
 
-                // Subtask Title or Inline Editor
-                if (editingSubtaskId == subtask.id && !isSelectionMode) {
-                  var subtaskTextFieldValue by remember(subtask.id, subtask.title) {
-                    mutableStateOf(
-                      TextFieldValue(
-                        text = subtask.title,
-                        selection = TextRange(subtask.title.length),
-                      )
-                    )
-                  }
-                  val subtaskFocusRequester = remember { FocusRequester() }
-                  var subtaskHasBeenFocused by remember { mutableStateOf(false) }
+                // Subtask Title or Inline Editor (cursor placed where user taps, no touch area callout)
+                val currentSubtask by rememberUpdatedState(subtask)
+                val activeSubtaskEdit = editingSubtaskState?.takeIf { it.subtaskId == subtask.id }
+                val isEditingSubtask = activeSubtaskEdit != null && !isSelectionMode
+                var subtaskContainerCoords by remember(subtask.id) { mutableStateOf<LayoutCoordinates?>(null) }
+                var subtaskTextCoords by remember(subtask.id) { mutableStateOf<LayoutCoordinates?>(null) }
+                var subtaskTextLayoutResult by remember(subtask.id) { mutableStateOf<TextLayoutResult?>(null) }
+                val subtaskDisplayTextStyle = LocalTextStyle.current.merge(MaterialTheme.typography.bodyMedium).copy(
+                  color = if (subtask.isCompleted) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                  } else {
+                    MaterialTheme.colorScheme.onSurface
+                  },
+                  textDecoration = if (subtask.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                )
 
-                  LaunchedEffect(Unit) {
-                    subtaskFocusRequester.requestFocus()
-                  }
-
-                  BasicTextField(
-                    value = subtaskTextFieldValue,
-                    onValueChange = { subtaskTextFieldValue = it },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                      color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(
-                      onDone = {
-                        val trimmed = subtaskTextFieldValue.text.trim()
-                        if (trimmed.isNotEmpty() && trimmed != subtask.title) {
-                          onUpdateSubTask(subtask.id, trimmed)
-                        }
-                        editingSubtaskId = null
-                      },
-                    ),
-                    decorationBox = { innerTextField ->
-                      Box(
-                        modifier = Modifier
-                          .fillMaxSize()
-                          .padding(vertical = 6.dp, horizontal = 2.dp),
-                        contentAlignment = Alignment.CenterStart,
-                      ) {
-                        innerTextField()
-                      }
-                    },
-                    modifier = Modifier
-                      .weight(1f)
-                      .fillMaxHeight()
-                      .heightIn(min = 40.dp)
-                      .focusRequester(subtaskFocusRequester)
-                      .onFocusChanged { focusState ->
-                        if (focusState.isFocused) {
-                          subtaskHasBeenFocused = true
-                        } else if (subtaskHasBeenFocused) {
-                          val trimmed = subtaskTextFieldValue.text.trim()
-                          if (trimmed.isNotEmpty() && trimmed != subtask.title) {
-                            onUpdateSubTask(subtask.id, trimmed)
+                Box(
+                  modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .heightIn(min = 40.dp)
+                    .onGloballyPositioned { subtaskContainerCoords = it }
+                    .then(
+                      if (!isEditingSubtask) {
+                        Modifier
+                          .pointerInput(subtask.id, isSelectionMode) {
+                            if (!isSelectionMode) {
+                              detectTapGestures(
+                                onTap = { tapOffset ->
+                                  currentOnCancelInlineEdit()
+                                  val cursorOffset = resolveTappedCursorOffset(
+                                    text = currentSubtask.title,
+                                    textLayoutResult = subtaskTextLayoutResult,
+                                    tapOffsetInContainer = tapOffset,
+                                    containerCoords = subtaskContainerCoords,
+                                    textCoords = subtaskTextCoords,
+                                  )
+                                  subtaskEditRequestCounter += 1L
+                                  editingSubtaskState = InlineSubtaskEditRequest(
+                                    subtaskId = currentSubtask.id,
+                                    cursorOffset = cursorOffset,
+                                    requestId = subtaskEditRequestCounter,
+                                  )
+                                },
+                              )
+                            }
                           }
-                          editingSubtaskId = null
+                          .semantics {
+                            if (!isSelectionMode) {
+                              onClick {
+                                currentOnCancelInlineEdit()
+                                subtaskEditRequestCounter += 1L
+                                editingSubtaskState = InlineSubtaskEditRequest(
+                                  subtaskId = currentSubtask.id,
+                                  cursorOffset = currentSubtask.title.length,
+                                  requestId = subtaskEditRequestCounter,
+                                )
+                                true
+                              }
+                            }
+                          }
+                          .testTag("todo_subtask_title_${subtask.id}")
+                      } else {
+                        Modifier
+                      }
+                    )
+                    .padding(vertical = 6.dp, horizontal = 2.dp),
+                  contentAlignment = Alignment.CenterStart,
+                ) {
+                  if (isEditingSubtask) {
+                    val subtaskRequestId = activeSubtaskEdit.requestId
+                    val subtaskInitialCursor = activeSubtaskEdit.cursorOffset
+                    val subtaskKeyboardController = LocalSoftwareKeyboardController.current
+                    val subtaskFocusRequester = remember { FocusRequester() }
+                    val subtaskStartedHistoryVer = remember(subtask.id, subtaskRequestId) { currentHistoryVersion }
+                    var subtaskHasBeenFocused by remember(subtask.id, subtaskRequestId) { mutableStateOf(false) }
+                    var subtaskHasCommitted by remember(subtask.id, subtaskRequestId) { mutableStateOf(false) }
+                    var subtaskTextFieldValue by remember(subtask.id, subtask.title) {
+                      val clamped = subtaskInitialCursor.coerceIn(0, subtask.title.length)
+                      mutableStateOf(
+                        TextFieldValue(
+                          text = subtask.title,
+                          selection = TextRange(clamped),
+                        ),
+                      )
+                    }
+                    val latestSubtaskDraft by rememberUpdatedState(subtaskTextFieldValue.text)
+
+                    fun commitSubtaskInlineEdit(textToSave: String = subtaskTextFieldValue.text) {
+                      if (!subtaskHasCommitted) {
+                        subtaskHasCommitted = true
+                        if (subtaskStartedHistoryVer == currentHistoryVersion) {
+                          val trimmed = textToSave.trim()
+                          if (trimmed.isNotEmpty() && trimmed != currentSubtask.title) {
+                            currentOnUpdateSubTask(currentSubtask.id, trimmed)
+                          }
+                        }
+                        if (editingSubtaskState?.subtaskId == currentSubtask.id) {
+                          editingSubtaskState = null
                         }
                       }
-                      .testTag("todo_subtask_edit_${subtask.id}"),
-                  )
-                } else {
-                  Box(
-                    modifier = Modifier
-                      .weight(1f)
-                      .fillMaxHeight()
-                      .heightIn(min = 40.dp)
-                      .clip(RoundedCornerShape(4.dp))
-                      .clickable(enabled = !isSelectionMode) { editingSubtaskId = subtask.id }
-                      .padding(vertical = 6.dp, horizontal = 2.dp)
-                      .testTag("todo_subtask_title_${subtask.id}"),
-                    contentAlignment = Alignment.CenterStart,
-                  ) {
+                    }
+
+                    DisposableEffect(subtask.id, subtaskRequestId) {
+                      onDispose {
+                        if (subtaskHasBeenFocused && !subtaskHasCommitted) {
+                          subtaskHasCommitted = true
+                          if (subtaskStartedHistoryVer == currentHistoryVersion) {
+                            val trimmed = latestSubtaskDraft.trim()
+                            if (trimmed.isNotEmpty() && trimmed != currentSubtask.title) {
+                              currentOnUpdateSubTask(currentSubtask.id, trimmed)
+                            }
+                          }
+                          if (editingSubtaskState?.subtaskId == currentSubtask.id) {
+                            editingSubtaskState = null
+                          }
+                        }
+                      }
+                    }
+
+                    LaunchedEffect(subtask.id, subtaskRequestId) {
+                      val clamped = subtaskInitialCursor.coerceIn(0, subtaskTextFieldValue.text.length)
+                      if (subtaskTextFieldValue.selection != TextRange(clamped)) {
+                        subtaskTextFieldValue = subtaskTextFieldValue.copy(selection = TextRange(clamped))
+                      }
+                      runCatching { subtaskFocusRequester.requestFocus() }
+                      subtaskKeyboardController?.show()
+                    }
+
+                    BasicTextField(
+                      value = subtaskTextFieldValue,
+                      onValueChange = { updated ->
+                        val (outcome, processed) = evaluateSingleParagraphEdit(subtaskTextFieldValue.text, updated)
+                        when (outcome) {
+                          SingleParagraphInputOutcome.SUBMIT -> commitSubtaskInlineEdit(subtaskTextFieldValue.text)
+                          SingleParagraphInputOutcome.SANITIZED -> subtaskTextFieldValue = processed
+                          SingleParagraphInputOutcome.NONE -> subtaskTextFieldValue = updated
+                        }
+                      },
+                      textStyle = subtaskDisplayTextStyle.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                      ),
+                      cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                      keyboardActions = KeyboardActions(
+                        onDone = {
+                          commitSubtaskInlineEdit(subtaskTextFieldValue.text)
+                        },
+                      ),
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(subtaskFocusRequester)
+                        .onPreviewKeyEvent { keyEvent ->
+                          if (
+                            keyEvent.type == KeyEventType.KeyDown &&
+                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                          ) {
+                            commitSubtaskInlineEdit(subtaskTextFieldValue.text)
+                            true
+                          } else {
+                            false
+                          }
+                        }
+                        .onFocusChanged { focusState ->
+                          if (focusState.isFocused) {
+                            subtaskHasBeenFocused = true
+                          } else if (subtaskHasBeenFocused) {
+                            commitSubtaskInlineEdit(subtaskTextFieldValue.text)
+                          }
+                        }
+                        .testTag("todo_subtask_edit_${subtask.id}"),
+                    )
+                  } else {
                     Text(
                       text = subtask.title,
-                      style = MaterialTheme.typography.bodyMedium,
-                      color = if (subtask.isCompleted) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                      } else {
-                        MaterialTheme.colorScheme.onSurface
-                      },
-                      textDecoration = if (subtask.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                      style = subtaskDisplayTextStyle,
+                      onTextLayout = { subtaskTextLayoutResult = it },
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { subtaskTextCoords = it },
                     )
                   }
                 }

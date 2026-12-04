@@ -19,7 +19,7 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **🗒️ Notes** | Productivity | Offline Keep-style notes & nested checklists saved as `.text` files in `/Notes`, with colors, labels, pinning, and AppWidget. |
 | **📝 To Do** | Productivity | Offline task & nested subtask manager backed by `/ToDo/to-do.text`, with scheduling, custom recurrence, alarm reminders, templates, and AppWidget. |
 | **📅 Calendar** | Productivity | Schedule, Month, Week, and Day planner with gated two-way Android calendar sync, projected To Do tasks, `.ics` import/export, and 2 AppWidgets. |
-| **📷 Camera** | Media | Photo (Standard, Night, Panorama), Video, QR/barcode scanner & generator, ML Kit OCR document scanner, live MediaPipe Vision (`EfficientDet-Lite2` + `EfficientNet-Lite2`), Smart AF, and AppWidget. |
+| **📷 Camera** | Media | Photo (Standard, Night, Panorama, HDR, Burst), Video, seamless multi-lens optical zoom (`Ultra` / `Wide` / `Tele`), QR/barcode scanner & generator, ML Kit OCR document scanner, live MediaPipe Vision (`EfficientDet-Lite2` + `EfficientNet-Lite2`), Smart AF, and AppWidget. |
 | **🏞️ Gallery** | Media | Photo & video organizer with pinchable grid density, inline muted video previews, on-device MediaPipe Vision & ML Kit OCR smart tag search, and editor handoffs. |
 | **🖥️ Screen Recorder** `†` | Media | One-tap full-screen or single-app H.264 recorder with Mic, Device, and Combined audio options, Video Editor handoff, and AppWidget. |
 | **🎧 Music** | Audio | Offline music player with `MediaSession` integration, on-demand Whisper `.lrc` lyrics generation, live synced lyrics editor, dynamic album-art theming, and AppWidget. |

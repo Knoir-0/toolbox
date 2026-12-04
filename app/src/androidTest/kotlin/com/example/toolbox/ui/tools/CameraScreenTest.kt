@@ -412,12 +412,26 @@ class CameraScreenTest {
     composeTestRule.waitForIdle()
     assertEquals("2", prefs.getString(PREF_KEY_CAMERA_ID, null))
     composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Back • Ultra 0.5x")
+    composeTestRule.onNodeWithTag("viewfinder_telemetry_pill").assertTextEquals("0.5x • 0.0 EV")
 
     // Switch directly to Telephoto back camera (ID 3) via back pill selector
     composeTestRule.onNodeWithTag("camera_device_pill_3").performClick()
     composeTestRule.waitForIdle()
     assertEquals("3", prefs.getString(PREF_KEY_CAMERA_ID, null))
     composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Back • Tele 3x")
+    composeTestRule.onNodeWithTag("viewfinder_telemetry_pill").assertTextEquals("3x • 0.0 EV")
+
+    // Open smooth zoom slider and verify dragging/tapping across zoom range automatically swaps active lens
+    composeTestRule.onNodeWithTag("camera_zoom_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("camera_zoom_value_text", useUnmergedTree = true).assertTextEquals("3x")
+    // Tap center of logarithmic 0.5x..8x zoom slider (~2.0x) -> automatically switches from 3x Tele to 1x Wide (ID 0)
+    composeTestRule.onNodeWithTag("camera_zoom_slider").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("0", prefs.getString(PREF_KEY_CAMERA_ID, null))
+    composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Back • Wide 1x")
+    composeTestRule.onNodeWithTag("camera_zoom_button").performClick()
+    composeTestRule.waitForIdle()
 
     // Front/back switch button toggles from back (3x Tele) to primary Front camera (ID 1) and shows the Front camera selector bar
     composeTestRule.onNodeWithTag("camera_flip_lens_button").performClick()

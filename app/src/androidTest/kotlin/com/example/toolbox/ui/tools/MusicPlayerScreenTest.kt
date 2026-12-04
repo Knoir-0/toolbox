@@ -1484,11 +1484,17 @@ class MusicPlayerScreenTest {
         putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 112)
         putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 112)
       }
+      val splitDeckOptions = android.os.Bundle().apply {
+        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 300)
+        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 300)
+        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 215)
+        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 215)
+      }
       val albumOptions = android.os.Bundle().apply {
-        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 260)
-        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 260)
-        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 260)
-        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 260)
+        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 280)
+        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 280)
+        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 290)
+        putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 290)
       }
 
       assertEquals(
@@ -1498,6 +1504,10 @@ class MusicPlayerScreenTest {
       assertEquals(
         MusicWidgetViewStyle.MEDIUM,
         MusicPlayerWidgets.resolveWidgetViewStyle(context, mediumOptions),
+      )
+      assertEquals(
+        MusicWidgetViewStyle.SPLIT_DECK,
+        MusicPlayerWidgets.resolveWidgetViewStyle(context, splitDeckOptions),
       )
       assertEquals(
         MusicWidgetViewStyle.ALBUM_ART,
@@ -1557,9 +1567,13 @@ class MusicPlayerScreenTest {
       val mediumNext = mediumRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_medium_next_button)
       val mediumRepeat = mediumRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_medium_repeat_button)
 
+      val mediumBgCard = mediumRoot.findViewById<android.widget.FrameLayout>(android.R.id.background)
+      assertNotNull(mediumBgCard)
+      assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, mediumBgCard.layoutParams.height)
       assertNotNull(mediumRow)
       assertEquals(0, mediumRow.paddingStart)
       assertNotNull(mediumArt)
+      assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, mediumArt.layoutParams.width)
       assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, mediumArt.layoutParams.height)
       assertTrue(mediumArt.adjustViewBounds)
       assertNotNull(mediumRightColumn)
@@ -1578,7 +1592,44 @@ class MusicPlayerScreenTest {
       assertEquals("Next track", mediumNext.contentDescription.toString())
       assertEquals("Repeat Off", mediumRepeat.contentDescription.toString())
 
-      // View 3 (Album Art size): Album art with favorite star overlaid at bottom-right of album art,
+      // View 3 (Split Deck transitional size): Top row with 1:1 square art + song info & favorite star,
+      // bottom full-width row with the 5 playback controls (and no seek bar or source pill)
+      val splitHost = android.widget.FrameLayout(context)
+      val splitRemoteViews = MusicPlayerWidgets.buildResponsiveMusicWidgetRemoteViews(context, state, splitDeckOptions)
+      val splitRoot = splitRemoteViews.apply(context, splitHost)
+
+      val splitContent = splitRoot.findViewById<android.widget.LinearLayout>(com.example.toolbox.R.id.widget_split_content)
+      val splitTopRow = splitRoot.findViewById<android.widget.LinearLayout>(com.example.toolbox.R.id.widget_split_top_row)
+      val splitArt = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_album_art)
+      val splitTitle = splitRoot.findViewById<android.widget.TextView>(com.example.toolbox.R.id.widget_split_title)
+      val splitSubtitle = splitRoot.findViewById<android.widget.TextView>(com.example.toolbox.R.id.widget_split_subtitle)
+      val splitFav = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_favorite_button)
+      val splitControlsRow = splitRoot.findViewById<android.widget.LinearLayout>(com.example.toolbox.R.id.widget_split_controls_row)
+      val splitShuffle = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_shuffle_button)
+      val splitPrev = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_prev_button)
+      val splitPlayPause = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_play_pause_button)
+      val splitNext = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_next_button)
+      val splitRepeat = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_repeat_button)
+
+      assertNotNull(splitContent)
+      assertEquals(android.widget.LinearLayout.VERTICAL, splitContent.orientation)
+      assertEquals(splitTopRow, splitContent.getChildAt(0))
+      assertEquals(splitControlsRow, splitContent.getChildAt(1))
+      assertEquals(2, splitContent.childCount)
+      assertNotNull(splitArt)
+      assertTrue(splitArt.adjustViewBounds)
+      assertEquals(tracks[0].title, splitTitle.text.toString())
+      assertEquals("${tracks[0].artist} • ${tracks[0].album}", splitSubtitle.text.toString())
+      assertEquals(android.view.View.VISIBLE, splitFav.visibility)
+      assertEquals("Favorite", splitFav.contentDescription.toString())
+      assertEquals(5, splitControlsRow.childCount)
+      assertEquals("Shuffle Off", splitShuffle.contentDescription.toString())
+      assertEquals("Previous track", splitPrev.contentDescription.toString())
+      assertEquals("Pause", splitPlayPause.contentDescription.toString())
+      assertEquals("Next track", splitNext.contentDescription.toString())
+      assertEquals("Repeat Off", splitRepeat.contentDescription.toString())
+
+      // View 4 (Album Art size): Album art with favorite star overlaid at bottom-right of album art,
       // track title & artist, and the full 5 playback controls below (no progress bar)
       val albumHost = android.widget.FrameLayout(context)
       val albumRemoteViews = MusicPlayerWidgets.buildResponsiveMusicWidgetRemoteViews(context, state, albumOptions)
@@ -1659,6 +1710,20 @@ class MusicPlayerScreenTest {
       assertEquals("Shuffle", mediumShuffle.contentDescription.toString())
       assertEquals(android.view.View.VISIBLE, mediumRepeatBg.visibility)
       assertEquals("Repeat All", mediumRepeat.contentDescription.toString())
+
+      val splitHost = android.widget.FrameLayout(context)
+      val splitRoot = MusicPlayerWidgets.buildSplitDeckRemoteViews(context, updatedState).apply(context, splitHost)
+      val splitFavButton = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_favorite_button)
+      val splitShuffleBg = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_shuffle_bg)
+      val splitShuffle = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_shuffle_button)
+      val splitRepeatBg = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_repeat_bg)
+      val splitRepeat = splitRoot.findViewById<android.widget.ImageView>(com.example.toolbox.R.id.widget_split_repeat_button)
+
+      assertEquals("Unfavorite", splitFavButton.contentDescription.toString())
+      assertEquals(android.view.View.VISIBLE, splitShuffleBg.visibility)
+      assertEquals("Shuffle", splitShuffle.contentDescription.toString())
+      assertEquals(android.view.View.VISIBLE, splitRepeatBg.visibility)
+      assertEquals("Repeat All", splitRepeat.contentDescription.toString())
     }
   }
 

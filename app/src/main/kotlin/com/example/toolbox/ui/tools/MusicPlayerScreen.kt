@@ -3302,7 +3302,6 @@ private fun MusicCategoryAndViewBar(
     scrollState = scrollState,
     scrollEnabled = draggedTab == null,
     floatingButtonsCount = 2,
-    backgroundColor = Color.Unspecified,
     modifier = Modifier
       .onGloballyPositioned { coords ->
         barCoordinates = coords

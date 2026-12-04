@@ -14,6 +14,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
+import android.util.Range
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -54,6 +55,7 @@ import java.util.zip.Inflater
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -82,8 +84,12 @@ const val PANORAMA_TARGET_SEGMENTS = 5
 const val DEFAULT_CAMERA_FOLDER_SUBPATH = "DCIM/Camera"
 const val DEFAULT_CAMERA_FOLDER_DISPLAY = "/DCIM/Camera"
 
+const val MIN_CAMERA_OPTICAL_ZOOM = 0.1f
 const val MIN_CAMERA_ZOOM = 1.0f
 const val MAX_CAMERA_ZOOM = 8.0f
+const val LOGICAL_ZOOM_SWITCH_HYSTERESIS_RATIO = 0.015f
+const val SESSION_ZOOM_SWITCH_HYSTERESIS_RATIO = 0.03f
+const val ZOOM_SLIDER_OPTICAL_STOP_SNAP_FRACTION = 0.018f
 
 const val MIN_CAMERA_EXPOSURE_EV = -2.0f
 const val MAX_CAMERA_EXPOSURE_EV = 2.0f
@@ -1500,6 +1506,10 @@ data class RawCameraCharacteristicsInfo(
   val isLogicalMultiCamera: Boolean = false,
   val sensorOrientationDegrees: Int = 90,
   val minFocusDistanceDiopters: Float? = null,
+  val zoomRatioRangeLower: Float? = null,
+  val zoomRatioRangeUpper: Float? = null,
+  val maxDigitalZoom: Float? = null,
+  val backedPhysicalCameraIds: Set<String> = emptySet(),
 )
 
 /**
@@ -1525,10 +1535,31 @@ data class CameraSystemDevice(
   val shortLabel: String,
   val chipLabel: String,
   val specsSummary: String,
+  val zoomRatioRangeLower: Float? = null,
+  val zoomRatioRangeUpper: Float? = null,
+  val maxDigitalZoom: Float? = null,
+  val backedPhysicalCameraIds: Set<String> = emptySet(),
 ) {
   val opticalZoomLabel: String
     get() = CameraEngine.formatOpticalZoomFactor(opticalZoomFactor)
 }
+
+/**
+ * Resolved Camera2 session configuration target for a selected [CameraSystemDevice].
+ *
+ * - When [isSeamlessLogicalStream] is `true`, [openCameraId] is opened as a logical multi-camera
+ *   with [pinnedPhysicalCameraId] = `null`, allowing Android's Camera HAL to switch physical sensors
+ *   (`0.6x` ultra-wide, `1x` wide, `2.9x` tele, etc.) seamlessly via `CaptureRequest.CONTROL_ZOOM_RATIO`
+ *   without tearing down or reopening the `CameraCaptureSession`.
+ * - When [isSeamlessLogicalStream] is `false`, [openCameraId] (and optional [pinnedPhysicalCameraId])
+ *   is opened directly and local sensor zoom is scaled relative to [activeSensorOpticalZoom].
+ */
+data class CameraHardwareSessionTarget(
+  val openCameraId: String,
+  val pinnedPhysicalCameraId: String? = null,
+  val isSeamlessLogicalStream: Boolean = false,
+  val activeSensorOpticalZoom: Float = 1.0f,
+)
 
 /**
  * Flash / Torch operation modes.
@@ -1802,33 +1833,137 @@ object CameraEngine {
   val SUPPORTED_VIDEO_EXTENSIONS: Set<String> = setOf("mp4", "3gp", "mkv", "webm")
 
   /**
-   * Coerces camera zoom level into `[MIN_CAMERA_ZOOM]..[MAX_CAMERA_ZOOM]` (`1.0f..8.0f`).
+   * Standard optical focal-length lens types that participate in automatic zoom-based lens switching
+   * (excluding specialty fixed-focus `MACRO`, `AUXILIARY`, and `EXTERNAL` cameras unless manually selected).
    */
-  fun coerceZoom(zoom: Float): Float {
-    if (!zoom.isFinite()) return MIN_CAMERA_ZOOM
-    return zoom.coerceIn(MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
+  val AUTO_ZOOM_LENS_TYPES: Set<CameraLensType> = setOf(
+    CameraLensType.ULTRA_WIDE,
+    CameraLensType.WIDE,
+    CameraLensType.TELEPHOTO,
+  )
+
+  fun isAutoZoomEligible(camera: CameraSystemDevice): Boolean {
+    return !camera.isExternal && camera.lensType in AUTO_ZOOM_LENS_TYPES
   }
 
   /**
-   * Calculates updated camera zoom from a pinch gesture [zoomChange].
+   * Coerces camera zoom level into `[minZoom]..[maxZoom]` (defaulting to `1.0f..8.0f`).
    */
-  fun calculatePinchZoom(currentZoom: Float, zoomChange: Float): Float {
-    val base = coerceZoom(currentZoom)
+  fun coerceZoom(
+    zoom: Float,
+    minZoom: Float = MIN_CAMERA_ZOOM,
+    maxZoom: Float = MAX_CAMERA_ZOOM,
+  ): Float {
+    val safeMin = (if (minZoom.isFinite() && minZoom > 0f) minZoom else MIN_CAMERA_ZOOM)
+      .coerceAtLeast(MIN_CAMERA_OPTICAL_ZOOM)
+    val safeMax = (if (maxZoom.isFinite() && maxZoom >= safeMin) maxZoom else maxOf(MAX_CAMERA_ZOOM, safeMin))
+    if (!zoom.isFinite()) return MIN_CAMERA_ZOOM.coerceIn(safeMin, safeMax)
+    return zoom.coerceIn(safeMin, safeMax)
+  }
+
+  /**
+   * Calculates updated camera zoom from a pinch gesture [zoomChange] within `[minZoom]..[maxZoom]`.
+   */
+  fun calculatePinchZoom(
+    currentZoom: Float,
+    zoomChange: Float,
+    minZoom: Float = MIN_CAMERA_ZOOM,
+    maxZoom: Float = MAX_CAMERA_ZOOM,
+  ): Float {
+    val base = coerceZoom(currentZoom, minZoom = minZoom, maxZoom = maxZoom)
     if (zoomChange <= 0f || !zoomChange.isFinite()) return base
-    return coerceZoom(base * zoomChange)
+    return coerceZoom(base * zoomChange, minZoom = minZoom, maxZoom = maxZoom)
   }
 
   /**
-   * Formats a zoom ratio as a human-readable badge label (e.g. `1x`, `2x`, `2.5x`).
+   * Formats a zoom ratio as a human-readable badge label (e.g. `0.6x`, `1x`, `2x`, `2.9x`).
    */
-  fun formatZoomLabel(zoom: Float): String {
-    val clamped = coerceZoom(zoom)
+  fun formatZoomLabel(
+    zoom: Float,
+    minZoom: Float = MIN_CAMERA_OPTICAL_ZOOM,
+    maxZoom: Float = MAX_CAMERA_ZOOM,
+  ): String {
+    if (!zoom.isFinite() || zoom <= 0f) return "1x"
+    val clamped = coerceZoom(zoom, minZoom = minZoom, maxZoom = maxZoom)
     val roundedTenths = (clamped * 10f).roundToInt() / 10f
-    return if (roundedTenths == roundedTenths.toInt().toFloat()) {
+    return if (roundedTenths >= 1f && roundedTenths == roundedTenths.toInt().toFloat()) {
       "${roundedTenths.toInt()}x"
     } else {
       String.format(Locale.US, "%.1fx", roundedTenths)
     }
+  }
+
+  /**
+   * Maps a zoom ratio (`[minZoom]..[maxZoom]`) onto a normalized logarithmic slider position (`0.0f..1.0f`)
+   * so ultra-wide (`0.6x..1.0x`), standard (`1.0x..2.9x`), and telephoto (`2.9x..8.0x`) ranges all have
+   * natural perceptual spacing along the zoom bar.
+   */
+  fun zoomToSliderFraction(
+    zoom: Float,
+    minZoom: Float = MIN_CAMERA_ZOOM,
+    maxZoom: Float = MAX_CAMERA_ZOOM,
+  ): Float {
+    val safeMin = (if (minZoom.isFinite() && minZoom > 0f) minZoom else MIN_CAMERA_ZOOM)
+      .coerceAtLeast(MIN_CAMERA_OPTICAL_ZOOM)
+    val safeMax = if (maxZoom.isFinite() && maxZoom > safeMin) maxZoom else maxOf(MAX_CAMERA_ZOOM, safeMin * 2f)
+    val clamped = coerceZoom(zoom, minZoom = safeMin, maxZoom = safeMax)
+    val logSpan = ln((safeMax / safeMin).toDouble())
+    if (logSpan <= 1e-6) return 0f
+    return (ln((clamped / safeMin).toDouble()) / logSpan).toFloat().coerceIn(0f, 1f)
+  }
+
+  /**
+   * Maps a normalized logarithmic slider position (`0.0f..1.0f`) back to an effective zoom ratio
+   * in `[minZoom]..[maxZoom]`, optionally snapping gently onto intermediate native optical lens stops
+   * ([snapOpticalStops], e.g. `1.0x` and `2.9x`) within [snapToleranceFraction].
+   */
+  fun sliderFractionToZoom(
+    fraction: Float,
+    minZoom: Float = MIN_CAMERA_ZOOM,
+    maxZoom: Float = MAX_CAMERA_ZOOM,
+    snapOpticalStops: List<Float> = emptyList(),
+    snapToleranceFraction: Float = ZOOM_SLIDER_OPTICAL_STOP_SNAP_FRACTION,
+  ): Float {
+    val safeMin = (if (minZoom.isFinite() && minZoom > 0f) minZoom else MIN_CAMERA_ZOOM)
+      .coerceAtLeast(MIN_CAMERA_OPTICAL_ZOOM)
+    val safeMax = if (maxZoom.isFinite() && maxZoom > safeMin) maxZoom else maxOf(MAX_CAMERA_ZOOM, safeMin * 2f)
+    val t = (if (fraction.isFinite()) fraction else 0f).coerceIn(0f, 1f)
+    if (snapToleranceFraction > 0f && snapOpticalStops.isNotEmpty() && t > 0.001f && t < 0.999f) {
+      val interiorStops = snapOpticalStops.filter { it.isFinite() && it > safeMin + 0.02f && it < safeMax - 0.02f }
+      val closestStop = interiorStops.minByOrNull { stop ->
+        abs(zoomToSliderFraction(stop, minZoom = safeMin, maxZoom = safeMax) - t)
+      }
+      if (closestStop != null) {
+        val stopFrac = zoomToSliderFraction(closestStop, minZoom = safeMin, maxZoom = safeMax)
+        if (abs(stopFrac - t) <= snapToleranceFraction) {
+          return coerceZoom(closestStop, minZoom = safeMin, maxZoom = safeMax)
+        }
+      }
+    }
+    val raw = (safeMin.toDouble() * (safeMax.toDouble() / safeMin.toDouble()).pow(t.toDouble())).toFloat()
+    return coerceZoom(raw, minZoom = safeMin, maxZoom = safeMax)
+  }
+
+  /**
+   * Computes the interior normalized slider positions (`0.02f..0.98f`) corresponding to native
+   * optical lens zoom factors (such as `1.0x` and `2.9x` on a `0.6x..8.0x` zoom bar).
+   */
+  fun computeZoomSliderStopFractions(
+    opticalStops: List<Float>,
+    minZoom: Float = MIN_CAMERA_ZOOM,
+    maxZoom: Float = MAX_CAMERA_ZOOM,
+  ): List<Float> {
+    return opticalStops
+      .filter { it.isFinite() && it > 0f }
+      .map { zoomToSliderFraction(it, minZoom = minZoom, maxZoom = maxZoom) }
+      .filter { it in 0.02f..0.98f }
+      .sorted()
+      .fold(mutableListOf<Float>()) { acc, frac ->
+        if (acc.isEmpty() || abs(frac - acc.last()) >= 0.03f) {
+          acc.add(frac)
+        }
+        acc
+      }
   }
 
   /**
@@ -2054,6 +2189,10 @@ object CameraEngine {
             shortLabel = shortLabel,
             chipLabel = finalChipLabel,
             specsSummary = specsSummary,
+            zoomRatioRangeLower = info.zoomRatioRangeLower,
+            zoomRatioRangeUpper = info.zoomRatioRangeUpper,
+            maxDigitalZoom = info.maxDigitalZoom,
+            backedPhysicalCameraIds = info.backedPhysicalCameraIds,
           )
         )
       }
@@ -2122,6 +2261,32 @@ object CameraEngine {
     } catch (_: Throwable) {
       null
     }
+    val zoomRange: Range<Float>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      try {
+        chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+      } catch (_: Throwable) {
+        null
+      }
+    } else {
+      null
+    }
+    val zoomLower = zoomRange?.lower?.takeIf { it.isFinite() && it > 0f }
+    val zoomUpper = zoomRange?.upper?.takeIf { it.isFinite() && it > 0f }
+    val maxDigitalZoom = try {
+      chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
+        ?.takeIf { it.isFinite() && it > 0f }
+    } catch (_: Throwable) {
+      null
+    }
+    val backedPhysicalIds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      try {
+        chars.physicalCameraIds.filter { it.isNotBlank() }.toSet()
+      } catch (_: Throwable) {
+        emptySet()
+      }
+    } else {
+      emptySet()
+    }
 
     return RawCameraCharacteristicsInfo(
       cameraId = cameraId,
@@ -2137,6 +2302,10 @@ object CameraEngine {
       isLogicalMultiCamera = isLogicalMulti,
       sensorOrientationDegrees = sensorOrientation,
       minFocusDistanceDiopters = minFocusDistance,
+      zoomRatioRangeLower = zoomLower,
+      zoomRatioRangeUpper = zoomUpper,
+      maxDigitalZoom = maxDigitalZoom,
+      backedPhysicalCameraIds = backedPhysicalIds,
     )
   }
 
@@ -2346,6 +2515,265 @@ object CameraEngine {
       return facingCameras.firstOrNull { it.isPrimaryForFacing } ?: facingCameras.first()
     }
     return facingCameras[(currentIndex + 1) % facingCameras.size]
+  }
+
+  /**
+   * Returns the ordered ladder of standard optical lenses (`ULTRA_WIDE`, `WIDE`, `TELEPHOTO`)
+   * for [facing] that participate in continuous zoom lens switching, sorted by ascending
+   * [CameraSystemDevice.opticalZoomFactor] and deduplicated per optical zoom stop (preferring
+   * [CameraSystemDevice.isPrimaryForFacing] when two lenses share the same rounded zoom factor).
+   */
+  fun getAutoZoomCamerasForFacing(
+    cameras: List<CameraSystemDevice>,
+    facing: CameraLensFacing,
+  ): List<CameraSystemDevice> {
+    val effectiveList = cameras.ifEmpty { getDefaultFallbackSystemCameras() }
+    val eligible = effectiveList
+      .filter { it.lensFacing == facing && isAutoZoomEligible(it) }
+      .sortedWith(
+        compareBy<CameraSystemDevice> { it.opticalZoomFactor }
+          .thenByDescending { it.isPrimaryForFacing }
+      )
+    val seenStops = mutableSetOf<Int>()
+    return eligible.filter { cam ->
+      val stopTenths = (cam.opticalZoomFactor * 10f).roundToInt()
+      seenStops.add(stopTenths)
+    }
+  }
+
+  /**
+   * Resolves the unified `[minZoom, maxZoom]` range for [facing] across its detected optical lenses
+   * (e.g. `0.6f..8.0f` when a `0.6x Ultra` camera or sub-`1x` `CONTROL_ZOOM_RATIO_RANGE` is present,
+   * `1.0f..8.0f` on single-lens cameras, or `1.0f..10.0f` when a `5x Tele` camera is present).
+   *
+   * When [activeCamera] is an explicitly selected specialty lens (`MACRO`, `AUXILIARY`, or `EXTERNAL`),
+   * scopes zoom to that sensor's native zoom range without jumping to ultra-wide or telephoto lenses.
+   */
+  fun resolveZoomRangeForFacing(
+    cameras: List<CameraSystemDevice>,
+    facing: CameraLensFacing,
+    activeCamera: CameraSystemDevice? = null,
+  ): Pair<Float, Float> {
+    if (activeCamera != null && !isAutoZoomEligible(activeCamera)) {
+      val base = activeCamera.opticalZoomFactor
+        .takeIf { it.isFinite() && it > 0f }
+        ?.coerceIn(MIN_CAMERA_OPTICAL_ZOOM, MAX_CAMERA_ZOOM)
+        ?: MIN_CAMERA_ZOOM
+      val max = maxOf(MAX_CAMERA_ZOOM, (base * 4f).roundToInt().toFloat()).coerceAtMost(30f)
+      return Pair(base, max)
+    }
+
+    val effectiveList = cameras.ifEmpty { getDefaultFallbackSystemCameras() }
+    val autoLenses = getAutoZoomCamerasForFacing(effectiveList, facing)
+    val minLensOptical = autoLenses.minOfOrNull { it.opticalZoomFactor } ?: MIN_CAMERA_ZOOM
+    val logicalSubOneMin = effectiveList
+      .filter { it.lensFacing == facing && !it.isExternal }
+      .mapNotNull { it.zoomRatioRangeLower }
+      .filter { it.isFinite() && it >= MIN_CAMERA_OPTICAL_ZOOM && it < 0.96f }
+      .minOrNull()
+      ?.let { ((it * 10f).roundToInt() / 10f).coerceIn(MIN_CAMERA_OPTICAL_ZOOM, MIN_CAMERA_ZOOM) }
+
+    val minZoom = listOfNotNull(minLensOptical, logicalSubOneMin)
+      .minOrNull()
+      ?.coerceIn(MIN_CAMERA_OPTICAL_ZOOM, MIN_CAMERA_ZOOM)
+      ?: MIN_CAMERA_ZOOM
+
+    val maxLensOptical = autoLenses.maxOfOrNull { it.opticalZoomFactor } ?: MIN_CAMERA_ZOOM
+    val maxZoom = maxOf(MAX_CAMERA_ZOOM, (maxLensOptical * 2.0f).roundToInt().toFloat()).coerceAtMost(30.0f)
+    return Pair(minZoom, maxZoom)
+  }
+
+  /**
+   * Resolves how Camera2 should open [selectedCamera]:
+   * - **Tier 1 (Seamless Logical Multi-Camera on Android 11 / API 30+)**: When a top-level logical
+   *   camera for the same facing backs [selectedCamera] (via `openCameraId` or `backedPhysicalCameraIds`)
+   *   and its `CONTROL_ZOOM_RATIO_RANGE` covers [selectedCamera.opticalZoomFactor], keeps a single
+   *   session open on that logical camera (`pinnedPhysicalCameraId = null`, `isSeamlessLogicalStream = true`)
+   *   so the device HAL switches sensors smoothly with zero session teardown.
+   * - **Tier 2 (Direct Physical / Standalone Session)**: Opens `selectedCamera.openCameraId` (with
+   *   `pinnedPhysicalCameraId` if hidden physical) and scales local sensor zoom relative to
+   *   `selectedCamera.opticalZoomFactor`.
+   */
+  fun resolveHardwareSessionTarget(
+    selectedCamera: CameraSystemDevice,
+    cameras: List<CameraSystemDevice>,
+    isApi30Plus: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+  ): CameraHardwareSessionTarget {
+    val safeOptical = selectedCamera.opticalZoomFactor
+      .takeIf { it.isFinite() && it > 0f }
+      ?.coerceAtLeast(MIN_CAMERA_OPTICAL_ZOOM)
+      ?: 1.0f
+
+    if (isApi30Plus && isAutoZoomEligible(selectedCamera)) {
+      val effectiveList = cameras.ifEmpty { listOf(selectedCamera) }
+      val logicalHost = effectiveList.firstOrNull { candidate ->
+        candidate.lensFacing == selectedCamera.lensFacing &&
+          candidate.physicalCameraId == null &&
+          !candidate.isExternal &&
+          candidate.zoomRatioRangeLower != null &&
+          candidate.zoomRatioRangeUpper != null &&
+          candidate.zoomRatioRangeUpper > 1.0f &&
+          (
+            candidate.cameraId == selectedCamera.openCameraId ||
+              candidate.cameraId == selectedCamera.cameraId ||
+              selectedCamera.cameraId in candidate.backedPhysicalCameraIds ||
+              (selectedCamera.physicalCameraId != null && selectedCamera.physicalCameraId in candidate.backedPhysicalCameraIds)
+            )
+      }
+      if (logicalHost != null) {
+        val lower = logicalHost.zoomRatioRangeLower ?: 1.0f
+        val upper = logicalHost.zoomRatioRangeUpper ?: 1.0f
+        val coversOpticalZoom = if (safeOptical < 0.98f) {
+          lower < 0.95f && lower <= safeOptical + 0.12f
+        } else {
+          upper >= safeOptical - 0.12f
+        }
+        if (coversOpticalZoom) {
+          return CameraHardwareSessionTarget(
+            openCameraId = logicalHost.cameraId,
+            pinnedPhysicalCameraId = null,
+            isSeamlessLogicalStream = true,
+            activeSensorOpticalZoom = 1.0f,
+          )
+        }
+      }
+    }
+
+    return CameraHardwareSessionTarget(
+      openCameraId = selectedCamera.openCameraId,
+      pinnedPhysicalCameraId = selectedCamera.physicalCameraId,
+      isSeamlessLogicalStream = false,
+      activeSensorOpticalZoom = safeOptical,
+    )
+  }
+
+  /**
+   * Returns `true` when switching between [first] and [second] keeps the exact same underlying
+   * Camera2 device and `CameraCaptureSession` alive without reopening.
+   */
+  fun usesSameCaptureSession(
+    first: CameraSystemDevice,
+    second: CameraSystemDevice,
+    cameras: List<CameraSystemDevice>,
+    isApi30Plus: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+  ): Boolean {
+    if (first.cameraId == second.cameraId) return true
+    if (first.lensFacing != second.lensFacing) return false
+    val targetA = resolveHardwareSessionTarget(first, cameras, isApi30Plus = isApi30Plus)
+    val targetB = resolveHardwareSessionTarget(second, cameras, isApi30Plus = isApi30Plus)
+    return targetA.openCameraId == targetB.openCameraId &&
+      targetA.pinnedPhysicalCameraId == targetB.pinnedPhysicalCameraId &&
+      targetA.isSeamlessLogicalStream == targetB.isSeamlessLogicalStream
+  }
+
+  /**
+   * Selects the optimal optical camera lens (`ULTRA_WIDE`, `WIDE`, `TELEPHOTO`) for [targetZoom],
+   * applying downward crossover hysteresis (`1.5%` on seamless logical streams, `3.0%` on separate
+   * camera sessions) so pinching or dragging near a lens boundary never flickers back and forth.
+   *
+   * - Preserves [currentCamera] if the user explicitly selected a specialty lens (`MACRO`, `AUXILIARY`, `EXTERNAL`).
+   * - When [lockCaptureSession] is `true` (e.g. during active video recording or panorama sweep),
+   *   switches only among lenses sharing the active hardware capture session so recording is never interrupted.
+   */
+  fun resolveCameraForZoom(
+    cameras: List<CameraSystemDevice>,
+    currentCamera: CameraSystemDevice,
+    targetZoom: Float,
+    isApi30Plus: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+    lockCaptureSession: Boolean = false,
+  ): CameraSystemDevice {
+    if (!targetZoom.isFinite() || targetZoom <= 0f) return currentCamera
+    if (!isAutoZoomEligible(currentCamera)) return currentCamera
+
+    val allCandidates = getAutoZoomCamerasForFacing(cameras, currentCamera.lensFacing)
+    if (allCandidates.size <= 1) {
+      return allCandidates.firstOrNull() ?: currentCamera
+    }
+
+    val candidates = if (lockCaptureSession) {
+      allCandidates.filter { usesSameCaptureSession(currentCamera, it, cameras, isApi30Plus = isApi30Plus) }
+    } else {
+      allCandidates
+    }
+    if (candidates.size <= 1) {
+      return candidates.firstOrNull() ?: currentCamera
+    }
+
+    var idealIdx = 0
+    for (i in candidates.indices) {
+      if (targetZoom >= candidates[i].opticalZoomFactor - 1e-4f) {
+        idealIdx = i
+      }
+    }
+
+    val currentIdx = candidates.indexOfFirst { it.cameraId == currentCamera.cameraId }
+    if (currentIdx < 0 || idealIdx >= currentIdx) {
+      return candidates[idealIdx]
+    }
+
+    // Zooming out below currentCamera's optical zoom stop: apply small downward hysteresis
+    // to prevent rapid toggling if the user's fingers hover right at the crossover ratio.
+    val currentLens = candidates[currentIdx]
+    val prevLens = candidates[(currentIdx - 1).coerceAtLeast(0)]
+    val seamlessSwitch = usesSameCaptureSession(
+      first = currentLens,
+      second = candidates[idealIdx],
+      cameras = cameras,
+      isApi30Plus = isApi30Plus,
+    )
+    val hysteresisRatio = if (seamlessSwitch) {
+      LOGICAL_ZOOM_SWITCH_HYSTERESIS_RATIO
+    } else {
+      SESSION_ZOOM_SWITCH_HYSTERESIS_RATIO
+    }
+    val dropThreshold = maxOf(
+      currentLens.opticalZoomFactor * (1f - hysteresisRatio),
+      (currentLens.opticalZoomFactor + prevLens.opticalZoomFactor) * 0.5f,
+    )
+    return if (targetZoom >= dropThreshold) {
+      currentLens
+    } else {
+      candidates[idealIdx]
+    }
+  }
+
+  /**
+   * Computes the sensor-level zoom ratio (`>= 0.1f`) to request from Camera2 for a unified [effectiveZoom]:
+   * - On a seamless logical multi-camera stream (`isSeamlessLogicalStream == true`), returns [effectiveZoom]
+   *   directly because Camera2 `CONTROL_ZOOM_RATIO` already operates in `1x`-relative space (`0.6x..8.0x+`).
+   * - On a standalone or physical sensor stream (`isSeamlessLogicalStream == false`), divides [effectiveZoom]
+   *   by [activeCameraOpticalZoom] so e.g. `0.9x` on a `0.6x` lens requests `1.5x` sensor crop and
+   *   `5.8x` on a `2.9x` tele lens requests `2.0x` sensor crop.
+   */
+  fun computeSensorTargetZoom(
+    effectiveZoom: Float,
+    activeCameraOpticalZoom: Float = 1.0f,
+    isSeamlessLogicalStream: Boolean = false,
+  ): Float {
+    val safeEffective = (if (effectiveZoom.isFinite() && effectiveZoom > 0f) effectiveZoom else 1.0f)
+      .coerceAtLeast(MIN_CAMERA_OPTICAL_ZOOM)
+    if (isSeamlessLogicalStream) {
+      return safeEffective
+    }
+    val safeOptical = (if (activeCameraOpticalZoom.isFinite() && activeCameraOpticalZoom > 0f) {
+      activeCameraOpticalZoom
+    } else {
+      1.0f
+    }).coerceAtLeast(MIN_CAMERA_OPTICAL_ZOOM)
+    return (safeEffective / safeOptical).coerceAtLeast(1.0f)
+  }
+
+  /**
+   * Computes the residual digital UI/bitmap scale factor (`>= 1.0f`) needed after Camera2 hardware
+   * zoom ([appliedHardwareZoom]) has been applied.
+   */
+  fun computeResidualDigitalZoom(
+    sensorTargetZoom: Float,
+    appliedHardwareZoom: Float,
+  ): Float {
+    if (!sensorTargetZoom.isFinite() || sensorTargetZoom <= 0f) return 1.0f
+    val safeHw = if (appliedHardwareZoom.isFinite() && appliedHardwareZoom > 0.05f) appliedHardwareZoom else 1.0f
+    return (sensorTargetZoom / safeHw).coerceIn(1.0f, MAX_CAMERA_ZOOM)
   }
 
   /**
@@ -3455,8 +3883,9 @@ object CameraEngine {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
 
         // Sun / Subject glow scaled by zoom
-        val zoomClamped = coerceZoom(zoom)
+        val zoomClamped = coerceZoom(zoom, minZoom = MIN_CAMERA_OPTICAL_ZOOM, maxZoom = MAX_CAMERA_ZOOM * 2f)
         val sunRadius = (minOf(width, height) * 0.16f * (1f + (zoomClamped - 1f) * 0.22f))
+          .coerceAtLeast(minOf(width, height) * 0.06f)
         val sunCx = width * 0.62f
         val sunCy = height * 0.34f
         paint.shader = RadialGradient(
@@ -3596,8 +4025,9 @@ object CameraEngine {
         )
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
 
-        val zoomClamped = coerceZoom(zoom)
-        val sunRadius = height * 0.24f * (1f + (zoomClamped - 1f) * 0.15f)
+        val zoomClamped = coerceZoom(zoom, minZoom = MIN_CAMERA_OPTICAL_ZOOM, maxZoom = MAX_CAMERA_ZOOM * 2f)
+        val sunRadius = (height * 0.24f * (1f + (zoomClamped - 1f) * 0.15f))
+          .coerceAtLeast(height * 0.08f)
         val sunCx = width * (0.35f + (segCount - 2) * 0.06f).coerceIn(0.25f, 0.75f)
         val sunCy = height * 0.36f
         paint.shader = RadialGradient(

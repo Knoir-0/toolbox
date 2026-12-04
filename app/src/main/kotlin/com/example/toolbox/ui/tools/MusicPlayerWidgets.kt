@@ -53,6 +53,9 @@ enum class MusicWidgetViewStyle {
   /** Medium 2-row horizontal card (left album art, top row track info & favorite star, bottom row 5 playback controls). */
   MEDIUM,
 
+  /** Medium-large split-deck card (top row 1:1 square album art + track info & favorite star, bottom full-width 5 playback controls). */
+  SPLIT_DECK,
+
   /** Large vertical card (large top square album art with overlaid favorite star, track info, and bottom 5 playback controls). */
   ALBUM_ART,
 }
@@ -60,13 +63,16 @@ enum class MusicWidgetViewStyle {
 /**
  * Snapshot of the playback, artwork, palette, and transport state rendered by the unified
  * responsive Music Player Home Screen AppWidget ([MusicAlbumArtWidgetProvider]), which automatically
- * switches between three size-adaptive views ([MusicWidgetViewStyle]) as the user resizes it:
+ * switches between four size-adaptive views ([MusicWidgetViewStyle]) as the user resizes it:
  * 1. [MusicWidgetViewStyle.MINI_BAR] — Single-bar mini player view (full-height left-aligned rounded album art,
  *    track title & subtitle, favorite star, and large transport controls, without a seek bar)
  * 2. [MusicWidgetViewStyle.MEDIUM] — Medium 2-row player view (full-height left-aligned rounded album art,
  *    track title & subtitle with favorite star on the top row, and the full 5 playback controls
  *    from the large player underneath the song info)
- * 3. [MusicWidgetViewStyle.ALBUM_ART] — Large album art view with the favorite star overlaid at the bottom-right
+ * 3. [MusicWidgetViewStyle.SPLIT_DECK] — Medium-large split-deck view (padded 1:1 square album art on top-left
+ *    beside multi-line track title, artist/album, and favorite star, with the full 5 playback controls
+ *    spanning the full width underneath)
+ * 4. [MusicWidgetViewStyle.ALBUM_ART] — Large album art view with the favorite star overlaid at the bottom-right
  *    of the album art, track title & artist, and the full 5 playback controls below it (extracting the
  *    left and right playback buttons from the Android system media player when external media is active)
  */
@@ -151,6 +157,9 @@ object MusicPlayerWidgets {
   const val MINI_BAR_CORNER_RADIUS_DP = 16f
   const val MEDIUM_WIDGET_HEIGHT_DP = 112f
   const val MEDIUM_WIDGET_CORNER_RADIUS_DP = 16f
+  const val SPLIT_DECK_WIDGET_HEIGHT_DP = 210f
+  const val SPLIT_DECK_WIDGET_CORNER_RADIUS_DP = 16f
+  const val SPLIT_DECK_ART_CORNER_RADIUS_DP = 14f
   const val ALBUM_WIDGET_CORNER_RADIUS_DP = 16f
   const val ALBUM_ART_CORNER_RADIUS_DP = 16f
 
@@ -161,10 +170,21 @@ object MusicPlayerWidgets {
   const val MINI_TO_MEDIUM_HEIGHT_THRESHOLD_DP = 100f
 
   /**
-   * Height threshold in `dp` at or above which the responsive Music Player widget renders the full
-   * vertical [MusicWidgetViewStyle.ALBUM_ART] layout (`heightDp >= 260f`).
+   * Height threshold in `dp` at or above which the responsive Music Player widget transitions from
+   * [MusicWidgetViewStyle.MEDIUM] into the transitional [MusicWidgetViewStyle.SPLIT_DECK] layout
+   * (`heightDp >= 172f`).
    */
-  const val MEDIUM_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP = 260f
+  const val MEDIUM_TO_SPLIT_DECK_HEIGHT_THRESHOLD_DP = 172f
+
+  /**
+   * Height threshold in `dp` at or above which the responsive Music Player widget transitions from
+   * [MusicWidgetViewStyle.SPLIT_DECK] into the vertical [MusicWidgetViewStyle.ALBUM_ART] layout
+   * (`heightDp >= 280f`, provided the widget is not wide-landscape `widthDp > heightDp * 1.2f`).
+   */
+  const val SPLIT_DECK_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP = 280f
+
+  /** Legacy alias retained for callers referencing the full vertical album-art height threshold. */
+  const val MEDIUM_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP = SPLIT_DECK_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP
 
   private const val OVERLAY_FAVORITE_BG_ARGB = 0x73000000 // Color.Black.copy(alpha = 0.45f)
   private const val ACTIVE_SUBTITLE_TEXT_ARGB = 0xC7FFFFFF.toInt() // Color.White.copy(alpha = 0.78f)
@@ -194,6 +214,14 @@ object MusicPlayerWidgets {
   private const val REQUEST_CODE_MEDIUM_PLAY_PAUSE = 2304
   private const val REQUEST_CODE_MEDIUM_NEXT = 2305
   private const val REQUEST_CODE_MEDIUM_REPEAT = 2306
+
+  private const val REQUEST_CODE_SPLIT_OPEN = 2400
+  private const val REQUEST_CODE_SPLIT_FAVORITE = 2401
+  private const val REQUEST_CODE_SPLIT_SHUFFLE = 2402
+  private const val REQUEST_CODE_SPLIT_PREV = 2403
+  private const val REQUEST_CODE_SPLIT_PLAY_PAUSE = 2404
+  private const val REQUEST_CODE_SPLIT_NEXT = 2405
+  private const val REQUEST_CODE_SPLIT_REPEAT = 2406
 
   /**
    * Converts a Compose [Color] into a 32-bit `0xAARRGGBB` integer.
@@ -856,15 +884,18 @@ object MusicPlayerWidgets {
 
   /**
    * Resolves which [MusicWidgetViewStyle] ([MusicWidgetViewStyle.MINI_BAR], [MusicWidgetViewStyle.MEDIUM],
-   * or [MusicWidgetViewStyle.ALBUM_ART]) should be displayed for a given widget `(widthDp, heightDp)` size.
+   * [MusicWidgetViewStyle.SPLIT_DECK], or [MusicWidgetViewStyle.ALBUM_ART]) should be displayed for a
+   * given widget `(widthDp, heightDp)` size.
    */
   fun resolveWidgetViewStyleForSize(
-    @Suppress("UNUSED_PARAMETER") widthDp: Float,
+    widthDp: Float,
     heightDp: Float,
   ): MusicWidgetViewStyle {
     return when {
       heightDp < MINI_TO_MEDIUM_HEIGHT_THRESHOLD_DP -> MusicWidgetViewStyle.MINI_BAR
-      heightDp < MEDIUM_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP -> MusicWidgetViewStyle.MEDIUM
+      heightDp < MEDIUM_TO_SPLIT_DECK_HEIGHT_THRESHOLD_DP -> MusicWidgetViewStyle.MEDIUM
+      heightDp < SPLIT_DECK_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP || widthDp > heightDp * 1.2f ->
+        MusicWidgetViewStyle.SPLIT_DECK
       else -> MusicWidgetViewStyle.ALBUM_ART
     }
   }
@@ -890,9 +921,10 @@ object MusicPlayerWidgets {
 
   /**
    * Builds size-responsive [RemoteViews] for the unified Music Player widget, automatically
-   * switching between [buildMiniBarRemoteViews], [buildMediumRemoteViews], and [buildAlbumArtRemoteViews]
-   * based on the widget's current dimensions (and supplying an Android 12+ `RemoteViews(Map<SizeF, RemoteViews>)`
-   * mapping when the launcher provides `OPTION_APPWIDGET_SIZES` so launcher size transitions are seamless).
+   * switching between [buildMiniBarRemoteViews], [buildMediumRemoteViews], [buildSplitDeckRemoteViews],
+   * and [buildAlbumArtRemoteViews] based on the widget's current dimensions (and supplying an
+   * Android 12+ `RemoteViews(Map<SizeF, RemoteViews>)` mapping when the launcher provides
+   * `OPTION_APPWIDGET_SIZES` so launcher size transitions are seamless).
    */
   fun buildResponsiveMusicWidgetRemoteViews(
     context: Context,
@@ -921,6 +953,7 @@ object MusicPlayerWidgets {
             viewMap[size] = when (style) {
               MusicWidgetViewStyle.MINI_BAR -> buildMiniBarRemoteViews(context, state, sizeBundle)
               MusicWidgetViewStyle.MEDIUM -> buildMediumRemoteViews(context, state, sizeBundle)
+              MusicWidgetViewStyle.SPLIT_DECK -> buildSplitDeckRemoteViews(context, state, sizeBundle)
               MusicWidgetViewStyle.ALBUM_ART -> buildAlbumArtRemoteViews(context, state, sizeBundle)
             }
           }
@@ -934,6 +967,7 @@ object MusicPlayerWidgets {
     return when (resolveWidgetViewStyle(context, options)) {
       MusicWidgetViewStyle.MINI_BAR -> buildMiniBarRemoteViews(context, state, options)
       MusicWidgetViewStyle.MEDIUM -> buildMediumRemoteViews(context, state, options)
+      MusicWidgetViewStyle.SPLIT_DECK -> buildSplitDeckRemoteViews(context, state, options)
       MusicWidgetViewStyle.ALBUM_ART -> buildAlbumArtRemoteViews(context, state, options)
     }
   }
@@ -958,9 +992,10 @@ object MusicPlayerWidgets {
     backgroundTexture: BackgroundTexture = NavigationPreferencesBridge.backgroundTexture,
     isDisabled: Boolean = false,
     isDarkTheme: Boolean = true,
+    artWidthPx: Float? = null,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(120, 1600)
-    val safeH = heightPx.coerceIn(48, 600)
+    val safeH = heightPx.coerceIn(48, 1600)
     return try {
       val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
       val canvas = Canvas(bitmap)
@@ -1024,9 +1059,10 @@ object MusicPlayerWidgets {
         val borderColorMid = colorToArgb(palette.accentColor, alphaOverride = midAlpha)
         val borderColorTransparent = colorToArgb(palette.accentColor, alphaOverride = 0f)
 
-        // The left-aligned album art occupies [0, h] horizontally. Fade the outline smoothly
-        // to transparent as it approaches the album art edge at x = h.
-        val artEdgeStop = (h / w).coerceIn(0.08f, 0.55f)
+        // The left-aligned album art occupies [0, safeArtWidth] horizontally. Fade the outline
+        // smoothly to transparent as it approaches the album art edge.
+        val safeArtWidth = (artWidthPx ?: h).coerceIn(1f, w)
+        val artEdgeStop = (safeArtWidth / w).coerceIn(0.08f, 0.55f)
         val midFadeStop = (artEdgeStop + 0.08f).coerceAtMost(0.75f)
         val fullFadeStop = (artEdgeStop + 0.20f).coerceAtMost(0.92f)
 
@@ -1522,9 +1558,23 @@ object MusicPlayerWidgets {
   }
 
   /**
-   * Builds the [RemoteViews] for the Medium 2-row Player widget ([MusicMediumWidgetProvider]):
-   * - Evenly rounded corners (`16dp` radius)
-   * - Album art taking the full height of the widget (`112dp` square), aligned all the way to the left,
+   * Resolves the horizontal width in `dp` for the left-aligned full-height album art inside the
+   * responsive [MusicWidgetViewStyle.MEDIUM] layout: defaults to a `1:1` square (`heightDp`), while
+   * reserving horizontal room for the song info and 5 transport controls when the widget is tall
+   * relative to its width.
+   */
+  internal fun resolveMediumAlbumArtWidthDp(
+    widthDp: Float,
+    heightDp: Float,
+  ): Float {
+    val maxArtWidthDp = max(widthDp * 0.42f, widthDp - 156f).coerceAtLeast(64f)
+    return min(heightDp, maxArtWidthDp).coerceAtLeast(64f)
+  }
+
+  /**
+   * Builds the [RemoteViews] for the Medium 2-row Player view ([MusicWidgetViewStyle.MEDIUM]):
+   * - Evenly rounded corners (`16dp` radius) filling the full widget height (`match_parent`)
+   * - Album art taking the full height of the widget, aligned all the way to the left,
    *   with corners rounded using the exact same radius as the widget corners so it fits seamlessly
    * - Top row to the right of the album art: Track title, artist/album subtitle, and Favorite star toggle
    * - Bottom row underneath the song info: Full 5 playback controls from the large player
@@ -1542,19 +1592,23 @@ object MusicPlayerWidgets {
       2f
     }
 
-    val (widthDp, _) = resolveWidgetSizeDp(
+    val (widthDp, resolvedHeightDp) = resolveWidgetSizeDp(
       context = context,
       options = options,
       defaultWidthDp = 280f,
       defaultHeightDp = MEDIUM_WIDGET_HEIGHT_DP,
     )
-    val heightDp = MEDIUM_WIDGET_HEIGHT_DP
+    val heightDp = resolvedHeightDp.coerceIn(72f, MEDIUM_TO_SPLIT_DECK_HEIGHT_THRESHOLD_DP)
+    val artWidthDp = resolveMediumAlbumArtWidthDp(widthDp = widthDp, heightDp = heightDp)
     val rawWidthPx = (widthDp * density).coerceAtLeast(160f)
     val rawHeightPx = (heightDp * density).coerceAtLeast(72f)
+    val rawArtWidthPx = (artWidthDp * density).coerceAtLeast(72f)
     val maxDimPx = 1200f
-    val scaleFactor = if (rawWidthPx > maxDimPx) maxDimPx / rawWidthPx else 1f
+    val maxRaw = max(rawWidthPx, rawHeightPx)
+    val scaleFactor = if (maxRaw > maxDimPx) maxDimPx / maxRaw else 1f
     val bgWidthPx = (rawWidthPx * scaleFactor).roundToInt().coerceAtLeast(160)
     val bgHeightPx = (rawHeightPx * scaleFactor).roundToInt().coerceAtLeast(72)
+    val thumbWidthPx = (rawArtWidthPx * scaleFactor).roundToInt().coerceIn(72, bgWidthPx)
     val cornerRadiusPx = MEDIUM_WIDGET_CORNER_RADIUS_DP * density * scaleFactor
 
     val isDisabled = !state.hasActiveMedia
@@ -1567,18 +1621,18 @@ object MusicPlayerWidgets {
       backgroundTexture = state.backgroundTexture,
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
+      artWidthPx = thumbWidthPx.toFloat(),
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_medium_background, bgBmp)
     }
 
-    // Album art takes the full height of the medium card (1:1 square of bgHeightPx x bgHeightPx)
-    // and its corners are rounded with the exact same radius as the widget corners.
-    val thumbSizePx = bgHeightPx
+    // Album art spans the full height of the medium card (1:1 square when width permits, center-cropped
+    // when tall & narrow) with corners rounded using the exact same radius as the widget corners.
     renderRoundedAlbumArtBitmap(
       sourceBitmap = state.artworkBitmap,
       palette = state.palette,
-      widthPx = thumbSizePx,
-      heightPx = thumbSizePx,
+      widthPx = thumbWidthPx,
+      heightPx = bgHeightPx,
       cornerRadiusPx = cornerRadiusPx,
       borderWidthPx = 0f,
       isDisabled = isDisabled,
@@ -1742,6 +1796,246 @@ object MusicPlayerWidgets {
     views.setOnClickPendingIntent(R.id.widget_medium_row, openIntent)
     views.setOnClickPendingIntent(R.id.widget_medium_album_art, openIntent)
     views.setOnClickPendingIntent(R.id.widget_medium_text_container, openIntent)
+
+    return views
+  }
+
+  /**
+   * Resolves the `1:1` square album art side length in `dp` for the transitional
+   * [MusicWidgetViewStyle.SPLIT_DECK] layout so the artwork stays strictly square without
+   * colliding with the bottom full-width transport row or crowding the song metadata & star.
+   */
+  internal fun resolveSplitDeckAlbumArtSizeDp(
+    widthDp: Float,
+    heightDp: Float,
+  ): Float {
+    val availTopHeightDp = (heightDp - 80f).coerceAtLeast(68f)
+    val maxArtWidthDp = max((widthDp - 20f) * 0.42f, widthDp - 156f)
+      .coerceAtMost((widthDp - 32f) * 0.54f)
+      .coerceAtLeast(68f)
+    return min(availTopHeightDp, maxArtWidthDp).coerceAtLeast(68f)
+  }
+
+  /**
+   * Builds the [RemoteViews] for the Medium-Large Split Deck view ([MusicWidgetViewStyle.SPLIT_DECK]):
+   * - Evenly rounded `16dp` card background with vertical 3-stop album-art gradient and `1dp` inset accent border
+   * - Top row: Padded `1:1` square rounded album art (`14dp` corners) beside up to 2-line track title,
+   *   accent-highlighted artist/album subtitle, and Favorite star toggle (without a seek bar or source pill)
+   * - Bottom row: Full-width 5 playback controls (Shuffle / External Left Action, Previous,
+   *   Play/Pause, Next, Repeat / External Right Action)
+   */
+  fun buildSplitDeckRemoteViews(
+    context: Context,
+    state: MusicPlayerWidgetState = resolveWidgetState(context),
+    options: Bundle? = null,
+  ): RemoteViews {
+    val views = RemoteViews(context.packageName, R.layout.widget_music_split_deck)
+    val density = try {
+      context.resources.displayMetrics.density.coerceIn(1f, 4f)
+    } catch (_: Throwable) {
+      2f
+    }
+
+    val (widthDp, resolvedHeightDp) = resolveWidgetSizeDp(
+      context = context,
+      options = options,
+      defaultWidthDp = 280f,
+      defaultHeightDp = SPLIT_DECK_WIDGET_HEIGHT_DP,
+    )
+    val heightDp = resolvedHeightDp.coerceAtLeast(140f)
+    val rawWidthPx = (widthDp * density).coerceAtLeast(160f)
+    val rawHeightPx = (heightDp * density).coerceAtLeast(140f)
+    val maxDimPx = 1200f
+    val maxRaw = max(rawWidthPx, rawHeightPx)
+    val scaleFactor = if (maxRaw > maxDimPx) maxDimPx / maxRaw else 1f
+    val bgWidthPx = (rawWidthPx * scaleFactor).roundToInt().coerceAtLeast(160)
+    val bgHeightPx = (rawHeightPx * scaleFactor).roundToInt().coerceAtLeast(140)
+
+    val isDisabled = !state.hasActiveMedia
+    renderAlbumArtWidgetBackgroundBitmap(
+      palette = state.palette,
+      widthPx = bgWidthPx,
+      heightPx = bgHeightPx,
+      cornerRadiusPx = SPLIT_DECK_WIDGET_CORNER_RADIUS_DP * density * scaleFactor,
+      borderWidthPx = max(1f, 1f * density * scaleFactor),
+      backgroundTexture = state.backgroundTexture,
+      isDisabled = isDisabled,
+      isDarkTheme = state.isDarkTheme,
+    )?.let { bgBmp ->
+      views.setImageViewBitmap(R.id.widget_split_background, bgBmp)
+    }
+
+    val artSizeDp = resolveSplitDeckAlbumArtSizeDp(widthDp = widthDp, heightDp = heightDp)
+    val artSizePx = (artSizeDp * density).roundToInt().coerceIn(68, 1024)
+    renderRoundedAlbumArtBitmap(
+      sourceBitmap = state.artworkBitmap,
+      palette = state.palette,
+      widthPx = artSizePx,
+      heightPx = artSizePx,
+      cornerRadiusPx = SPLIT_DECK_ART_CORNER_RADIUS_DP * density,
+      borderWidthPx = max(1f, 1f * density),
+      isDisabled = isDisabled,
+      isDarkTheme = state.isDarkTheme,
+    )?.let { artBmp ->
+      try {
+        artBmp.density = context.resources.displayMetrics.densityDpi
+      } catch (_: Throwable) {}
+      views.setImageViewBitmap(R.id.widget_split_album_art, artBmp)
+    }
+
+    views.setTextViewText(R.id.widget_split_title, state.title)
+    views.setTextColor(R.id.widget_split_title, state.titleTextArgb)
+    views.setTextViewText(R.id.widget_split_subtitle, buildAlbumWidgetSubtitleText(state))
+    views.setTextColor(R.id.widget_split_subtitle, state.subtitleTextArgb)
+
+    views.setImageViewResource(R.id.widget_split_favorite_bg, state.iconButtonBackgroundRes)
+    views.setImageViewResource(R.id.widget_split_shuffle_bg, state.iconButtonBackgroundRes)
+    views.setImageViewResource(R.id.widget_split_play_pause_bg, state.iconButtonBackgroundRes)
+    views.setImageViewResource(R.id.widget_split_repeat_bg, state.iconButtonBackgroundRes)
+
+    if (state.isExternalMedia) {
+      views.setViewVisibility(R.id.widget_split_favorite_container, View.GONE)
+    } else {
+      views.setViewVisibility(R.id.widget_split_favorite_container, View.VISIBLE)
+      views.setViewVisibility(R.id.widget_split_favorite_bg, View.INVISIBLE)
+      views.setViewVisibility(R.id.widget_split_favorite_button, View.VISIBLE)
+      views.setImageViewResource(R.id.widget_split_favorite_button, state.favoriteIconRes)
+      views.setInt(R.id.widget_split_favorite_button, "setColorFilter", state.miniFavoriteTintArgb)
+      views.setContentDescription(R.id.widget_split_favorite_button, state.favoriteContentDescription)
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_split_favorite_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
+          context,
+          MusicPlayerEngine.ACTION_MEDIA_TOGGLE_FAVORITE,
+          REQUEST_CODE_SPLIT_FAVORITE,
+        ),
+      )
+    }
+
+    val iconSizePx = (24f * density).roundToInt().coerceIn(32, 96)
+
+    // 1. Left Control: Shuffle (internal) or Extracted Left Custom Action (external Android system media player)
+    if (!state.isLeftControlVisible) {
+      views.setViewVisibility(R.id.widget_split_shuffle_container, View.INVISIBLE)
+      views.setViewVisibility(R.id.widget_split_shuffle_bg, View.INVISIBLE)
+    } else {
+      views.setViewVisibility(R.id.widget_split_shuffle_container, View.VISIBLE)
+      views.setViewVisibility(
+        R.id.widget_split_shuffle_bg,
+        if (state.isShuffleHighlighted) View.VISIBLE else View.INVISIBLE,
+      )
+      views.setInt(R.id.widget_split_shuffle_bg, "setColorFilter", state.shuffleHighlightBgArgb)
+      val leftCustomBmp = state.leftCustomActionIconBitmap?.takeIf { !it.isRecycled }
+      if (leftCustomBmp != null) {
+        val tintedLeft = renderTintedActionIconBitmap(leftCustomBmp, state.shuffleTintArgb, iconSizePx)
+        views.setImageViewBitmap(R.id.widget_split_shuffle_button, tintedLeft ?: leftCustomBmp)
+      } else {
+        views.setImageViewResource(R.id.widget_split_shuffle_button, state.shuffleIconRes)
+      }
+      views.setInt(R.id.widget_split_shuffle_button, "setColorFilter", state.shuffleTintArgb)
+      views.setContentDescription(R.id.widget_split_shuffle_button, state.shuffleContentDescription)
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_split_shuffle_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
+          context,
+          MusicPlayerEngine.ACTION_MEDIA_CYCLE_SHUFFLE,
+          REQUEST_CODE_SPLIT_SHUFFLE,
+        ),
+      )
+    }
+
+    // 2. Previous Control
+    views.setImageViewResource(R.id.widget_split_prev_button, R.drawable.ic_media_skip_previous)
+    views.setInt(R.id.widget_split_prev_button, "setColorFilter", state.transportIconTintArgb)
+    views.setContentDescription(R.id.widget_split_prev_button, "Previous track")
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_split_prev_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
+        context,
+        MusicPlayerEngine.ACTION_MEDIA_PREVIOUS,
+        REQUEST_CODE_SPLIT_PREV,
+      ),
+    )
+
+    // 3. Play / Pause Control
+    views.setInt(R.id.widget_split_play_pause_bg, "setColorFilter", state.playPauseContainerArgb)
+    views.setImageViewResource(R.id.widget_split_play_pause_button, state.playPauseIconRes)
+    views.setInt(R.id.widget_split_play_pause_button, "setColorFilter", state.playPauseContentArgb)
+    views.setContentDescription(R.id.widget_split_play_pause_button, state.playPauseContentDescription)
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_split_play_pause_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
+        context,
+        MusicPlayerEngine.ACTION_MEDIA_PLAY_PAUSE,
+        REQUEST_CODE_SPLIT_PLAY_PAUSE,
+      ),
+    )
+
+    // 4. Next Control
+    views.setImageViewResource(R.id.widget_split_next_button, R.drawable.ic_media_skip_next)
+    views.setInt(R.id.widget_split_next_button, "setColorFilter", state.transportIconTintArgb)
+    views.setContentDescription(R.id.widget_split_next_button, "Next track")
+    bindWidgetControlButton(
+      views = views,
+      viewId = R.id.widget_split_next_button,
+      enabled = state.controlsEnabled,
+      pendingIntent = buildWidgetActionPendingIntent(
+        context,
+        MusicPlayerEngine.ACTION_MEDIA_NEXT,
+        REQUEST_CODE_SPLIT_NEXT,
+      ),
+    )
+
+    // 5. Right Control: Repeat (internal) or Extracted Right Custom Action (external Android system media player)
+    if (!state.isRightControlVisible) {
+      views.setViewVisibility(R.id.widget_split_repeat_container, View.INVISIBLE)
+      views.setViewVisibility(R.id.widget_split_repeat_bg, View.INVISIBLE)
+    } else {
+      views.setViewVisibility(R.id.widget_split_repeat_container, View.VISIBLE)
+      views.setViewVisibility(
+        R.id.widget_split_repeat_bg,
+        if (state.isRepeatHighlighted) View.VISIBLE else View.INVISIBLE,
+      )
+      views.setInt(R.id.widget_split_repeat_bg, "setColorFilter", state.repeatHighlightBgArgb)
+      val rightCustomBmp = state.rightCustomActionIconBitmap?.takeIf { !it.isRecycled }
+      if (rightCustomBmp != null) {
+        val tintedRight = renderTintedActionIconBitmap(rightCustomBmp, state.repeatTintArgb, iconSizePx)
+        views.setImageViewBitmap(R.id.widget_split_repeat_button, tintedRight ?: rightCustomBmp)
+      } else {
+        views.setImageViewResource(R.id.widget_split_repeat_button, state.repeatIconRes)
+      }
+      views.setInt(R.id.widget_split_repeat_button, "setColorFilter", state.repeatTintArgb)
+      views.setContentDescription(R.id.widget_split_repeat_button, state.repeatContentDescription)
+      bindWidgetControlButton(
+        views = views,
+        viewId = R.id.widget_split_repeat_button,
+        enabled = state.controlsEnabled,
+        pendingIntent = buildWidgetActionPendingIntent(
+          context,
+          MusicPlayerEngine.ACTION_MEDIA_CYCLE_REPEAT,
+          REQUEST_CODE_SPLIT_REPEAT,
+        ),
+      )
+    }
+
+    val openIntent = buildOpenMusicPlayerPendingIntent(
+      context = context,
+      requestCode = REQUEST_CODE_SPLIT_OPEN,
+      expandPlayer = state.hasActiveMedia,
+    )
+    views.setOnClickPendingIntent(android.R.id.background, openIntent)
+    views.setOnClickPendingIntent(R.id.widget_split_content, openIntent)
+    views.setOnClickPendingIntent(R.id.widget_split_top_row, openIntent)
+    views.setOnClickPendingIntent(R.id.widget_split_album_art, openIntent)
+    views.setOnClickPendingIntent(R.id.widget_split_text_container, openIntent)
 
     return views
   }
@@ -2067,8 +2361,9 @@ object MusicPlayerWidgets {
   /**
    * Updates all pinned instances of the unified responsive Music Player widget
    * ([MusicAlbumArtWidgetProvider]) on the user's home screen, automatically selecting the
-   * appropriate view ([MusicWidgetViewStyle.MINI_BAR], [MusicWidgetViewStyle.MEDIUM], or
-   * [MusicWidgetViewStyle.ALBUM_ART]) for each widget instance's current size.
+   * appropriate view ([MusicWidgetViewStyle.MINI_BAR], [MusicWidgetViewStyle.MEDIUM],
+   * [MusicWidgetViewStyle.SPLIT_DECK], or [MusicWidgetViewStyle.ALBUM_ART]) for each widget
+   * instance's current size.
    */
   fun updateAllWidgets(context: Context?) {
     val appCtx = context?.applicationContext ?: context ?: return
@@ -2090,7 +2385,7 @@ object MusicPlayerWidgets {
   /**
    * Updates the specified [appWidgetIds] using the size-responsive Music Player widget builder
    * ([buildResponsiveMusicWidgetRemoteViews]), automatically switching between Mini Bar, Medium
-   * Player, and Album Art views based on each widget instance's dimensions.
+   * Player, Split Deck, and Album Art views based on each widget instance's dimensions.
    */
   fun updateResponsiveWidgets(
     context: Context,
@@ -2118,13 +2413,16 @@ object MusicPlayerWidgets {
 
 /**
  * Unified, size-responsive Music Player Home Screen AppWidget:
- * Automatically switches between three views based on widget dimensions as the user resizes it:
+ * Automatically switches between four views based on widget dimensions as the user resizes it:
  * - **Mini Bar** (`heightDp < 100dp`): Single-row horizontal bar with full-height left-aligned album art,
  *   song title & subtitle, favorite star, and Previous / Play-Pause / Next controls.
- * - **Medium Player** (`100dp <= heightDp < 260dp`, default `4x2`): Two-row horizontal card with
+ * - **Medium Player** (`100dp <= heightDp < 172dp`, default `4x2`): Two-row horizontal card with
  *   full-height left-aligned album art, song info & favorite star on the top row, and the full 5
  *   playback controls underneath the song info.
- * - **Album Art Player** (`heightDp >= 260dp`): Large vertical card with top square album art and
+ * - **Split Deck Player** (`172dp <= heightDp < 280dp` or wide landscape `widthDp > heightDp * 1.2f`, default `4x3`):
+ *   Transitional two-deck card with padded `1:1` square album art on the top-left beside multi-line
+ *   song info & favorite star, and the full 5 playback controls spanning the full width at the bottom.
+ * - **Album Art Player** (`heightDp >= 280dp`): Large vertical card with top square album art and
  *   overlaid bottom-right favorite star, song title & artist/album, and the full 5 playback controls
  *   at the bottom (extracting the left and right custom playback buttons from the Android system media
  *   player when controlling external media).

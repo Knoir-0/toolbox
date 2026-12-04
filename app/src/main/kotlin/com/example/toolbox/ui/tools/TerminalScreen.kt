@@ -452,6 +452,9 @@ fun TerminalScreen(
           shape = if (hexagonEnabled) HorizontalHexagonShape else CircleShape,
           color = MaterialTheme.colorScheme.primaryContainer,
           contentColor = MaterialTheme.colorScheme.primary,
+          tonalElevation = 3.dp,
+          shadowElevation = 4.dp,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
           modifier = Modifier
             .size(34.dp)
             .testTag("action_add_custom_command"),
