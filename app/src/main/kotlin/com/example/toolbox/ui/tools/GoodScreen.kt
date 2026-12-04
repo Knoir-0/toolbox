@@ -147,7 +147,7 @@ val GOOD_POSITIVE_MESSAGES: List<String> = listOf(
   "please forgive",
   "know that you are loved",
   "love you",
-  "explore today",
+  "go exploring",
   "forget the past",
   "it's okay to drift",
   "make someone happy",
@@ -232,7 +232,7 @@ val GOOD_POSITIVE_MESSAGES: List<String> = listOf(
   "still kicking",
   "hang in there",
   "keep it up",
-  "stay gold, ponyboy",
+  "stay golden",
   "stay gold",
   "be real",
   "have good thoughts",
@@ -284,6 +284,12 @@ val GOOD_POSITIVE_MESSAGES: List<String> = listOf(
   "get inspired",
   "find inspiration",
   "you're not stuck",
+  "do a stretch",
+  "stretch a little",
+  "get some fresh air",
+  "no pressure",
+  "silver linings",
+  "savor the moment",
   "you good?",
   "you okay?",
   "you alright?",
@@ -302,8 +308,8 @@ val DEFAULT_GOOD_MESSAGE: String = GOOD_POSITIVE_MESSAGES.first()
  * Computes how many recently displayed messages (oldest-to-newest sliding window) should be
  * remembered and blacklisted for a catalog of size [totalMessages].
  *
- * Defaults to 10% ([GOOD_RECENT_BLACKLIST_FRACTION]) of [totalMessages] (e.g. 22 messages for the
- * 224-item [GOOD_POSITIVE_MESSAGES] catalog), clamped to `[1, totalMessages - 1]` whenever
+ * Defaults to 10% ([GOOD_RECENT_BLACKLIST_FRACTION]) of [totalMessages] (e.g. 23 messages for the
+ * 230-item [GOOD_POSITIVE_MESSAGES] catalog), clamped to `[1, totalMessages - 1]` whenever
  * [totalMessages] > 1 so at least one candidate always remains available.
  */
 fun computeGoodRecentBlacklistSize(

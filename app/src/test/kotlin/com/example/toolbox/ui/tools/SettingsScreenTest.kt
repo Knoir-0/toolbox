@@ -1998,7 +1998,7 @@ class SettingsScreenTest {
       "please forgive",
       "know that you are loved",
       "love you",
-      "explore today",
+      "go exploring",
       "forget the past",
       "it's okay to drift",
       "make someone happy",
@@ -2083,7 +2083,7 @@ class SettingsScreenTest {
       "still kicking",
       "hang in there",
       "keep it up",
-      "stay gold, ponyboy",
+      "stay golden",
       "stay gold",
       "be real",
       "have good thoughts",
@@ -2135,6 +2135,12 @@ class SettingsScreenTest {
       "get inspired",
       "find inspiration",
       "you're not stuck",
+      "do a stretch",
+      "stretch a little",
+      "get some fresh air",
+      "no pressure",
+      "silver linings",
+      "savor the moment",
       "you good?",
       "you okay?",
       "you alright?",
@@ -2154,9 +2160,9 @@ class SettingsScreenTest {
     assertTrue(DONATE_EASTER_EGG_MESSAGES.contains("help out"))
     assertEquals("do good today", DEFAULT_GOOD_MESSAGE)
 
-    // Repository remembers state and blacklists the last 10% (22 of 224) of displayed messages
+    // Repository remembers state and blacklists the last 10% (23 of 230) of displayed messages
     assertEquals(0.10f, GOOD_RECENT_BLACKLIST_FRACTION, 0.0001f)
-    assertEquals(22, computeGoodRecentBlacklistSize(GOOD_POSITIVE_MESSAGES.size))
+    assertEquals(23, computeGoodRecentBlacklistSize(GOOD_POSITIVE_MESSAGES.size))
 
     val repo = InMemoryGoodRepository()
     assertEquals(DEFAULT_GOOD_MESSAGE, repo.getCurrentMessage())
@@ -2207,7 +2213,7 @@ class SettingsScreenTest {
     assertEquals("msg_2", rotationRepo.refreshMessage(noWordFilterFirstPickRandom))
     assertEquals(listOf("msg_1", "msg_2"), rotationRepo.getRecentMessages())
 
-    // Verify full 22-message (10% of 224) blacklist and gradual rotation on GOOD_POSITIVE_MESSAGES,
+    // Verify full 23-message (10% of 230) blacklist and gradual rotation on GOOD_POSITIVE_MESSAGES,
     // persisted across SharedPreferencesGoodRepository instances
     val backingStore = mutableMapOf<String, Any?>()
     val fakeSharedPrefs = object : SharedPreferences {
@@ -2245,22 +2251,22 @@ class SettingsScreenTest {
     }
     val prefsRepo1 = SharedPreferencesGoodRepository(sharedPreferences = fakeSharedPrefs)
     assertEquals(GOOD_POSITIVE_MESSAGES[0], prefsRepo1.getCurrentMessage())
-    for (i in 1..21) {
+    for (i in 1..22) {
       assertEquals(GOOD_POSITIVE_MESSAGES[i], prefsRepo1.refreshMessage(noWordFilterFirstPickRandom))
     }
-    // 22 distinct messages (indices 0..21) are now remembered in prefs
-    assertEquals(GOOD_POSITIVE_MESSAGES.subList(0, 22), prefsRepo1.getRecentMessages())
+    // 23 distinct messages (indices 0..22) are now remembered in prefs
+    assertEquals(GOOD_POSITIVE_MESSAGES.subList(0, 23), prefsRepo1.getRecentMessages())
 
     // Recreate repository on the same SharedPreferences to verify persistence across launches
     val prefsRepo2 = SharedPreferencesGoodRepository(sharedPreferences = fakeSharedPrefs)
-    assertEquals(GOOD_POSITIVE_MESSAGES[21], prefsRepo2.getCurrentMessage())
-    assertEquals(GOOD_POSITIVE_MESSAGES.subList(0, 22), prefsRepo2.getRecentMessages())
-    // Refresh 22: indices 0..21 are all blacklisted -> selects index 22, and index 0 ages out!
-    assertEquals(GOOD_POSITIVE_MESSAGES[22], prefsRepo2.refreshMessage(noWordFilterFirstPickRandom))
-    assertEquals(GOOD_POSITIVE_MESSAGES.subList(1, 23), prefsRepo2.getRecentMessages())
-    // Refresh 23: index 0 ("do good today") is back in rotation while indices 1..22 remain blacklisted!
+    assertEquals(GOOD_POSITIVE_MESSAGES[22], prefsRepo2.getCurrentMessage())
+    assertEquals(GOOD_POSITIVE_MESSAGES.subList(0, 23), prefsRepo2.getRecentMessages())
+    // Refresh 23: indices 0..22 are all blacklisted -> selects index 23, and index 0 ages out!
+    assertEquals(GOOD_POSITIVE_MESSAGES[23], prefsRepo2.refreshMessage(noWordFilterFirstPickRandom))
+    assertEquals(GOOD_POSITIVE_MESSAGES.subList(1, 24), prefsRepo2.getRecentMessages())
+    // Refresh 24: index 0 ("do good today") is back in rotation while indices 1..23 remain blacklisted!
     assertEquals(GOOD_POSITIVE_MESSAGES[0], prefsRepo2.refreshMessage(noWordFilterFirstPickRandom))
-    assertEquals(GOOD_POSITIVE_MESSAGES.subList(2, 23) + GOOD_POSITIVE_MESSAGES[0], prefsRepo2.getRecentMessages())
+    assertEquals(GOOD_POSITIVE_MESSAGES.subList(2, 24) + GOOD_POSITIVE_MESSAGES[0], prefsRepo2.getRecentMessages())
 
     // 80% of the time (random.nextFloat() < 0.8f), all words in the current message are blacklisted
     assertEquals(0.8f, GOOD_WORD_BLACKLIST_PROBABILITY, 0.0001f)

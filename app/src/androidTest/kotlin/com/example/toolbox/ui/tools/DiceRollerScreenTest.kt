@@ -1,8 +1,16 @@
 package com.example.toolbox.ui.tools
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -11,10 +19,13 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import com.example.toolbox.ui.theme.ToolboxTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -308,5 +319,61 @@ class DiceRollerScreenTest {
     disBtn.assertIsSelected()
     advBtn.assertIsNotSelected()
     composeTestRule.onNodeWithText("Roll 1d20 (Dis)").assertIsDisplayed()
+  }
+
+  @OptIn(ExperimentalMaterial3Api::class)
+  @Test
+  fun testSearchPanel_attributionFabFloatsAboveKeyboard() {
+    var isKeyboardOpen by mutableStateOf(false)
+
+    composeTestRule.setContent {
+      val simulatedImePx = if (isKeyboardOpen) {
+        with(LocalDensity.current) { 280.dp.roundToPx() }
+      } else {
+        0
+      }
+      ToolboxTheme {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 118.dp),
+        ) {
+          DiceRollerScreen(
+            initialSheetValue = SheetValue.PartiallyExpanded,
+            initialHistory = emptyList(),
+            initialSavedRolls = emptyList(),
+            imeBottomInsetOverridePx = simulatedImePx,
+          )
+        }
+      }
+    }
+
+    composeTestRule.onNodeWithTag("toggle_search_bar_button").performClick()
+    composeTestRule.waitForIdle()
+
+    val rootHeightDp = composeTestRule.onRoot().getUnclippedBoundsInRoot().bottom.value
+    val fabNode = composeTestRule.onNodeWithTag("srd_attribution_fab")
+    fabNode.assertIsDisplayed()
+
+    val fabBottomClosed = fabNode.getUnclippedBoundsInRoot().bottom.value
+    assertEquals(
+      "With keyboard closed, attribution FAB should sit 16.dp above the 118.dp bottom dock",
+      rootHeightDp - 118f - 16f,
+      fabBottomClosed,
+      2f,
+    )
+
+    isKeyboardOpen = true
+    composeTestRule.waitForIdle()
+
+    fabNode.assertIsDisplayed()
+    val fabBottomOpen = fabNode.getUnclippedBoundsInRoot().bottom.value
+    assertEquals(
+      "With keyboard open (280.dp), attribution FAB should float 16.dp above the keyboard",
+      rootHeightDp - 280f - 16f,
+      fabBottomOpen,
+      2f,
+    )
+    assertTrue("Attribution FAB should move up when keyboard opens", fabBottomOpen < fabBottomClosed)
   }
 }

@@ -98,14 +98,12 @@ class CameraScreenTest {
         shrunkBoxBounds.width < stageBounds.width - 1f
     )
 
-    // Take a photo in Standard mode and verify the Photo Mode slide-up navigation pill bar is displayed (without 2x2 Booth or Night)
-    composeTestRule.onNodeWithTag("photo_controls_bar").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("photo_sub_mode_STANDARD").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("photo_sub_mode_PANORAMA").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("photo_sub_mode_HDR").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("photo_sub_mode_BURST").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("photo_sub_mode_COLLAGE").assertDoesNotExist()
-    composeTestRule.onNodeWithTag("photo_sub_mode_NIGHT").assertDoesNotExist()
+    // Verify photo mode sub-mode options (Standard, Panorama, HDR, Burst) have been removed as Standard is the only option
+    composeTestRule.onNodeWithTag("photo_controls_bar").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("photo_sub_mode_STANDARD").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("photo_sub_mode_PANORAMA").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("photo_sub_mode_HDR").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("photo_sub_mode_BURST").assertDoesNotExist()
 
     // Verify Night Mode icon button is to the left of the device camera selector,
     // and the Zoom toggle icon button is to the right of the device camera selector
@@ -120,15 +118,19 @@ class CameraScreenTest {
     assertTrue(backLensSelectorBounds.right <= zoomButtonBounds.left + 1f)
 
     composeTestRule.onNodeWithTag("camera_night_mode_button").assertContentDescriptionEquals("Night Mode Auto")
+    composeTestRule.onNodeWithTag("camera_night_mode_auto_badge", useUnmergedTree = true).assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_night_mode_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_night_mode_button").assertContentDescriptionEquals("Night Mode On")
+    composeTestRule.onNodeWithTag("camera_night_mode_auto_badge", useUnmergedTree = true).assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_night_mode_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_night_mode_button").assertContentDescriptionEquals("Night Mode Off")
+    composeTestRule.onNodeWithTag("camera_night_mode_auto_badge", useUnmergedTree = true).assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_night_mode_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_night_mode_button").assertContentDescriptionEquals("Night Mode Auto")
+    composeTestRule.onNodeWithTag("camera_night_mode_auto_badge", useUnmergedTree = true).assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
     composeTestRule.waitForIdle()
@@ -137,59 +139,19 @@ class CameraScreenTest {
     assertEquals(1, mediaAfterPhoto.size)
     assertTrue(mediaAfterPhoto.first().name.startsWith("IMG_"))
 
-    // Select Panorama from the Photo navigation pill bar, verify controls, discard a sweep, then finish/stitch a panorama
-    composeTestRule.onNodeWithTag("photo_sub_mode_PANORAMA").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("camera_panorama_reticle_overlay").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("panorama_sweep_status_badge").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("panorama_orientation_toggle").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("panorama_span_PANORAMIC_180").assertIsDisplayed()
-
-    // Toggle orientation to Vertical and select 180° span
-    composeTestRule.onNodeWithTag("panorama_orientation_toggle").performClick()
-    composeTestRule.onNodeWithTag("panorama_span_PANORAMIC_180").performClick()
-    composeTestRule.waitForIdle()
-
-    // Start a sweep and discard it via Discard button (should not save a file)
-    composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("panorama_cancel_button").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("panorama_cancel_button").performClick()
-    composeTestRule.waitForIdle()
-    assertEquals(1, CameraEngine.listCapturedMedia(tempCameraDir).size)
-
-    // Start panorama sweep
-    composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("camera_shutter_stop_icon", useUnmergedTree = true).assertIsDisplayed()
-
-    // Finish panorama sweep and save stitched PANO_ file
-    composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
-    composeTestRule.waitForIdle()
-
-    val mediaAfterPanorama = CameraEngine.listCapturedMedia(tempCameraDir)
-    assertEquals(2, mediaAfterPanorama.size)
-    assertTrue(mediaAfterPanorama.any { it.name.startsWith("PANO_") })
-
-    // Switch back to Standard photo sub-mode
-    composeTestRule.onNodeWithTag("photo_sub_mode_STANDARD").performClick()
-    composeTestRule.waitForIdle()
-
-    // Select the zoom button: verify zoom scroll bar replaces the camera mode tool selector bar (photo_controls_bar)
+    // Select the zoom button: verify smooth zoom scroll bar toggles on and off cleanly
     composeTestRule.onNodeWithTag("camera_zoom_button").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("photo_controls_bar").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_zoom_slider_container").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_zoom_slider").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_zoom_value_text", useUnmergedTree = true).assertTextEquals("1x")
 
-    // Tap the smooth zoom slider to adjust zoom, then toggle zoom button off to restore the mode tool selector bar
+    // Tap the smooth zoom slider to adjust zoom, then toggle zoom button off
     composeTestRule.onNodeWithTag("camera_zoom_slider").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_zoom_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_zoom_slider_container").assertDoesNotExist()
-    composeTestRule.onNodeWithTag("photo_controls_bar").assertIsDisplayed()
 
     // Toggle grid overlay (3x3)
     composeTestRule.onNodeWithTag("camera_grid_button").performClick()
@@ -221,7 +183,7 @@ class CameraScreenTest {
     composeTestRule.waitForIdle()
 
     val mediaAfterVideo = CameraEngine.listCapturedMedia(tempCameraDir)
-    assertEquals(3, mediaAfterVideo.size)
+    assertEquals(2, mediaAfterVideo.size)
     assertTrue(mediaAfterVideo.any { it.isVideo && it.name.startsWith("VID_") })
 
     // Open Gallery tool directly at the Camera folder via the thumbnail link button
@@ -235,11 +197,12 @@ class CameraScreenTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_screen").assertIsDisplayed()
 
-    // Switch to Scan mode (QR Code Reader & Barcode Scanner)
+    // Switch to Scan mode (QR Code Reader & Barcode Scanner) — Night Mode button hides cleanly
     composeTestRule.onNodeWithTag("mode_tab_SCANNER").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_scanner_reticle_overlay").assertIsDisplayed()
     composeTestRule.onNodeWithTag("scanner_controls_bar").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("camera_night_mode_button").assertDoesNotExist()
 
     // Filter to QR Code and trigger scan
     composeTestRule.onNodeWithTag("scan_filter_QR_CODE").performClick()
@@ -280,6 +243,7 @@ class CameraScreenTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_note_reticle_overlay").assertIsDisplayed()
     composeTestRule.onNodeWithTag("note_scanner_controls_bar").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("camera_night_mode_button").assertDoesNotExist()
 
     composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
     composeTestRule.waitForIdle()
@@ -301,11 +265,12 @@ class CameraScreenTest {
     val savedNotes = SharedPreferencesNotesRepository(composeTestRule.activity).loadNotes()
     assertTrue(savedNotes.any { it.title == "Product Roadmap Sync" && it.labels.contains("Scanned") })
 
-    // Select Vision mode (ML Kit live bounding-box tagging overlay)
+    // Select Vision mode (ML Kit live bounding-box tagging overlay) — Night Mode button reappears
     composeTestRule.onNodeWithTag("mode_tab_VISION").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_vision_reticle_overlay").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_shutter_vision_icon", useUnmergedTree = true).assertIsDisplayed()
+    composeTestRule.onNodeWithTag("camera_night_mode_button").assertIsDisplayed()
 
     // Trigger ML Kit Vision capture via the shutter button and verify both photo saving to Gallery and dynamic colored bounding boxes
     val mediaCountBeforeVision = CameraEngine.listCapturedMedia(tempCameraDir).size
@@ -575,5 +540,34 @@ class CameraScreenTest {
       "Reticle hex pill should sit on the physical bottom (left of center at 270° device orientation)",
       hexPillBounds.center.x < viewfinderBounds.center.x,
     )
+  }
+
+  @Test
+  fun cameraScreen_autoNightTelemetry_surfacesNightBadgeInStatusPillWhenLowLightDetected() {
+    composeTestRule.setContent {
+      ToolboxTheme {
+        CameraScreen(
+          initialDirectory = tempCameraDir,
+          nightTelemetryOverride = CameraNightTelemetry(
+            sensorIso = 1800,
+            exposureTimeNs = 33_333_333L,
+          ),
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Default Night Mode is Auto: with high ISO*exposure low-light telemetry, status pill shows "• Night"
+    composeTestRule.onNodeWithTag("camera_night_mode_button").assertContentDescriptionEquals("Night Mode Auto")
+    composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Back • Night")
+
+    // Cycle Auto -> On (still "• Night") -> Off ("Back" without "• Night")
+    composeTestRule.onNodeWithTag("camera_night_mode_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Back • Night")
+
+    composeTestRule.onNodeWithTag("camera_night_mode_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Back")
   }
 }

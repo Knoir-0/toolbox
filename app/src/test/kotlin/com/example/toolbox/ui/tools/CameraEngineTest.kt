@@ -737,20 +737,7 @@ class CameraEngineTest {
   }
 
   @Test
-  fun photoSubModes_andNightMode_resolveAndCapturePanoramaHdrBurstAndNightSight() {
-    assertEquals(CameraPhotoSubMode.STANDARD, CameraPhotoSubMode.DEFAULT)
-    assertEquals(CameraPhotoSubMode.PANORAMA, CameraPhotoSubMode.STANDARD.next())
-    assertEquals(CameraPhotoSubMode.HDR, CameraPhotoSubMode.PANORAMA.next())
-    assertEquals(CameraPhotoSubMode.BURST, CameraPhotoSubMode.HDR.next())
-    assertEquals(CameraPhotoSubMode.STANDARD, CameraPhotoSubMode.BURST.next())
-
-    assertEquals(CameraPhotoSubMode.PANORAMA, CameraPhotoSubMode.fromNameOrDefault("Panorama"))
-    assertEquals(CameraPhotoSubMode.PANORAMA, CameraPhotoSubMode.fromNameOrDefault("pano"))
-    assertEquals(CameraPhotoSubMode.HDR, CameraPhotoSubMode.fromNameOrDefault("HDR"))
-    assertEquals(CameraPhotoSubMode.BURST, CameraPhotoSubMode.fromNameOrDefault("Burst"))
-    // Removed 2x2 Booth and Night sub-modes fall back cleanly to STANDARD
-    assertEquals(listOf(CameraPhotoSubMode.STANDARD, CameraPhotoSubMode.PANORAMA, CameraPhotoSubMode.HDR, CameraPhotoSubMode.BURST), CameraPhotoSubMode.entries)
-
+  fun nightMode_cyclesAndAppliesNightSightEnhancement() {
     // Floating Night Mode cycles Auto -> On -> Off -> Auto
     assertEquals(CameraNightMode.AUTO, CameraNightMode.DEFAULT)
     assertEquals(CameraNightMode.ON, CameraNightMode.AUTO.next())
@@ -766,127 +753,208 @@ class CameraEngineTest {
     assertFalse(CameraEngine.shouldApplyNightSight(CameraNightMode.AUTO, exposureEv = 0f, averageLuma = 140))
 
     val fixedEpoch = 1794335400000L
-    // Panorama file capture
-    val panoFile = CameraEngine.createTimestampedPanoramaFile(
+    val standardPhotoFile = CameraEngine.createTimestampedPhotoFile(
       directory = tempDir,
       format = CameraPhotoFormat.PNG,
       epochMs = fixedEpoch,
     )
-    assertTrue(panoFile.name.startsWith("PANO_"))
+    assertTrue(standardPhotoFile.name.startsWith("IMG_"))
     CameraEngine.captureSyntheticPhotoFile(
-      outputFile = panoFile,
-      subMode = CameraPhotoSubMode.PANORAMA,
+      outputFile = standardPhotoFile,
       nightMode = CameraNightMode.ON,
       epochMs = fixedEpoch,
     )
-    assertTrue(panoFile.exists() && panoFile.length() > 32L)
+    assertTrue(standardPhotoFile.exists() && standardPhotoFile.length() > 32L)
 
-    // HDR and Night Sight tone-mapping
+    // Night Sight low-light shadow lift
     val (baseR, _, _) = CameraEngine.applyFilterAndExposureToRgb(40, 40, 40, CameraColorFilter.NONE, 0f)
-    val (hdrR, _, _) = CameraEngine.applyHdrToneMapToRgb(40, 40, 40, CameraColorFilter.NONE, 0f)
     val (nightR, _, _) = CameraEngine.applyNightSightToRgb(40, 40, 40, CameraColorFilter.NONE, 0f)
-    assertTrue("HDR lifts dark shadows", hdrR > baseR)
-    assertTrue("Night Sight significantly lifts low-light shadows", nightR > hdrR)
+    assertTrue("Night Sight significantly lifts low-light shadows", nightR > baseR + 35)
 
-    // Burst file creation (3 files)
-    val burstFiles = CameraEngine.createTimestampedBurstPhotoFiles(
-      directory = tempDir,
-      format = CameraPhotoFormat.JPG,
-      burstCount = 3,
-      epochMs = fixedEpoch,
+    // 1. Black-floor noise toe: near-zero read noise stays dark instead of turning milky gray
+    val (noiseR, noiseG, noiseB) = CameraEngine.applyNightSightToRgb(2, 3, 2, CameraColorFilter.NONE, 0f)
+    assertTrue("Dark read noise must stay near black (got $noiseR,$noiseG,$noiseB)", maxOf(noiseR, noiseG, noiseB) <= 6)
+
+    // 2. Highlight Reinhard shoulder: bright streetlights & neon signs (170..250) never hard-clip to 255
+    val (hi170, _, _) = CameraEngine.applyNightSightToRgb(170, 170, 170, CameraColorFilter.NONE, 0f)
+    val (hi200, _, _) = CameraEngine.applyNightSightToRgb(200, 200, 200, CameraColorFilter.NONE, 0f)
+    val (hi230, _, _) = CameraEngine.applyNightSightToRgb(230, 230, 230, CameraColorFilter.NONE, 0f)
+    val (hi250, _, _) = CameraEngine.applyNightSightToRgb(250, 250, 250, CameraColorFilter.NONE, 0f)
+    val (hi255, _, _) = CameraEngine.applyNightSightToRgb(255, 255, 255, CameraColorFilter.NONE, 0f)
+    assertTrue("170..255 must remain strictly monotonic without flat clipping", hi170 < hi200 && hi200 < hi230 && hi230 < hi250 && hi250 <= hi255)
+    assertTrue("230 highlight must not clip to 255 (got $hi230)", hi230 < 254)
+
+    // Warm amber streetlight preserves R > G > B hue ordering instead of bleaching to white
+    val (amberR, amberG, amberB) = CameraEngine.applyNightSightToRgb(240, 175, 90, CameraColorFilter.NONE, 0f)
+    assertTrue("Amber highlight preserves warm channel hierarchy ($amberR, $amberG, $amberB)", amberR > amberG && amberG > amberB)
+
+    // 3. Sensor Exposure Index (ISO * ms) hysteresis & flash / screen fill-light guards
+    val daylightTelemetry = CameraNightTelemetry(sensorIso = 100, exposureTimeNs = 4_000_000L) // EI = 400
+    val borderlineTelemetry = CameraNightTelemetry(sensorIso = 550, exposureTimeNs = 33_333_333L) // EI ~ 18,333
+    val nightTelemetry = CameraNightTelemetry(sensorIso = 1200, exposureTimeNs = 33_333_333L) // EI ~ 40,000
+    assertFalse(CameraEngine.evaluateAutoLowLightWithHysteresis(daylightTelemetry, previouslyLowLight = false))
+    assertFalse("Borderline EI below 22k should not enter Auto Night", CameraEngine.evaluateAutoLowLightWithHysteresis(borderlineTelemetry, previouslyLowLight = false))
+    assertTrue("EI >= 22k enters Auto Night", CameraEngine.evaluateAutoLowLightWithHysteresis(nightTelemetry, previouslyLowLight = false))
+    assertTrue("Hysteresis keeps Auto Night engaged at EI ~18.3k (> 14.5k exit)", CameraEngine.evaluateAutoLowLightWithHysteresis(borderlineTelemetry, previouslyLowLight = true))
+    assertFalse("Daylight EI exits Auto Night", CameraEngine.evaluateAutoLowLightWithHysteresis(daylightTelemetry, previouslyLowLight = true))
+
+    // Hardware flash ON suppresses Night Sight curve boost even when Night Mode is ON
+    assertFalse(
+      CameraEngine.shouldApplyNightSight(
+        nightMode = CameraNightMode.ON,
+        flashMode = CameraFlashMode.ON,
+        hasHardwareFlash = true,
+      )
     )
-    assertEquals(3, burstFiles.size)
-    assertTrue(burstFiles.all { it.name.startsWith("BURST_") && it.name.endsWith(".jpg") })
+    // Front flashless camera uses Screen Fill-Light when Flash is ON or AUTO in low light, and pure Night Sight when Flash is OFF
+    assertTrue(CameraEngine.shouldUseFrontScreenFillLight(CameraLensFacing.FRONT, hasHardwareFlash = false, flashMode = CameraFlashMode.AUTO, isLowLight = true))
+    assertFalse(CameraEngine.shouldUseFrontScreenFillLight(CameraLensFacing.FRONT, hasHardwareFlash = false, flashMode = CameraFlashMode.AUTO, isLowLight = false))
+    assertFalse(CameraEngine.shouldUseFrontScreenFillLight(CameraLensFacing.FRONT, hasHardwareFlash = false, flashMode = CameraFlashMode.OFF, isLowLight = true))
+    assertFalse(CameraEngine.shouldUseFrontScreenFillLight(CameraLensFacing.BACK, hasHardwareFlash = true, flashMode = CameraFlashMode.ON, isLowLight = true))
+
+    // Mode scoping & low-light Video AE FPS selection
+    assertTrue(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.PHOTO))
+    assertTrue(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.VISION))
+    assertTrue(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.VIDEO))
+    assertFalse(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.SCANNER))
+    assertFalse(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.NOTE))
+
+    val fpsRanges = listOf(Pair(15, 15), Pair(15, 30), Pair(24, 24), Pair(30, 30))
+    assertEquals(Pair(15, 30), CameraEngine.selectLowLightVideoAeFpsRange(fpsRanges, nightEngaged = true))
+    assertEquals(Pair(30, 30), CameraEngine.selectLowLightVideoAeFpsRange(fpsRanges, nightEngaged = false))
   }
 
   @Test
-  fun panoramaMotionFusion_optimalSeam_andGpanoXmpMetadata_workAccurately() {
-    // Span & orientation enum parsing and cycling
-    assertEquals(CameraPanoramaSpan.PANORAMIC_180, CameraPanoramaSpan.WIDE.next())
-    assertEquals(CameraPanoramaSpan.FULL_360, CameraPanoramaSpan.PANORAMIC_180.next())
-    assertEquals(CameraPanoramaSpan.WIDE, CameraPanoramaSpan.FULL_360.next())
-    assertEquals(CameraPanoramaSpan.PANORAMIC_180, CameraPanoramaSpan.fromNameOrDefault("180°"))
-    assertEquals(CameraPanoramaOrientation.VERTICAL, CameraPanoramaOrientation.HORIZONTAL.toggle())
-    assertEquals(CameraPanoramaOrientation.VERTICAL, CameraPanoramaOrientation.fromNameOrDefault("Vert"))
-
-    // Display-rotation gyro remapping
-    val (p0, y0, r0) = CameraEngine.remapGyroRatesForDisplayRotation(0.2f, 0.5f, 0.1f, 0)
-    assertEquals(0.2f, p0, 1e-4f)
-    assertEquals(0.5f, y0, 1e-4f)
-    assertEquals(0.1f, r0, 1e-4f)
-    val (p90, y90, _) = CameraEngine.remapGyroRatesForDisplayRotation(0.2f, 0.5f, 0.1f, 1)
-    assertEquals(-0.5f, p90, 1e-4f)
-    assertEquals(0.2f, y90, 1e-4f)
-
-    // Signed yaw integration locks initial pan direction, ignores wobble, detects backward & fast motion
-    var state = PanoramaMotionState()
-    state = CameraEngine.stepPanoramaGyroMotion(state, pitchRate = 0.05f, yawRate = 0.6f, rollRate = 0.1f, dtSec = 0.1f)
-    assertEquals(1, state.panDirectionSign)
-    assertFalse(state.isMovingTooFast)
-    assertFalse(state.isPanningBackward)
-    val progressAfterForward = state.maxForwardRad
-    assertTrue(progressAfterForward > 0.05f)
-
-    // Panning backward should flag isPanningBackward and NOT increase maxForwardRad
-    state = CameraEngine.stepPanoramaGyroMotion(state, pitchRate = 0f, yawRate = -0.8f, rollRate = 0f, dtSec = 0.1f)
-    assertTrue(state.isPanningBackward)
-    assertEquals(progressAfterForward, state.maxForwardRad, 1e-4f)
-
-    // Moving too fast should flag isMovingTooFast
-    val fastState = CameraEngine.stepPanoramaGyroMotion(PanoramaMotionState(), pitchRate = 0f, yawRate = 2.0f, rollRate = 0f, dtSec = 0.05f)
-    assertTrue(fastState.isMovingTooFast)
-
-    // Vertical orientation tracks pitchRate as sweep axis
-    val vertState = CameraEngine.stepPanoramaGyroMotion(
-      PanoramaMotionState(),
-      pitchRate = 0.6f,
-      yawRate = 0.02f,
-      rollRate = 0f,
-      dtSec = 0.1f,
-      orientation = CameraPanoramaOrientation.VERTICAL,
-    )
-    assertEquals(1, vertState.panDirectionSign)
-    assertTrue(vertState.maxForwardRad > 0.05f)
-
-    // Optimal vertical seam finder avoids high-error moving obstacle column
-    val w = 20
-    val h = 12
-    val leftPx = IntArray(w * h) { 0xFF808080.toInt() }
-    val rightPx = IntArray(w * h) { 0xFF808080.toInt() }
-    // Put a bright obstacle in right frame at x = 0..6 (left side of overlap) so optimal seam stays on right side (x >= 7)
-    for (y in 0 until h) {
-      for (x in 0..6) {
-        rightPx[y * w + x] = 0xFFFFFFFF.toInt()
+  fun nightSightMultiFrameStacker_alignsShiftedTiles_rejectsMotionGhosts_andDenoisesShadowChroma() {
+    // 1. Verify shadow-weighted bilateral chroma denoiser suppresses purple/green color blotches in shadows
+    val w = 24
+    val h = 24
+    val noisyShadowPixels = IntArray(w * h) { idx ->
+      val x = idx % w
+      val y = idx / w
+      if ((x + y) % 2 == 0) {
+        // Purple blotch around luma ~36
+        (0xFF shl 24) or (56 shl 16) or (24 shl 8) or 58
+      } else {
+        // Green blotch around luma ~36
+        (0xFF shl 24) or (20 shl 16) or (46 shl 8) or 22
       }
     }
-    val seam = CameraEngine.findOptimalVerticalSeam(
-      leftPixels = leftPx,
-      leftStride = w,
-      rightPixels = rightPx,
-      rightStride = w,
-      rightHeight = h,
-      overlapStart = 0,
-      overlapWidth = 12,
-      height = h,
-      nextOriginX = 0,
-      cumulativeDyPx = 0,
+    CameraEngine.denoiseShadowChromaInPlace(noisyShadowPixels, w, h)
+    val centerP = noisyShadowPixels[(h / 2) * w + (w / 2)]
+    val cr = (centerP shr 16) and 0xFF
+    val cg = (centerP shr 8) and 0xFF
+    val cb = centerP and 0xFF
+    assertTrue(
+      "Shadow chroma blotches should converge toward neutral gray (got R=$cr G=$cg B=$cb)",
+      kotlin.math.abs(cr - cg) <= 8 && kotlin.math.abs(cb - cg) <= 8,
     )
-    assertEquals(h, seam.size)
-    assertTrue("Optimal seam should route around the high-error obstacle columns", seam.all { it >= 7 })
 
-    // GPano XMP metadata injection into JPEG
-    val minimalJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
-    assertFalse(CameraEngine.hasPanoramaXmpMetadata(minimalJpeg))
-    val withXmp = CameraEngine.injectPanoramaXmpMetadata(
-      jpegBytes = minimalJpeg,
-      fullPanoWidth = 4096,
-      fullPanoHeight = 1024,
+    // 2. Multi-frame YUV pyramid alignment, sharpest-reference selection, ghost rejection & -1.5 EV highlight recovery
+    val fw = 64
+    val fh = 48
+    val uvW = fw / 2
+    val uvH = fh / 2
+
+    fun buildSyntheticYuvFrame(
+      shiftX: Int = 0,
+      shiftY: Int = 0,
+      blurEdges: Boolean = false,
+      extraSharpCenterDetail: Boolean = false,
+      noiseSeed: Int = 0,
+      addMovingGhostBlock: Boolean = false,
+      isHighlightFrame: Boolean = false,
+      evOffset: Float = 0f,
+    ): CameraYuvFrame {
+      val yArr = ByteArray(fw * fh)
+      val uArr = ByteArray(uvW * uvH) { 128.toByte() }
+      val vArr = ByteArray(uvW * uvH) { 128.toByte() }
+
+      for (y in 0 until fh) {
+        for (x in 0 until fw) {
+          val srcX = x - shiftX
+          val srcY = y - shiftY
+          val inSign = srcX in 18..34 && srcY in 14..28
+          val inTexture = srcX in 10..17 && srcY in 12..34
+          var luma = if (inSign) {
+            // Bright sign with internal detail (clipped in normal exposure, preserved in -1.5 EV frame)
+            if (isHighlightFrame) {
+              if ((srcX + srcY) % 4 < 2) 118 else 92
+            } else {
+              248
+            }
+          } else if (inTexture) {
+            if (extraSharpCenterDetail && ((srcX / 2) + (srcY / 2)) % 2 == 0) 118 else 42
+          } else {
+            38
+          }
+          if (blurEdges && (srcX == 18 || srcX == 34 || srcY == 14 || srcY == 28)) {
+            luma = 135
+          }
+          if (addMovingGhostBlock && x in 46..56 && y in 30..40) {
+            luma = 210 // Fast-moving bright object present in only one non-reference frame
+          }
+          if (!isHighlightFrame && noiseSeed > 0 && !inSign && !(addMovingGhostBlock && x in 46..56 && y in 30..40)) {
+            val deterministicNoise = (((x * 37 + y * 17 + noiseSeed * 13) % 13) - 6) * 2
+            luma = (luma + deterministicNoise).coerceIn(0, 255)
+          }
+          yArr[y * fw + x] = luma.toByte()
+        }
+      }
+      if (blurEdges) {
+        // Soften entire frame so sharpness scorer prefers crisp frames
+        val copy = yArr.copyOf()
+        for (y in 1 until fh - 1) {
+          for (x in 1 until fw - 1) {
+            val avg = (
+              (copy[y * fw + x - 1].toInt() and 0xFF) +
+                (copy[y * fw + x].toInt() and 0xFF) +
+                (copy[y * fw + x + 1].toInt() and 0xFF) +
+                (copy[(y - 1) * fw + x].toInt() and 0xFF) +
+                (copy[(y + 1) * fw + x].toInt() and 0xFF)
+              ) / 5
+            yArr[y * fw + x] = avg.toByte()
+          }
+        }
+      }
+      return CameraYuvFrame(
+        yBytes = yArr,
+        uBytes = uArr,
+        vBytes = vArr,
+        width = fw,
+        height = fh,
+        isHighlightProtectionFrame = isHighlightFrame,
+        evOffset = evOffset,
+      )
+    }
+
+    val highlightFrame = buildSyntheticYuvFrame(shiftX = 2, shiftY = -1, isHighlightFrame = true, evOffset = -1.5f)
+    val blurryFrame = buildSyntheticYuvFrame(shiftX = 0, shiftY = 0, blurEdges = true, noiseSeed = 1)
+    val sharpRefFrame = buildSyntheticYuvFrame(shiftX = 0, shiftY = 0, extraSharpCenterDetail = true, noiseSeed = 2)
+    val shiftedStaticFrame = buildSyntheticYuvFrame(shiftX = 3, shiftY = -2, noiseSeed = 3)
+    val movingObjectFrame = buildSyntheticYuvFrame(shiftX = -2, shiftY = 2, noiseSeed = 4, addMovingGhostBlock = true)
+
+    val merged = CameraEngine.mergeNightSightYuvFramesToPixels(
+      frames = listOf(highlightFrame, blurryFrame, sharpRefFrame, shiftedStaticFrame, movingObjectFrame),
+      sensorOrientationDegrees = 0,
+      lensFacing = CameraLensFacing.BACK,
+      aspectRatio = CameraAspectRatio.FULL,
+      useNightSight = false, // Inspect raw merged luma before Night curve lift
     )
-    assertTrue(CameraEngine.hasPanoramaXmpMetadata(withXmp))
-    assertEquals(0xFF.toByte(), withXmp[0])
-    assertEquals(0xD8.toByte(), withXmp[1])
-    assertEquals(0xFF.toByte(), withXmp[2])
-    assertEquals(0xE1.toByte(), withXmp[3])
+    assertNotNull(merged)
+    // Blurry frame (index 1) and highlight frame (index 0) must NOT be chosen as reference
+    assertTrue("Sharpest normal frame must be selected as reference (got ${merged!!.referenceFrameIndex})", merged.referenceFrameIndex >= 2)
+    assertEquals(4, merged.mergedNormalFrameCount)
+
+    // Ghosting check: pixel inside (50, 35) had a bright 210 block in movingObjectFrame only, while reference was ~38
+    val ghostAreaPixel = merged.pixels[35 * merged.width + 50]
+    val ghostAreaLuma = (ghostAreaPixel shr 16) and 0xFF
+    assertTrue("Moving transient object must be rejected without bright ghosting (got $ghostAreaLuma)", ghostAreaLuma < 55)
+
+    // Highlight recovery check: sign interior (24, 20) was clipped at 248 in normal frames, recovered < 245 via -1.5 EV frame
+    val signPixel = merged.pixels[20 * merged.width + 24]
+    val signLuma = (signPixel shr 16) and 0xFF
+    assertTrue("Underexposed -1.5 EV frame should recover clipped highlight detail (got $signLuma)", signLuma in 175..244)
   }
 
   @Test

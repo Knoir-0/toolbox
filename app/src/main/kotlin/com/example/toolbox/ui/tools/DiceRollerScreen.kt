@@ -36,11 +36,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -141,7 +143,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
@@ -400,6 +406,7 @@ internal fun DiceRollerScreen(
   initialHistory: List<DiceRollResult> = emptyList(),
   initialSavedRolls: List<SavedDiceRoll> = emptyList(),
   onSaveRolls: (List<SavedDiceRoll>) -> Unit = {},
+  imeBottomInsetOverridePx: Int? = null,
 ) {
   val context = LocalContext.current
   val isInspection = LocalInspectionMode.current
@@ -654,6 +661,7 @@ internal fun DiceRollerScreen(
           closeSearch()
           rollSpell(spell)
         },
+        imeBottomInsetOverridePx = imeBottomInsetOverridePx,
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f),
@@ -981,20 +989,33 @@ private fun DndSpellSearchView(
   onSelectCategory: (DndSpellCategory?) -> Unit,
   onSelectSpell: (DndSpell) -> Unit,
   modifier: Modifier = Modifier,
+  imeBottomInsetOverridePx: Int? = null,
 ) {
   var showAttributionDialog by rememberSaveable { mutableStateOf(false) }
   val haptic = LocalHapticFeedback.current
+  val density = LocalDensity.current
+  var rootBottomInsetPx by remember { mutableIntStateOf(0) }
+  val imeBottomPx = imeBottomInsetOverridePx ?: WindowInsets.ime.getBottom(density)
+  val extraImeBottomPadding = with(density) {
+    (imeBottomPx - rootBottomInsetPx).coerceAtLeast(0).toDp()
+  }
 
   Surface(
     color = Color.Transparent,
     modifier = modifier
       .fillMaxSize()
       .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .onGloballyPositioned { coords ->
+        val rootHeight = coords.findRootCoordinates().size.height
+        val bottomInRoot = (coords.positionInRoot().y + coords.size.height).roundToInt()
+        rootBottomInsetPx = (rootHeight - bottomInRoot).coerceAtLeast(0)
+      }
       .testTag("catalog_search_overlay"),
   ) {
     Box(
       modifier = Modifier
         .fillMaxSize()
+        .padding(bottom = extraImeBottomPadding)
         .testTag("dice_roller_spell_search_view"),
     ) {
       Column(

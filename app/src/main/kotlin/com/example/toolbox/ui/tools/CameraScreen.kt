@@ -4,13 +4,16 @@ import com.example.toolbox.ui.theme.toolboxScreenBackground
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
@@ -20,8 +23,13 @@ import android.hardware.SensorManager
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraExtensionCharacteristics
+import android.hardware.camera2.CameraExtensionSession
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ExtensionSessionConfiguration
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -39,6 +47,7 @@ import android.util.Range
 import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.TextureView
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -97,7 +106,7 @@ import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BurstMode
+import androidx.compose.material.icons.filled.BedtimeOff
 import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -118,13 +127,10 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.PanoramaHorizontal
-import androidx.compose.material.icons.filled.PanoramaVertical
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -148,7 +154,6 @@ import androidx.compose.material3.Badge
 import com.example.toolbox.ui.theme.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.example.toolbox.ui.theme.FilterChip
 import com.example.toolbox.ui.theme.HorizontalHexagonShape
@@ -193,13 +198,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -210,6 +214,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -236,15 +241,27 @@ import com.example.toolbox.ui.theme.ToolboxTheme
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+private tailrec fun Context.findHostActivity(): Activity? {
+  return when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+  }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -255,6 +272,7 @@ fun CameraScreen(
   initialFormat: CameraPhotoFormat? = null,
   systemCamerasOverride: List<CameraSystemDevice>? = null,
   deviceOrientationOverride: Int? = null,
+  nightTelemetryOverride: CameraNightTelemetry? = null,
   notesRepository: NotesRepository? = null,
   onOpenGallery: ((File) -> Unit)? = null,
   onOpenNotes: (() -> Unit)? = null,
@@ -419,17 +437,6 @@ fun CameraScreen(
   fun updateMirrorFrontCamera(mirror: Boolean) {
     mirrorFrontCamera = mirror
     prefs?.edit()?.putBoolean(PREF_KEY_CAMERA_MIRROR_FRONT, mirror)?.apply()
-  }
-
-  // Photo Sub-Mode / Tools Navigation Pill Bar state (Standard, Panorama, HDR, Burst)
-  var photoSubMode by rememberSaveable {
-    val saved = prefs?.getString(PREF_KEY_CAMERA_PHOTO_SUB_MODE, null)
-    mutableStateOf(CameraPhotoSubMode.fromNameOrDefault(saved))
-  }
-
-  fun updatePhotoSubMode(newSubMode: CameraPhotoSubMode) {
-    photoSubMode = newSubMode
-    prefs?.edit()?.putString(PREF_KEY_CAMERA_PHOTO_SUB_MODE, newSubMode.name)?.apply()
   }
 
   // Floating Night Mode state (Auto, On, Off) positioned to the left of the zoom options
@@ -705,38 +712,134 @@ fun CameraScreen(
   var activeVideoSession by remember { mutableStateOf<ActiveCameraVideoSession?>(null) }
   var refreshTrigger by remember { mutableIntStateOf(0) }
 
-  // Interactive Panorama sweep state
-  var isCapturingPanorama by remember { mutableStateOf(false) }
-  var isStitchingPanorama by remember { mutableStateOf(false) }
-  var panoramaSpan by remember {
-    mutableStateOf(
-      CameraPanoramaSpan.fromNameOrDefault(
-        prefs?.getString(PREF_KEY_CAMERA_PANORAMA_SPAN, null),
-      ),
-    )
-  }
-  var panoramaOrientation by remember {
-    mutableStateOf(
-      CameraPanoramaOrientation.fromNameOrDefault(
-        prefs?.getString(PREF_KEY_CAMERA_PANORAMA_ORIENTATION, null),
-      ),
-    )
-  }
-  var panoramaSweepProgress by remember { mutableFloatStateOf(0f) }
-  var panoramaCapturedCount by remember { mutableIntStateOf(0) }
-  var panoramaVerticalOffsetNorm by remember { mutableFloatStateOf(0f) }
-  var panoramaRollDegrees by remember { mutableFloatStateOf(0f) }
-  var panoramaPanDirectionSign by remember { mutableIntStateOf(0) }
-  var panoramaTooFast by remember { mutableStateOf(false) }
-  var panoramaPanningBackward by remember { mutableStateOf(false) }
-  var hasPanoramaGyroSensor by remember { mutableStateOf(false) }
-  var panoramaPreviewThumbnails by remember { mutableStateOf<List<ImageBitmap>>(emptyList()) }
-  val panoramaCapturedFrames = remember { mutableListOf<Bitmap>() }
-
   // Optional live hardware TextureView reference for capturing real camera frames when available
   var activeTextureView by remember { mutableStateOf<TextureView?>(null) }
   var activeHardwareZoom by remember { mutableFloatStateOf(1.0f) }
   var activeVideoController by remember { mutableStateOf<CameraHardwareVideoController?>(null) }
+  var activeStillController by remember { mutableStateOf<CameraHardwareStillController?>(null) }
+
+  // Live Night Sight sensor telemetry, hysteresis low-light state, gyro stability & capture choreography
+  var hardwareNightTelemetry by remember { mutableStateOf(CameraNightTelemetry()) }
+  var liveGyroMagnitudeRadPerSec by remember { mutableFloatStateOf(0f) }
+  var isLowLightDetected by remember {
+    mutableStateOf(
+      nightTelemetryOverride?.let {
+        CameraEngine.evaluateAutoLowLightWithHysteresis(it, previouslyLowLight = false)
+      } ?: false
+    )
+  }
+  var isCapturingPhoto by remember { mutableStateOf(false) }
+  var isCapturingNightPhoto by remember { mutableStateOf(false) }
+  var nightCaptureProgress by remember { mutableFloatStateOf(0f) }
+  var showScreenFillLightOverlay by remember { mutableStateOf(false) }
+
+  val effectiveNightTelemetry = remember(nightTelemetryOverride, hardwareNightTelemetry, liveGyroMagnitudeRadPerSec) {
+    val base = nightTelemetryOverride ?: hardwareNightTelemetry
+    base.copy(
+      gyroMagnitudeRadPerSec = if (nightTelemetryOverride != null) {
+        nightTelemetryOverride.gyroMagnitudeRadPerSec
+      } else {
+        liveGyroMagnitudeRadPerSec
+      },
+    )
+  }
+
+  LaunchedEffect(effectiveNightTelemetry, exposureEv, nightTelemetryOverride) {
+    val hasLiveSignal = nightTelemetryOverride != null ||
+      effectiveNightTelemetry.exposureIndex != null ||
+      effectiveNightTelemetry.averageLuma != null
+    isLowLightDetected = if (hasLiveSignal) {
+      CameraEngine.evaluateAutoLowLightWithHysteresis(
+        telemetry = effectiveNightTelemetry,
+        previouslyLowLight = isLowLightDetected,
+        exposureEv = exposureEv,
+      )
+    } else {
+      false
+    }
+  }
+
+  val isNightModeSupportedInMode = CameraEngine.isNightModeSupportedInCaptureMode(captureMode)
+  val willUseFrontScreenFillLight = isNightModeSupportedInMode &&
+    captureMode != CameraCaptureMode.VIDEO &&
+    CameraEngine.shouldUseFrontScreenFillLight(
+      lensFacing = selectedCamera.lensFacing,
+      hasHardwareFlash = selectedCamera.hasFlash,
+      flashMode = flashMode,
+      isLowLight = isLowLightDetected || nightMode == CameraNightMode.ON,
+    )
+  val isNightSightEngaged = isNightModeSupportedInMode && CameraEngine.shouldApplyNightSight(
+    nightMode = nightMode,
+    exposureEv = exposureEv,
+    flashMode = flashMode,
+    averageLuma = effectiveNightTelemetry.averageLuma,
+    hasHardwareFlash = selectedCamera.hasFlash,
+    telemetry = if (
+      nightTelemetryOverride != null ||
+      effectiveNightTelemetry.exposureIndex != null ||
+      effectiveNightTelemetry.averageLuma != null
+    ) {
+      effectiveNightTelemetry
+    } else {
+      // Only trigger AUTO in viewfinder when real sensor/frame telemetry (or explicit override) reports low light
+      CameraNightTelemetry(sensorIso = 100, exposureTimeNs = 8_000_000L)
+    },
+    previouslyLowLight = isLowLightDetected,
+    screenFillLightActive = willUseFrontScreenFillLight,
+  )
+  val activeNightBurstPlan = remember(effectiveNightTelemetry) {
+    CameraEngine.computeNightBurstPlan(effectiveNightTelemetry)
+  }
+
+  // Lightweight gyroscope stability tracker while Night Mode is active in still modes so steady hands
+  // or braced phones automatically unlock extra temporal integration frames.
+  DisposableEffect(context, isInspection, nightMode, captureMode) {
+    val shouldTrackGyro = !isInspection &&
+      nightMode != CameraNightMode.OFF &&
+      (captureMode == CameraCaptureMode.PHOTO || captureMode == CameraCaptureMode.VISION)
+    if (!shouldTrackGyro) {
+      liveGyroMagnitudeRadPerSec = 0f
+      return@DisposableEffect onDispose {}
+    }
+    val sensorMgr = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    val gyroSensor = sensorMgr?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+      ?: return@DisposableEffect onDispose {}
+    val gyroListener = object : SensorEventListener {
+      private var smoothed = 0f
+      override fun onSensorChanged(event: SensorEvent) {
+        if (event.values.size >= 3) {
+          val wx = event.values[0]
+          val wy = event.values[1]
+          val wz = event.values[2]
+          val mag = sqrt(wx * wx + wy * wy + wz * wz)
+          if (mag.isFinite()) {
+            smoothed = smoothed * 0.75f + mag * 0.25f
+            if (abs(smoothed - liveGyroMagnitudeRadPerSec) >= 0.015f) {
+              liveGyroMagnitudeRadPerSec = smoothed
+            }
+          }
+        }
+      }
+
+      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+    try {
+      sensorMgr.registerListener(gyroListener, gyroSensor, SensorManager.SENSOR_DELAY_UI)
+    } catch (_: Throwable) {}
+    onDispose {
+      try {
+        sensorMgr.unregisterListener(gyroListener)
+      } catch (_: Throwable) {}
+    }
+  }
+
+  // Keep Compose frame clock active while an asynchronous hardware photo/Night Sight burst is running
+  // so shutter progress animates smoothly and Compose UI tests wait cleanly via waitForIdle().
+  LaunchedEffect(isCapturingPhoto) {
+    while (isActive && isCapturingPhoto) {
+      withFrameNanos { }
+    }
+  }
 
   fun computeActiveResidualZoom(): Float {
     val clampedEffective = CameraEngine.coerceZoom(
@@ -767,7 +870,7 @@ fun CameraScreen(
       cameras = systemCameras,
       currentCamera = selectedCamera,
       targetZoom = clamped,
-      lockCaptureSession = isRecordingVideo || isCapturingPanorama,
+      lockCaptureSession = isRecordingVideo,
     )
     if (nextCamera.cameraId != selectedCameraId) {
       selectedCameraId = nextCamera.cameraId
@@ -899,13 +1002,6 @@ fun CameraScreen(
           }
           refreshTrigger++
         }
-        if (isCapturingPanorama) {
-          isCapturingPanorama = false
-          panoramaCapturedFrames.clear()
-          panoramaSweepProgress = 0f
-          panoramaCapturedCount = 0
-          panoramaVerticalOffsetNorm = 0f
-        }
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -918,8 +1014,6 @@ fun CameraScreen(
     onDispose {
       activeVideoSession?.stop()
       activeVideoSession = null
-      isCapturingPanorama = false
-      panoramaCapturedFrames.clear()
     }
   }
 
@@ -1251,6 +1345,7 @@ fun CameraScreen(
       radiusPx = 5,
       filter = colorFilter,
       exposureEv = exposureEv,
+      useNightSight = isNightSightEngaged,
     )
   }
 
@@ -1266,6 +1361,7 @@ fun CameraScreen(
           radiusPx = 5,
           filter = colorFilter,
           exposureEv = exposureEv,
+          useNightSight = isNightSightEngaged,
         )
       }
       val smartTarget = smartAutoFocusTarget
@@ -1277,6 +1373,7 @@ fun CameraScreen(
           radiusPx = 5,
           filter = colorFilter,
           exposureEv = exposureEv,
+          useNightSight = isNightSightEngaged,
         )
       }
       return
@@ -1335,6 +1432,7 @@ fun CameraScreen(
     focusPointNormalized,
     colorFilter,
     exposureEv,
+    isNightSightEngaged,
     zoomLevel,
     lensFacing,
     mirrorFrontCamera,
@@ -1601,7 +1699,7 @@ fun CameraScreen(
     }
   }
 
-  fun captureHardwarePreviewFrame(extractPanoramaBand: Boolean = false): Bitmap? {
+  fun captureHardwarePreviewFrame(): Bitmap? {
     return try {
       val tv = activeTextureView
       val raw = if (tv != null && tv.isAvailable) tv.bitmap else null
@@ -1611,7 +1709,7 @@ fun CameraScreen(
           deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
           displayRotationDegrees = currentDisplayRotationDegrees(),
         )
-        val transformed = CameraEngine.transformCapturedPreviewBitmap(
+        CameraEngine.transformCapturedPreviewBitmap(
           rawBitmap = raw,
           textureTransformMatrix = tv.getTransform(null),
           zoom = residualZoom,
@@ -1619,11 +1717,6 @@ fun CameraScreen(
           mirrorFront = mirrorFrontCamera,
           outputRotationDegrees = captureRotationDegrees,
         )
-        if (extractPanoramaBand) {
-          CameraEngine.extractPanoramaBandFromFrame(transformed, panoramaOrientation)
-        } else {
-          transformed
-        }
       } else {
         null
       }
@@ -1702,489 +1795,36 @@ fun CameraScreen(
     return false
   }
 
-  fun resetPanoramaSweepState() {
-    isCapturingPanorama = false
-    panoramaCapturedFrames.clear()
-    panoramaPreviewThumbnails = emptyList()
-    panoramaSweepProgress = 0f
-    panoramaCapturedCount = 0
-    panoramaVerticalOffsetNorm = 0f
-    panoramaRollDegrees = 0f
-    panoramaPanDirectionSign = 0
-    panoramaTooFast = false
-    panoramaPanningBackward = false
-    hasPanoramaGyroSensor = false
-  }
-
-  fun appendPanoramaPreviewThumbnail(slice: Bitmap) {
-    try {
-      val maxDim = 112
-      val scale = maxDim.toFloat() / maxOf(slice.width, slice.height).toFloat().coerceAtLeast(1f)
-      val tw = (slice.width * scale).roundToInt().coerceAtLeast(16)
-      val th = (slice.height * scale).roundToInt().coerceAtLeast(16)
-      val thumb = Bitmap.createScaledBitmap(slice, tw, th, true).asImageBitmap()
-      panoramaPreviewThumbnails = (panoramaPreviewThumbnails + thumb).takeLast(panoramaSpan.targetSegments + 2)
-    } catch (_: Throwable) {
-      // Ignore thumbnail scaling failures
-    }
-  }
-
-  fun cancelPanoramaSweep() {
-    if (!isCapturingPanorama) return
-    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    resetPanoramaSweepState()
-    if (!isInspection) {
-      Toast.makeText(context, "Panorama discarded", Toast.LENGTH_SHORT).show()
-    }
-  }
-
-  fun finishPanoramaSweep() {
-    if (!isCapturingPanorama) return
-    isCapturingPanorama = false
-    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    showShutterFlash = true
-
-    val activeOrientation = panoramaOrientation
-    val activeTargetSegments = panoramaSpan.targetSegments
-    val activeFormat = photoFormat
-    val activeFilter = colorFilter
-    val activeExposureEv = exposureEv
-    val activeFlashMode = flashMode
-    val activeNightMode = nightMode
-    val activeLensFacing = lensFacing
-    val activeZoom = zoomLevel
-    val activeMirrorFront = mirrorFrontCamera
-    val capturedCountSnapshot = panoramaCapturedCount
-
-    // Capture final frame at the end of the sweep if distinct from the last keyframe
-    val finalSlice = captureHardwarePreviewFrame(extractPanoramaBand = true)
-    if (finalSlice != null) {
-      val lastSlice = panoramaCapturedFrames.lastOrNull()
-      if (lastSlice == null) {
-        panoramaCapturedFrames.add(finalSlice)
-      } else {
-        val prevEval = if (activeOrientation == CameraPanoramaOrientation.VERTICAL) {
-          CameraEngine.rotateBitmap90(lastSlice, clockwise = false)
-        } else {
-          lastSlice
-        }
-        val currEval = if (activeOrientation == CameraPanoramaOrientation.VERTICAL) {
-          CameraEngine.rotateBitmap90(finalSlice, clockwise = false)
-        } else {
-          finalSlice
-        }
-        val (shiftFrac, _, zeroMad) = CameraEngine.estimatePanoramaPairAlignment(prevEval, currEval)
-        if (zeroMad >= 2.2f && abs(shiftFrac) >= 0.08f) {
-          panoramaCapturedFrames.add(finalSlice)
-        }
-      }
-    }
-
-    val framesToStitch = panoramaCapturedFrames.toList()
-    val outputFile = CameraEngine.createTimestampedPhotoFile(
-      directory = cameraDirectory,
-      format = activeFormat,
-      subMode = CameraPhotoSubMode.PANORAMA,
-    )
-
-    resetPanoramaSweepState()
-
-    if (framesToStitch.isNotEmpty()) {
-      isStitchingPanorama = true
-      coroutineScope.launch {
-        val savedFromHardware = withContext(Dispatchers.Default) {
-          try {
-            val rawStitched = CameraEngine.stitchPanoramaBitmaps(
-              frames = framesToStitch,
-              options = PanoramaStitchOptions(
-                orientation = activeOrientation,
-                applyCylindricalWarp = true,
-                useOptimalSeam = true,
-                autoCropBorders = true,
-                maxOutputDimension = PANORAMA_MAX_OUTPUT_DIMENSION,
-              ),
-            )
-            val stitchedHardware = if (rawStitched != null) {
-              CameraEngine.applyPhotoEnhancementsToBitmap(
-                bitmap = rawStitched,
-                filter = activeFilter,
-                exposureEv = activeExposureEv,
-                flashMode = activeFlashMode,
-                subMode = CameraPhotoSubMode.PANORAMA,
-                nightMode = activeNightMode,
-              )
-            } else {
-              null
-            }
-            if (stitchedHardware != null && stitchedHardware.width > 16 && stitchedHardware.height > 16) {
-              val bos = ByteArrayOutputStream()
-              val fmt = if (activeFormat == CameraPhotoFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-              val compressed = stitchedHardware.compress(fmt, 92, bos)
-              if (compressed) {
-                val rawBytes = bos.toByteArray()
-                val finalBytes = if (activeFormat == CameraPhotoFormat.JPG) {
-                  CameraEngine.injectPanoramaXmpMetadata(
-                    jpegBytes = rawBytes,
-                    fullPanoWidth = stitchedHardware.width,
-                    fullPanoHeight = stitchedHardware.height,
-                  )
-                } else {
-                  rawBytes
-                }
-                withContext(Dispatchers.IO) {
-                  writePhotoBytesAndPublishToGallery(
-                    outputFile = outputFile,
-                    bytes = finalBytes,
-                    mimeType = activeFormat.mimeType,
-                  )
-                }
-              } else {
-                false
-              }
-            } else {
-              false
-            }
-          } catch (_: Throwable) {
-            false
-          }
-        }
-
-        if (!savedFromHardware) {
-          withContext(Dispatchers.IO) {
-            CameraEngine.captureSyntheticPanoramaFile(
-              outputFile = outputFile,
-              lensFacing = activeLensFacing,
-              filter = activeFilter,
-              zoom = activeZoom,
-              exposureEv = activeExposureEv,
-              mirrorFront = activeMirrorFront,
-              flashMode = activeFlashMode,
-              nightMode = activeNightMode,
-              segments = capturedCountSnapshot.coerceAtLeast(activeTargetSegments),
-            )
-            scanSavedMediaInGallery(outputFile, activeFormat.mimeType)
-          }
-        }
-
-        isStitchingPanorama = false
-        refreshTrigger++
-        if (!isInspection) {
-          Toast.makeText(context, "Saved panorama ${outputFile.name}", Toast.LENGTH_SHORT).show()
-        }
-      }
-    } else {
-      // Synchronous synthetic fallback when no hardware preview frames are available (e.g. tests/inspection)
-      CameraEngine.captureSyntheticPanoramaFile(
-        outputFile = outputFile,
-        lensFacing = activeLensFacing,
-        filter = activeFilter,
-        zoom = activeZoom,
-        exposureEv = activeExposureEv,
-        mirrorFront = activeMirrorFront,
-        flashMode = activeFlashMode,
-        nightMode = activeNightMode,
-        segments = capturedCountSnapshot.coerceAtLeast(activeTargetSegments),
-      )
-      if (activeFormat == CameraPhotoFormat.JPG && outputFile.exists()) {
-        try {
-          val rawBytes = outputFile.readBytes()
-          val withXmp = CameraEngine.injectPanoramaXmpMetadata(
-            jpegBytes = rawBytes,
-            fullPanoWidth = 1440,
-            fullPanoHeight = 480,
-          )
-          if (withXmp !== rawBytes) {
-            outputFile.writeBytes(withXmp)
-          }
-        } catch (_: Throwable) {}
-      }
-      scanSavedMediaInGallery(outputFile, activeFormat.mimeType)
-      refreshTrigger++
-      if (!isInspection) {
-        Toast.makeText(context, "Saved panorama ${outputFile.name}", Toast.LENGTH_SHORT).show()
-      }
-    }
-  }
-
-  fun startPanoramaSweep() {
-    if (isStitchingPanorama) return
-    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    resetPanoramaSweepState()
-    val firstSlice = captureHardwarePreviewFrame(extractPanoramaBand = true)
-    if (firstSlice != null) {
-      panoramaCapturedFrames.add(firstSlice)
-      appendPanoramaPreviewThumbnail(firstSlice)
-    }
-    val totalSegs = panoramaSpan.targetSegments.coerceAtLeast(2)
-    panoramaCapturedCount = 1
-    panoramaSweepProgress = 1f / totalSegs.toFloat()
-    isCapturingPanorama = true
-  }
-
-  // Cancel active panorama sweep if user switches away from Photo / Panorama sub-mode
-  LaunchedEffect(captureMode, photoSubMode) {
-    if (isCapturingPanorama && (captureMode != CameraCaptureMode.PHOTO || photoSubMode != CameraPhotoSubMode.PANORAMA)) {
-      resetPanoramaSweepState()
-    }
-  }
-
-  // Primary gyroscope sensor-fusion tracker while sweeping a panorama (signed sweep, orientation-aware, roll & speed warnings)
-  DisposableEffect(isCapturingPanorama, panoramaSpan, panoramaOrientation) {
-    if (!isCapturingPanorama || isInspection) {
-      hasPanoramaGyroSensor = false
-      return@DisposableEffect onDispose {}
-    }
-    val sensorManager = try {
-      context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    } catch (_: Throwable) {
-      null
-    }
-    val gyroSensor = try {
-      sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-    } catch (_: Throwable) {
-      null
-    }
-
-    hasPanoramaGyroSensor = sensorManager != null && gyroSensor != null
-    var lastTimestampNs = 0L
-    var motionState = PanoramaMotionState()
-    val targetSegs = panoramaSpan.targetSegments.coerceAtLeast(2)
-    val radiansPerSegment = panoramaSpan.radiansPerSegment
-
-    val sensorListener = object : SensorEventListener {
-      override fun onSensorChanged(event: SensorEvent?) {
-        val ev = event ?: return
-        if (ev.sensor?.type != Sensor.TYPE_GYROSCOPE || ev.values.size < 3) return
-        if (lastTimestampNs != 0L) {
-          val dtSec = ((ev.timestamp - lastTimestampNs) * 1e-9f).coerceIn(0f, 0.25f)
-          val displayRot = activeTextureView?.display?.rotation ?: Surface.ROTATION_0
-          val (pitchRate, yawRate, rollRate) = CameraEngine.remapGyroRatesForDisplayRotation(
-            rawX = ev.values[0],
-            rawY = ev.values[1],
-            rawZ = ev.values[2],
-            displayRotation = displayRot,
-          )
-          motionState = CameraEngine.stepPanoramaGyroMotion(
-            state = motionState,
-            pitchRate = pitchRate,
-            yawRate = yawRate,
-            rollRate = rollRate,
-            dtSec = dtSec,
-            orientation = panoramaOrientation,
-          )
-          panoramaVerticalOffsetNorm = motionState.verticalOffsetNorm
-          panoramaRollDegrees = motionState.rollDegrees
-          panoramaPanDirectionSign = motionState.panDirectionSign
-          panoramaTooFast = motionState.isMovingTooFast
-          panoramaPanningBackward = motionState.isPanningBackward
-
-          val targetCount = (1 + (motionState.maxForwardRad / radiansPerSegment).toInt())
-            .coerceIn(1, targetSegs)
-          val rawProgress = ((1f + (motionState.maxForwardRad / radiansPerSegment)) / targetSegs.toFloat())
-            .coerceIn(1f / targetSegs.toFloat(), 1f)
-          if (rawProgress > panoramaSweepProgress) {
-            panoramaSweepProgress = rawProgress
-          }
-          // Gate keyframe capture on forward progress and acceptable angular speed to avoid motion blur
-          if (targetCount > panoramaCapturedCount && !motionState.isPanningBackward && !motionState.isMovingTooFast) {
-            val nextSlice = captureHardwarePreviewFrame(extractPanoramaBand = true)
-            if (nextSlice != null) {
-              panoramaCapturedFrames.add(nextSlice)
-              appendPanoramaPreviewThumbnail(nextSlice)
-            }
-            panoramaCapturedCount = targetCount
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            if (panoramaCapturedCount >= targetSegs) {
-              finishPanoramaSweep()
-            }
-          }
-        }
-        lastTimestampNs = ev.timestamp
-      }
-
-      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-    }
-
-    if (sensorManager != null && gyroSensor != null) {
-      try {
-        sensorManager.registerListener(sensorListener, gyroSensor, SensorManager.SENSOR_DELAY_GAME)
-      } catch (_: Throwable) {
-        hasPanoramaGyroSensor = false
-      }
-    }
-
-    onDispose {
-      if (sensorManager != null) {
-        try {
-          sensorManager.unregisterListener(sensorListener)
-        } catch (_: Throwable) {}
-      }
-    }
-  }
-
-  // Optical frame-to-frame translation fallback ONLY when device has no gyroscope sensor
-  LaunchedEffect(isCapturingPanorama, activeTextureView, hasPanoramaGyroSensor, panoramaSpan, panoramaOrientation) {
-    if (!isCapturingPanorama || isInspection || hasPanoramaGyroSensor) {
-      return@LaunchedEffect
-    }
-    val targetSegs = panoramaSpan.targetSegments.coerceAtLeast(2)
-    while (isActive && isCapturingPanorama && !hasPanoramaGyroSensor) {
-      delay(130L)
-      if (!isCapturingPanorama) break
-      val candidate = captureHardwarePreviewFrame(extractPanoramaBand = true)
-      if (candidate != null) {
-        val lastKeyframe = panoramaCapturedFrames.lastOrNull()
-        if (lastKeyframe == null) {
-          panoramaCapturedFrames.add(candidate)
-          appendPanoramaPreviewThumbnail(candidate)
-        } else {
-          val (shiftFrac, dyFrac, zeroMad) = withContext(Dispatchers.Default) {
-            val prevEval = if (panoramaOrientation == CameraPanoramaOrientation.VERTICAL) {
-              CameraEngine.rotateBitmap90(lastKeyframe, clockwise = false)
-            } else {
-              lastKeyframe
-            }
-            val currEval = if (panoramaOrientation == CameraPanoramaOrientation.VERTICAL) {
-              CameraEngine.rotateBitmap90(candidate, clockwise = false)
-            } else {
-              candidate
-            }
-            CameraEngine.estimatePanoramaPairAlignment(prevEval, currEval)
-          }
-          panoramaVerticalOffsetNorm = (dyFrac * 4f).coerceIn(-1f, 1f)
-          if (panoramaPanDirectionSign == 0 && abs(shiftFrac) >= 0.08f) {
-            panoramaPanDirectionSign = if (shiftFrac < 0f) -1 else 1
-          }
-          val absShift = abs(shiftFrac)
-          val stepThreshold = 0.22f
-          val partialSegment = (absShift / stepThreshold).coerceIn(0f, 1f)
-          val opticalProgress = ((panoramaCapturedCount.toFloat() + partialSegment * 0.85f) / targetSegs.toFloat())
-            .coerceIn(panoramaSweepProgress, 1f)
-          panoramaSweepProgress = opticalProgress
-
-          if (zeroMad >= 2.8f && absShift >= stepThreshold) {
-            panoramaCapturedFrames.add(candidate)
-            appendPanoramaPreviewThumbnail(candidate)
-            panoramaCapturedCount = (panoramaCapturedCount + 1).coerceAtMost(targetSegs)
-            panoramaSweepProgress = (panoramaCapturedCount.toFloat() / targetSegs.toFloat()).coerceIn(0f, 1f)
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            if (panoramaCapturedCount >= targetSegs) {
-              finishPanoramaSweep()
-              break
-            }
-          }
-        }
-      }
-    }
-  }
-
   fun performPhotoCapture() {
-    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    showShutterFlash = true
-
-    val activeSubMode = if (captureMode == CameraCaptureMode.PHOTO) {
-      photoSubMode
-    } else {
-      CameraPhotoSubMode.STANDARD
-    }
+    if (isCapturingPhoto) return
 
     val captureOrientationDegrees = CameraEngine.computePreviewCaptureRotationDegrees(
       deviceOrientationDegrees = effectiveDeviceOrientationDegrees,
       displayRotationDegrees = currentDisplayRotationDegrees(),
     )
-
-    // 1. Burst sub-mode: capture a rapid 3-frame continuous burst sequence
-    if (activeSubMode == CameraPhotoSubMode.BURST) {
-      val burstFiles = CameraEngine.createTimestampedBurstPhotoFiles(
-        directory = cameraDirectory,
-        format = photoFormat,
-        burstCount = 3,
-      )
-      val evSteps = listOf(-0.2f, 0.0f, 0.25f)
-      burstFiles.forEachIndexed { idx, file ->
-        val frameEv = (exposureEv + evSteps.getOrElse(idx) { 0f })
-          .coerceIn(MIN_CAMERA_EXPOSURE_EV, MAX_CAMERA_EXPOSURE_EV)
-        CameraEngine.captureSyntheticPhotoFile(
-          outputFile = file,
-          lensFacing = lensFacing,
-          aspectRatio = aspectRatio,
-          filter = colorFilter,
-          zoom = zoomLevel,
-          exposureEv = frameEv,
-          mirrorFront = mirrorFrontCamera,
-          flashMode = flashMode,
-          subMode = CameraPhotoSubMode.BURST,
-          nightMode = nightMode,
-          orientationDegrees = captureOrientationDegrees,
-        )
-        scanSavedMediaInGallery(file, photoFormat.mimeType)
-      }
-      refreshTrigger++
-      if (!isInspection && burstFiles.isNotEmpty()) {
-        Toast.makeText(
-          context,
-          "Saved ${burstFiles.size}-shot burst (${burstFiles.first().name})",
-          Toast.LENGTH_SHORT,
-        ).show()
-      }
-      return
-    }
-
     val outputFile = CameraEngine.createTimestampedPhotoFile(
       directory = cameraDirectory,
       format = photoFormat,
-      subMode = activeSubMode,
     )
 
-    // Try capturing from live hardware TextureView if available and rendering frames
-    val hwBitmap = try {
-      val baseFrame = captureHardwarePreviewFrame(
-        extractPanoramaBand = activeSubMode == CameraPhotoSubMode.PANORAMA,
+    val stillController = activeStillController
+    val tv = activeTextureView
+    val hasLiveHardware = !isInspection && (stillController != null || (tv != null && tv.isAvailable))
+    val useFillLight = hasLiveHardware && !isRecordingVideo && willUseFrontScreenFillLight
+    val useNightForShot = isNightModeSupportedInMode && !useFillLight && (
+      nightMode == CameraNightMode.ON ||
+        (nightMode == CameraNightMode.AUTO && (
+          isLowLightDetected ||
+            (!hasLiveHardware && CameraEngine.shouldApplyNightSight(nightMode, exposureEv, flashMode))
+          ))
       )
-      if (baseFrame != null) {
-        val rawProcessed = when (activeSubMode) {
-          CameraPhotoSubMode.PANORAMA -> {
-            CameraEngine.stitchPanoramaBitmaps(listOf(baseFrame)) ?: baseFrame
-          }
-          else -> baseFrame
-        }
-        CameraEngine.applyPhotoEnhancementsToBitmap(
-          bitmap = rawProcessed,
-          filter = colorFilter,
-          exposureEv = exposureEv,
-          flashMode = flashMode,
-          subMode = activeSubMode,
-          nightMode = nightMode,
-        )
-      } else {
-        null
-      }
-    } catch (_: Throwable) {
-      null
-    }
 
-    var savedFromHardware = false
-    if (hwBitmap != null && hwBitmap.width > 16 && hwBitmap.height > 16) {
-      savedFromHardware = try {
-        val bos = ByteArrayOutputStream()
-        val fmt = if (photoFormat == CameraPhotoFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-        val compressed = hwBitmap.compress(fmt, 92, bos)
-        val bytes = bos.toByteArray()
-        if (compressed) {
-          writePhotoBytesAndPublishToGallery(
-            outputFile = outputFile,
-            bytes = bytes,
-            mimeType = photoFormat.mimeType,
-          )
-        } else {
-          false
-        }
-      } catch (_: Throwable) {
-        false
+    // Fast synchronous synthetic capture when no live hardware stream is active (e.g. headless/UI tests)
+    if (!hasLiveHardware) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      if (!useNightForShot) {
+        showShutterFlash = true
       }
-    }
-
-    if (!savedFromHardware) {
       CameraEngine.captureSyntheticPhotoFile(
         outputFile = outputFile,
         lensFacing = lensFacing,
@@ -2194,16 +1834,171 @@ fun CameraScreen(
         exposureEv = exposureEv,
         mirrorFront = mirrorFrontCamera,
         flashMode = flashMode,
-        subMode = activeSubMode,
-        nightMode = nightMode,
+        nightMode = if (useNightForShot) CameraNightMode.ON else CameraNightMode.OFF,
         orientationDegrees = captureOrientationDegrees,
       )
       scanSavedMediaInGallery(outputFile, photoFormat.mimeType)
+      refreshTrigger++
+      if (!isInspection) {
+        Toast.makeText(context, "Saved ${outputFile.name}", Toast.LENGTH_SHORT).show()
+      }
+      return
     }
 
-    refreshTrigger++
-    if (!isInspection) {
-      Toast.makeText(context, "Saved ${outputFile.name}", Toast.LENGTH_SHORT).show()
+    // Live hardware capture choreography (Multi-frame Night Sight / OEM EXTENSION_NIGHT / Screen Fill-Light / High-res Still)
+    val capturedPlan = activeNightBurstPlan
+    val capturedResidualZoom = computeActiveResidualZoom()
+    val capturedAspectRatio = aspectRatio
+    val capturedFilter = colorFilter
+    val capturedEv = exposureEv
+    val capturedFlash = flashMode
+    val capturedNightMode = nightMode
+    val capturedHasHwFlash = selectedCamera.hasFlash
+    val capturedMirrorFront = mirrorFrontCamera
+    val capturedFormat = photoFormat
+    val capturedTelemetry = effectiveNightTelemetry
+    val capturedDeviceOrient = effectiveDeviceOrientationDegrees
+    val capturedDisplayRot = currentDisplayRotationDegrees()
+
+    isCapturingPhoto = true
+    if (useNightForShot && !isRecordingVideo) {
+      // Dark-adapted shutter start: gentle tick + animated shutter progress ring instead of blinding white flash
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+      isCapturingNightPhoto = true
+      nightCaptureProgress = 0.08f
+    } else if (!useFillLight) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      showShutterFlash = true
+    } else {
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    coroutineScope.launch {
+      val hostActivity = if (useFillLight) context.findHostActivity() else null
+      val previousScreenBrightness = hostActivity?.window?.attributes?.screenBrightness
+      try {
+        if (useFillLight) {
+          showScreenFillLightOverlay = true
+          if (hostActivity != null) {
+            try {
+              val lp = hostActivity.window.attributes
+              lp.screenBrightness = 1.0f
+              hostActivity.window.attributes = lp
+            } catch (_: Throwable) {}
+          }
+          // Allow panel luminance & front camera auto-exposure to converge on illuminated face
+          delay(220L)
+        }
+
+        val hwBitmap: Bitmap? = if (stillController != null && !isRecordingVideo) {
+          stillController.capturePhoto(
+            useNightSight = useNightForShot,
+            burstPlan = capturedPlan,
+            aspectRatio = capturedAspectRatio,
+            residualZoom = capturedResidualZoom,
+            deviceOrientationDegrees = capturedDeviceOrient,
+            displayRotationDegrees = capturedDisplayRot,
+            mirrorFront = capturedMirrorFront,
+            filter = capturedFilter,
+            exposureEv = capturedEv,
+            onProgress = { p ->
+              nightCaptureProgress = p.coerceIn(0.08f, 1.0f)
+            },
+          )
+        } else {
+          null
+        } ?: run {
+          val previewFrame = captureHardwarePreviewFrame()
+          if (previewFrame != null) {
+            if (useNightForShot) nightCaptureProgress = 0.72f
+            withContext(Dispatchers.Default) {
+              CameraEngine.applyPhotoEnhancementsToBitmap(
+                bitmap = previewFrame,
+                filter = capturedFilter,
+                exposureEv = capturedEv,
+                flashMode = capturedFlash,
+                nightMode = if (useNightForShot) CameraNightMode.ON else capturedNightMode,
+                hasHardwareFlash = capturedHasHwFlash,
+                telemetry = capturedTelemetry,
+                screenFillLightActive = useFillLight,
+              )
+            }
+          } else {
+            null
+          }
+        }
+
+        if (useNightForShot || useFillLight) {
+          nightCaptureProgress = 1.0f
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+
+        val savedFromHardware = if (hwBitmap != null && hwBitmap.width > 16 && hwBitmap.height > 16) {
+          withContext(Dispatchers.IO) {
+            try {
+              val bos = ByteArrayOutputStream()
+              val fmt = if (capturedFormat == CameraPhotoFormat.PNG) {
+                Bitmap.CompressFormat.PNG
+              } else {
+                Bitmap.CompressFormat.JPEG
+              }
+              val compressed = hwBitmap.compress(fmt, 92, bos)
+              val bytes = bos.toByteArray()
+              if (compressed) {
+                writePhotoBytesAndPublishToGallery(
+                  outputFile = outputFile,
+                  bytes = bytes,
+                  mimeType = capturedFormat.mimeType,
+                )
+              } else {
+                false
+              }
+            } catch (_: Throwable) {
+              false
+            }
+          }
+        } else {
+          false
+        }
+
+        if (!savedFromHardware) {
+          withContext(Dispatchers.IO) {
+            CameraEngine.captureSyntheticPhotoFile(
+              outputFile = outputFile,
+              lensFacing = lensFacing,
+              aspectRatio = capturedAspectRatio,
+              filter = capturedFilter,
+              zoom = zoomLevel,
+              exposureEv = capturedEv,
+              mirrorFront = capturedMirrorFront,
+              flashMode = capturedFlash,
+              nightMode = if (useNightForShot) CameraNightMode.ON else CameraNightMode.OFF,
+              orientationDegrees = captureOrientationDegrees,
+            )
+            scanSavedMediaInGallery(outputFile, capturedFormat.mimeType)
+          }
+        }
+
+        refreshTrigger++
+        if (!isInspection) {
+          Toast.makeText(context, "Saved ${outputFile.name}", Toast.LENGTH_SHORT).show()
+        }
+      } finally {
+        if (useFillLight) {
+          showScreenFillLightOverlay = false
+          if (hostActivity != null) {
+            try {
+              val lp = hostActivity.window.attributes
+              lp.screenBrightness = previousScreenBrightness
+                ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+              hostActivity.window.attributes = lp
+            } catch (_: Throwable) {}
+          }
+        }
+        isCapturingNightPhoto = false
+        nightCaptureProgress = 0f
+        isCapturingPhoto = false
+      }
     }
   }
 
@@ -2316,26 +2111,6 @@ fun CameraScreen(
           }
         } else {
           startVideoRecording()
-        }
-      }
-    } else if (captureMode == CameraCaptureMode.PHOTO && photoSubMode == CameraPhotoSubMode.PANORAMA) {
-      if (isCapturingPanorama) {
-        finishPanoramaSweep()
-      } else {
-        if (timerDuration.seconds > 0) {
-          coroutineScope.launch {
-            var remaining = timerDuration.seconds
-            while (remaining > 0) {
-              countdownSecondsRemaining = remaining
-              delay(1000L)
-              if (countdownSecondsRemaining == 0) return@launch
-              remaining--
-            }
-            countdownSecondsRemaining = 0
-            startPanoramaSweep()
-          }
-        } else {
-          startPanoramaSweep()
         }
       }
     } else {
@@ -2488,11 +2263,13 @@ fun CameraScreen(
             flashMode = flashMode,
             mirrorFront = mirrorFrontCamera,
             captureMode = captureMode,
+            isNightSightEngaged = isNightSightEngaged,
             focusTarget = activeFocusTarget,
-            lockAeAwb = isCapturingPanorama,
             onTextureViewReady = { tv -> activeTextureView = tv },
             onHardwareZoomChanged = { hwZoom -> activeHardwareZoom = hwZoom },
             onVideoControllerReady = { controller -> activeVideoController = controller },
+            onStillControllerReady = { controller -> activeStillController = controller },
+            onNightTelemetryUpdated = { telemetry -> hardwareNightTelemetry = telemetry },
             latestAnalysisBitmapRef = latestBackgroundAnalysisBitmapRef,
             modifier = Modifier.fillMaxSize(),
           )
@@ -2544,44 +2321,6 @@ fun CameraScreen(
           )
         }
 
-        // Photo Mode Panorama Reticle Overlay
-        if (captureMode == CameraCaptureMode.PHOTO && photoSubMode == CameraPhotoSubMode.PANORAMA) {
-          val frameTopInScreen = (containerH - frameH) / 2
-          val topOverlayHeight = with(density) { topOverlayHeightPx.toDp() }
-          val reticleTopInset = (topOverlayHeight + 24.dp - frameTopInScreen).coerceAtLeast(24.dp)
-          PanoramaReticleOverlayCanvas(
-            isCapturingPanorama = isCapturingPanorama,
-            isStitchingPanorama = isStitchingPanorama,
-            sweepProgress = panoramaSweepProgress,
-            capturedSegments = panoramaCapturedCount,
-            targetSegments = panoramaSpan.targetSegments,
-            verticalOffsetNorm = panoramaVerticalOffsetNorm,
-            rollDegrees = panoramaRollDegrees,
-            panDirectionSign = panoramaPanDirectionSign,
-            orientation = panoramaOrientation,
-            span = panoramaSpan,
-            isMovingTooFast = panoramaTooFast,
-            isPanningBackward = panoramaPanningBackward,
-            previewThumbnails = panoramaPreviewThumbnails,
-            onSelectSpan = { nextSpan ->
-              panoramaSpan = nextSpan
-              prefs?.edit()?.putString(PREF_KEY_CAMERA_PANORAMA_SPAN, nextSpan.name)?.apply()
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            },
-            onToggleOrientation = {
-              val nextOrient = panoramaOrientation.toggle()
-              panoramaOrientation = nextOrient
-              prefs?.edit()?.putString(PREF_KEY_CAMERA_PANORAMA_ORIENTATION, nextOrient.name)?.apply()
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            },
-            onCancelSweep = { cancelPanoramaSweep() },
-            topInset = reticleTopInset,
-            modifier = Modifier
-              .fillMaxSize()
-              .testTag("camera_panorama_reticle_overlay"),
-          )
-        }
-
         // Composition Grid Overlay (3x3, Golden Ratio, or Crosshair)
         if (gridOverlay != CameraGridOverlay.NONE) {
           ViewfinderGridOverlayCanvas(
@@ -2616,7 +2355,7 @@ fun CameraScreen(
           }
         }
 
-        // Shutter Flash Overlay
+        // Shutter Flash Overlay (suppressed during dark-adapted Night Sight captures)
         if (showShutterFlash) {
           Box(
             modifier = Modifier
@@ -2625,6 +2364,23 @@ fun CameraScreen(
           )
         }
       }
+    }
+
+    // Warm Front-Camera Screen Fill-Light Overlay (illuminates flashless front cameras before shutter read)
+    if (showScreenFillLightOverlay) {
+      val brightSchemeBase = if (MaterialTheme.colorScheme.surface.red > MaterialTheme.colorScheme.onSurface.red) {
+        MaterialTheme.colorScheme.surface
+      } else {
+        MaterialTheme.colorScheme.onSurface
+      }
+      val warmFillLightColor = lerp(brightSchemeBase, MaterialTheme.colorScheme.tertiaryContainer, 0.22f)
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .zIndex(2f)
+          .background(warmFillLightColor.copy(alpha = 0.94f))
+          .testTag("camera_screen_fill_light_overlay"),
+      )
     }
 
     // Transparent Autofocus Reticle & Color Pill Overlay (rendered without elevating the opaque viewfinder stage above camera controls)
@@ -2646,6 +2402,7 @@ fun CameraScreen(
         lensFacing = lensFacing,
         colorFilter = colorFilter,
         exposureEv = exposureEv,
+        useNightSight = isNightSightEngaged,
         iconRotationDegreesProvider = { iconRotationDegrees },
         onOpenColorInColorsTool = { hex -> openColorInColorsTool(hex) },
       )
@@ -2919,9 +2676,8 @@ fun CameraScreen(
               Text(
                 text = buildString {
                   append(selectedCamera.shortLabel)
-                  if (captureMode == CameraCaptureMode.PHOTO && photoSubMode != CameraPhotoSubMode.STANDARD) {
-                    append(" • ")
-                    append(photoSubMode.shortLabel)
+                  if (isNightSightEngaged) {
+                    append(" • Night")
                   }
                   if (colorFilter != CameraColorFilter.NONE) {
                     append(" • ")
@@ -2969,6 +2725,44 @@ fun CameraScreen(
         .testTag("camera_bottom_overlay"),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+      // Dark-adapted Night Sight "Hold steady..." guidance pill during multi-frame burst integration
+      AnimatedVisibility(
+        visible = isCapturingNightPhoto,
+        enter = fadeIn(tween(140)) + expandVertically(),
+        exit = fadeOut(tween(140)) + shrinkVertically(),
+      ) {
+        val holdPillShape = if (currentHexagonIconButtons()) HorizontalHexagonShape else RoundedCornerShape(20.dp)
+        Surface(
+          shape = holdPillShape,
+          color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)),
+          modifier = Modifier
+            .padding(bottom = 8.dp)
+            .testTag("camera_night_hold_steady_pill"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.NightsStay,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.tertiary,
+              modifier = Modifier
+                .size(14.dp)
+                .graphicsLayer { rotationZ = iconRotationDegrees },
+            )
+            Text(
+              text = "Hold steady • ${activeNightBurstPlan.formattedDurationLabel}",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+      }
+
       // Floating Night Mode Icon Button (left) + Detected System Cameras Pill Selector Bar (center) + Zoom Toggle Button (right)
       Row(
         modifier = Modifier
@@ -2979,47 +2773,69 @@ fun CameraScreen(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        val nightContainerColor by animateColorAsState(
-          targetValue = when (nightMode) {
-            CameraNightMode.ON -> MaterialTheme.colorScheme.primaryContainer
-            CameraNightMode.AUTO -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f)
-            CameraNightMode.OFF -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-          },
-          label = "NightModeButtonContainerColor",
-        )
-        val nightContentColor by animateColorAsState(
-          targetValue = when (nightMode) {
-            CameraNightMode.ON -> MaterialTheme.colorScheme.onPrimaryContainer
-            CameraNightMode.AUTO -> MaterialTheme.colorScheme.onSecondaryContainer
-            CameraNightMode.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
-          },
-          label = "NightModeButtonContentColor",
-        )
-
-        Surface(
-          shape = CircleShape,
-          color = nightContainerColor,
-          modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .clickable(enabled = !isCountingDown) {
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              updateNightMode(nightMode.next())
-            }
-            .testTag("camera_night_mode_button")
-            .semantics {
-              contentDescription = nightMode.displayName
+        if (isNightModeSupportedInMode) {
+          val nightContainerColor by animateColorAsState(
+            targetValue = when {
+              nightMode == CameraNightMode.ON -> MaterialTheme.colorScheme.primaryContainer
+              nightMode == CameraNightMode.AUTO && isNightSightEngaged -> MaterialTheme.colorScheme.tertiaryContainer
+              nightMode == CameraNightMode.AUTO -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
+              else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
             },
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.Default.NightsStay,
-              contentDescription = null,
-              tint = nightContentColor,
-              modifier = Modifier
-                .size(20.dp)
-                .graphicsLayer { rotationZ = iconRotationDegrees },
-            )
+            label = "NightModeButtonContainerColor",
+          )
+          val nightContentColor by animateColorAsState(
+            targetValue = when {
+              nightMode == CameraNightMode.ON -> MaterialTheme.colorScheme.onPrimaryContainer
+              nightMode == CameraNightMode.AUTO && isNightSightEngaged -> MaterialTheme.colorScheme.onTertiaryContainer
+              nightMode == CameraNightMode.AUTO -> MaterialTheme.colorScheme.onSurface
+              else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            label = "NightModeButtonContentColor",
+          )
+
+          Surface(
+            shape = CircleShape,
+            color = nightContainerColor,
+            modifier = Modifier
+              .size(38.dp)
+              .clip(CircleShape)
+              .clickable(enabled = !isCountingDown && !isCapturingNightPhoto) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                updateNightMode(nightMode.next())
+              }
+              .testTag("camera_night_mode_button")
+              .semantics {
+                contentDescription = nightMode.displayName
+              },
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
+            ) {
+              Icon(
+                imageVector = if (nightMode == CameraNightMode.OFF) {
+                  Icons.Default.BedtimeOff
+                } else {
+                  Icons.Default.NightsStay
+                },
+                contentDescription = null,
+                tint = nightContentColor,
+                modifier = Modifier.size(20.dp),
+              )
+              if (nightMode == CameraNightMode.AUTO) {
+                Text(
+                  text = "A",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.ExtraBold,
+                  color = nightContentColor,
+                  modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 5.dp, bottom = 3.dp)
+                    .clearAndSetSemantics {}
+                    .testTag("camera_night_mode_auto_badge"),
+                )
+              }
+            }
           }
         }
 
@@ -3050,7 +2866,7 @@ fun CameraScreen(
           activeFacingCameras.forEach { camera ->
             val isSelected = camera.cameraId == selectedCamera.cameraId
             val canSelectLens = !isCountingDown && (
-              (!isRecordingVideo && !isCapturingPanorama) ||
+              !isRecordingVideo ||
                 CameraEngine.usesSameCaptureSession(selectedCamera, camera, systemCameras)
               )
             Surface(
@@ -3508,56 +3324,6 @@ fun CameraScreen(
             }
           }
 
-          // Photo Mode Slide-Up Navigation Pill Bar (Standard / Panorama / HDR / Burst)
-          AnimatedVisibility(
-            visible = !showZoomSlider && captureMode == CameraCaptureMode.PHOTO,
-            enter = slideInVertically(initialOffsetY = { it / 2 }) + expandVertically() + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it / 2 }) + shrinkVertically() + fadeOut(),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .testTag("photo_controls_bar"),
-              horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              CameraPhotoSubMode.entries.forEach { subModeOption ->
-                val selected = subModeOption == photoSubMode
-                FilterChip(
-                  selected = selected,
-                  onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    updatePhotoSubMode(subModeOption)
-                  },
-                  label = {
-                    Text(
-                      text = subModeOption.shortLabel,
-                      style = MaterialTheme.typography.labelMedium,
-                      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    )
-                  },
-                  leadingIcon = {
-                    Icon(
-                      imageVector = when (subModeOption) {
-                        CameraPhotoSubMode.STANDARD -> Icons.Default.PhotoCamera
-                        CameraPhotoSubMode.PANORAMA -> Icons.Default.PanoramaHorizontal
-                        CameraPhotoSubMode.HDR -> Icons.Default.HdrOn
-                        CameraPhotoSubMode.BURST -> Icons.Default.BurstMode
-                      },
-                      contentDescription = null,
-                      modifier = Modifier
-                        .size(16.dp)
-                        .graphicsLayer { rotationZ = iconRotationDegrees },
-                    )
-                  },
-                  shape = RoundedCornerShape(20.dp),
-                  modifier = Modifier.testTag("photo_sub_mode_${subModeOption.name}"),
-                )
-              }
-            }
-          }
-
           // Smooth Zoom Scroll Bar (replaces the active camera mode tool selector bar when selected)
           val hexagonEnabled = currentHexagonIconButtons()
           val opticalStopZooms = remember(activeFacingAutoZoomCameras, selectedCamera) {
@@ -3677,7 +3443,7 @@ fun CameraScreen(
                     },
                     modifier = Modifier
                       .clip(modeTabShape)
-                      .clickable(enabled = !isRecordingVideo && !isCapturingPanorama && !isCountingDown) {
+                      .clickable(enabled = !isRecordingVideo && !isCountingDown) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         showFiltersBar = false
                         showAdjustmentsPanel = false
@@ -3849,7 +3615,7 @@ fun CameraScreen(
 
             val outerRingColor by animateColorAsState(
               targetValue = when {
-                isRecordingVideo || isCapturingPanorama -> MaterialTheme.colorScheme.error
+                isRecordingVideo -> MaterialTheme.colorScheme.error
                 captureMode == CameraCaptureMode.VIDEO -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
                 captureMode == CameraCaptureMode.SCANNER ||
                   captureMode == CameraCaptureMode.NOTE ||
@@ -3862,7 +3628,7 @@ fun CameraScreen(
 
             val innerCircleColor by animateColorAsState(
               targetValue = when {
-                isRecordingVideo || isCapturingPanorama -> MaterialTheme.colorScheme.error
+                isRecordingVideo -> MaterialTheme.colorScheme.error
                 captureMode == CameraCaptureMode.VIDEO -> MaterialTheme.colorScheme.error
                 captureMode == CameraCaptureMode.SCANNER ||
                   captureMode == CameraCaptureMode.NOTE ||
@@ -3874,24 +3640,30 @@ fun CameraScreen(
               label = "InnerShutterColor",
             )
 
+            val animatedNightProgress by animateFloatAsState(
+              targetValue = if (isCapturingNightPhoto) nightCaptureProgress.coerceIn(0f, 1f) else 0f,
+              animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+              label = "NightShutterProgressArc",
+            )
+            val nightProgressArcColor = MaterialTheme.colorScheme.tertiary
+
             Box(
               modifier = Modifier
                 .size(76.dp)
-                .scale(if (isRecordingVideo || isCapturingPanorama) recordPulseScale else 1f)
+                .scale(if (isRecordingVideo) recordPulseScale else 1f)
                 .clip(CircleShape)
-                .border(3.dp, outerRingColor, CircleShape)
-                .clickable { triggerShutterAction() }
-                .padding(6.dp)
+                .border(
+                  width = 3.dp,
+                  color = if (isCapturingNightPhoto) outerRingColor.copy(alpha = 0.32f) else outerRingColor,
+                  shape = CircleShape,
+                )
+                .clickable(enabled = !isCapturingPhoto) { triggerShutterAction() }
                 .testTag("camera_shutter_button")
                 .semantics {
                   contentDescription = when {
                     isCountingDown -> "Cancel timer"
                     captureMode == CameraCaptureMode.VIDEO && isRecordingVideo -> "Stop video recording"
                     captureMode == CameraCaptureMode.VIDEO -> "Start video recording"
-                    captureMode == CameraCaptureMode.PHOTO && photoSubMode == CameraPhotoSubMode.PANORAMA && isCapturingPanorama ->
-                      "Finish panorama capture"
-                    captureMode == CameraCaptureMode.PHOTO && photoSubMode == CameraPhotoSubMode.PANORAMA ->
-                      "Start panorama sweep"
                     captureMode == CameraCaptureMode.SCANNER -> "Scan QR code or barcode"
                     captureMode == CameraCaptureMode.NOTE -> "Scan document to note"
                     captureMode == CameraCaptureMode.VISION -> "Capture photo and analyze with ML Kit Vision"
@@ -3900,24 +3672,37 @@ fun CameraScreen(
                 },
               contentAlignment = Alignment.Center,
             ) {
+              if (isCapturingNightPhoto) {
+                Canvas(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .padding(1.5.dp)
+                    .testTag("camera_night_shutter_progress"),
+                ) {
+                  drawArc(
+                    color = nightProgressArcColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * animatedNightProgress.coerceIn(0.05f, 1f),
+                    useCenter = false,
+                    style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round),
+                  )
+                }
+              }
+
               Surface(
-                shape = if (isRecordingVideo || isCapturingPanorama) RoundedCornerShape(10.dp) else CircleShape,
+                shape = if (isRecordingVideo) RoundedCornerShape(10.dp) else CircleShape,
                 color = innerCircleColor,
-                modifier = Modifier.size(if (isRecordingVideo || isCapturingPanorama) 32.dp else 60.dp),
+                modifier = Modifier.size(if (isRecordingVideo) 32.dp else 60.dp),
               ) {
                 Box(
                   contentAlignment = Alignment.Center,
                   modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
                 ) {
                   AnimatedContent(
-                    targetState = Pair(
-                      Triple(captureMode, isRecordingVideo || isCapturingPanorama, isCountingDown),
-                      photoSubMode,
-                    ),
+                    targetState = Triple(captureMode, isRecordingVideo, isCountingDown),
                     transitionSpec = { (fadeIn() + scaleIn()).togetherWith(fadeOut() + scaleOut()) },
                     label = "ShutterIconAnim",
-                  ) { (stateTriple, activePhotoSubMode) ->
-                    val (mode, recording, counting) = stateTriple
+                  ) { (mode, recording, counting) ->
                     when {
                       counting -> Icon(
                         imageVector = Icons.Default.Close,
@@ -3962,16 +3747,7 @@ fun CameraScreen(
                           .testTag("camera_shutter_vision_icon"),
                       )
                       else -> Icon(
-                        imageVector = when (activePhotoSubMode) {
-                          CameraPhotoSubMode.PANORAMA -> if (panoramaOrientation == CameraPanoramaOrientation.VERTICAL) {
-                            Icons.Default.PanoramaVertical
-                          } else {
-                            Icons.Default.PanoramaHorizontal
-                          }
-                          CameraPhotoSubMode.HDR -> Icons.Default.HdrOn
-                          CameraPhotoSubMode.BURST -> Icons.Default.BurstMode
-                          CameraPhotoSubMode.STANDARD -> Icons.Default.Camera
-                        },
+                        imageVector = Icons.Default.Camera,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier
@@ -4300,6 +4076,21 @@ private interface CameraHardwareVideoController {
   fun stopRecording(): Boolean
 }
 
+private interface CameraHardwareStillController {
+  suspend fun capturePhoto(
+    useNightSight: Boolean,
+    burstPlan: CameraNightBurstPlan,
+    aspectRatio: CameraAspectRatio,
+    residualZoom: Float,
+    deviceOrientationDegrees: Int,
+    displayRotationDegrees: Int,
+    mirrorFront: Boolean,
+    filter: CameraColorFilter,
+    exposureEv: Float,
+    onProgress: (Float) -> Unit,
+  ): Bitmap?
+}
+
 /**
  * Hardware Camera2 live preview backed by a [TextureView].
  * Safely initializes the requested [selectedCamera] (including top-level camera IDs and
@@ -4320,11 +4111,13 @@ private fun HardwareCamera2Preview(
   flashMode: CameraFlashMode,
   mirrorFront: Boolean,
   captureMode: CameraCaptureMode,
+  isNightSightEngaged: Boolean = false,
   focusTarget: CameraSmartFocusTarget?,
-  lockAeAwb: Boolean = false,
   onTextureViewReady: (TextureView?) -> Unit,
   onHardwareZoomChanged: (Float) -> Unit = {},
   onVideoControllerReady: (CameraHardwareVideoController?) -> Unit = {},
+  onStillControllerReady: (CameraHardwareStillController?) -> Unit = {},
+  onNightTelemetryUpdated: (CameraNightTelemetry) -> Unit = {},
   onPreviewFrameUpdated: (() -> Unit)? = null,
   latestAnalysisBitmapRef: java.util.concurrent.atomic.AtomicReference<Bitmap?>? = null,
   modifier: Modifier = Modifier,
@@ -4334,15 +4127,22 @@ private fun HardwareCamera2Preview(
   val currentOnTextureViewReady by rememberUpdatedState(onTextureViewReady)
   val currentOnHardwareZoomChanged by rememberUpdatedState(onHardwareZoomChanged)
   val currentOnVideoControllerReady by rememberUpdatedState(onVideoControllerReady)
+  val currentOnStillControllerReady by rememberUpdatedState(onStillControllerReady)
+  val currentOnNightTelemetryUpdated by rememberUpdatedState(onNightTelemetryUpdated)
   val currentOnPreviewFrameUpdated by rememberUpdatedState(onPreviewFrameUpdated)
   val currentZoomLevel by rememberUpdatedState(zoomLevel)
   val currentMinZoom by rememberUpdatedState(minZoom)
   val currentMaxZoom by rememberUpdatedState(maxZoom)
+  val currentExposureEv by rememberUpdatedState(exposureEv)
+  val currentCaptureMode by rememberUpdatedState(captureMode)
+  val currentIsNightSightEngaged by rememberUpdatedState(isNightSightEngaged)
+  val currentFocusTarget by rememberUpdatedState(focusTarget)
   val currentSessionTarget by rememberUpdatedState(sessionTarget)
   val currentLensFacing by rememberUpdatedState(lensFacing)
   var cameraDevice by remember { mutableStateOf<CameraDevice?>(null) }
   var captureSession by remember { mutableStateOf<CameraCaptureSession?>(null) }
   var previewBuilder by remember { mutableStateOf<CaptureRequest.Builder?>(null) }
+  var activePreviewCaptureCallback by remember { mutableStateOf<CameraCaptureSession.CaptureCallback?>(null) }
   var activeCharacteristics by remember { mutableStateOf<CameraCharacteristics?>(null) }
   var activePreviewSize by remember { mutableStateOf(Pair(1440, 1080)) }
   var activeSensorOrientation by remember { mutableIntStateOf(90) }
@@ -4418,6 +4218,35 @@ private fun HardwareCamera2Preview(
     return Triple(sensorTargetZoom, hwZoomApplied, usedControlZoomRatio)
   }
 
+  fun applyAeFpsRangeToBuilder(
+    reqBuilder: CaptureRequest.Builder,
+    chars: CameraCharacteristics?,
+    mode: CameraCaptureMode,
+    nightEngaged: Boolean,
+  ) {
+    if (chars == null) return
+    val fpsRanges: Array<Range<Int>>? = try {
+      chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+    } catch (_: Throwable) {
+      null
+    }
+    if (fpsRanges.isNullOrEmpty()) return
+    val pairs = fpsRanges.map { Pair(it.lower, it.upper) }
+    val selected = if (mode == CameraCaptureMode.VIDEO) {
+      CameraEngine.selectLowLightVideoAeFpsRange(pairs, nightEngaged = nightEngaged)
+    } else if (nightEngaged && (mode == CameraCaptureMode.PHOTO || mode == CameraCaptureMode.VISION)) {
+      // Allow preview AE to integrate down to 12-15 fps in dark rooms so viewfinder & burst converge cleanly
+      CameraEngine.selectLowLightVideoAeFpsRange(pairs, nightEngaged = true)
+    } else {
+      CameraEngine.selectLowLightVideoAeFpsRange(pairs, nightEngaged = false)
+    }
+    if (selected != null) {
+      try {
+        reqBuilder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(selected.first, selected.second))
+      } catch (_: Throwable) {}
+    }
+  }
+
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
@@ -4478,7 +4307,7 @@ private fun HardwareCamera2Preview(
     applyCenterCropTransform(tv)
   }
 
-  // Update repeating request when zoom, exposure, flash, capture mode, or throttled/manual focus target changes.
+  // Update repeating request when zoom, exposure, flash, capture mode, Night Sight engagement, or throttled/manual focus target changes.
   // Decouples hardware Camera2 3A updates from 60/120 Hz UI reticle animation frames so the HAL's AF/AE
   // convergence loop is never thrashed mid-glide.
   LaunchedEffect(
@@ -4489,15 +4318,24 @@ private fun HardwareCamera2Preview(
     exposureEv,
     flashMode,
     captureMode,
+    isNightSightEngaged,
     focusTarget,
-    lockAeAwb,
     captureSession,
     previewBuilder,
   ) {
     val session = captureSession ?: return@LaunchedEffect
     val builder = previewBuilder ?: return@LaunchedEffect
     val chars = activeCharacteristics
-    val controlSignature = listOf<Any?>(zoomLevel, sessionTarget, exposureEv, flashMode, captureMode, lockAeAwb, session, builder)
+    val controlSignature = listOf<Any?>(
+      zoomLevel,
+      sessionTarget,
+      exposureEv,
+      flashMode,
+      captureMode,
+      isNightSightEngaged,
+      session,
+      builder,
+    )
     val controlsChanged = controlSignature != lastAppliedControlSignature
     val nowUptimeMs = android.os.SystemClock.uptimeMillis()
     val afUpdateNeeded = CameraEngine.shouldUpdateHardwareAfRegion(
@@ -4551,14 +4389,6 @@ private fun HardwareCamera2Preview(
           val targetSteps = (evRange.lower + normalized * (evRange.upper - evRange.lower)).roundToInt()
             .coerceIn(evRange.lower, evRange.upper)
           builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, targetSteps)
-        }
-
-        // Lock hardware AE & AWB during active panorama sweep for uniform exposure and color temperature
-        if (chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true) {
-          builder.set(CaptureRequest.CONTROL_AE_LOCK, lockAeAwb)
-        }
-        if (chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) {
-          builder.set(CaptureRequest.CONTROL_AWB_LOCK, lockAeAwb)
         }
 
         val maxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
@@ -4628,9 +4458,16 @@ private fun HardwareCamera2Preview(
             builder.set(CaptureRequest.CONTROL_AF_MODE, smoothAfMode)
           }
         }
+
+        applyAeFpsRangeToBuilder(
+          reqBuilder = builder,
+          chars = chars,
+          mode = captureMode,
+          nightEngaged = isNightSightEngaged,
+        )
       }
 
-      session.setRepeatingRequest(builder.build(), null, null)
+      session.setRepeatingRequest(builder.build(), activePreviewCaptureCallback, null)
       lastAppliedControlSignature = controlSignature
       if (afUpdateNeeded && focusTarget != null) {
         lastAppliedAfTarget = focusTarget
@@ -4702,9 +4539,65 @@ private fun HardwareCamera2Preview(
     var previewSurface: Surface? = null
     var activeAnalysisReader: ImageReader? = null
     var activeAnalysisThread: HandlerThread? = null
+    var activeStillReader: ImageReader? = null
+    var activeStillThread: HandlerThread? = null
+    var isStillSurfaceAttached = false
     var activeMediaRecorder: MediaRecorder? = null
     var activeRecordingFile: File? = null
     var isRecorderStarted = false
+
+    val telemetryStateRef = java.util.concurrent.atomic.AtomicReference(CameraNightTelemetry())
+    val lastTelemetryEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun maybeEmitNightTelemetry(
+      nowMs: Long,
+      iso: Int? = null,
+      expNs: Long? = null,
+      avgLuma: Int? = null,
+      p75Luma: Int? = null,
+      p99Luma: Int? = null,
+    ) {
+      val updated = telemetryStateRef.updateAndGet { prev ->
+        prev.copy(
+          sensorIso = iso ?: prev.sensorIso,
+          exposureTimeNs = expNs ?: prev.exposureTimeNs,
+          averageLuma = avgLuma ?: prev.averageLuma,
+          p75Luma = p75Luma ?: prev.p75Luma,
+          p99Luma = p99Luma ?: prev.p99Luma,
+        )
+      }
+      if (isDisposed || !isLifecycleResumed) return
+      val lastMs = lastTelemetryEmitMs.get()
+      if ((nowMs - lastMs) < 180L || !lastTelemetryEmitMs.compareAndSet(lastMs, nowMs)) return
+      mainHandler.post {
+        if (!isDisposed && isLifecycleResumed) {
+          currentOnNightTelemetryUpdated(updated)
+        }
+      }
+    }
+
+    val previewCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
+      override fun onCaptureCompleted(
+        session: CameraCaptureSession,
+        request: CaptureRequest,
+        result: TotalCaptureResult,
+      ) {
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        if ((nowMs - lastTelemetryEmitMs.get()) < 180L) return
+        val iso = try {
+          result.get(CaptureResult.SENSOR_SENSITIVITY)
+        } catch (_: Throwable) {
+          null
+        }?.takeIf { it > 0 }
+        val expNs = try {
+          result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+        } catch (_: Throwable) {
+          null
+        }?.takeIf { it > 0L }
+        maybeEmitNightTelemetry(nowMs = nowMs, iso = iso, expNs = expNs)
+      }
+    }
+    activePreviewCaptureCallback = previewCaptureCallback
 
     fun releaseActiveRecorder(stopFirst: Boolean): Boolean {
       val recorder = activeMediaRecorder
@@ -4879,6 +4772,19 @@ private fun HardwareCamera2Preview(
                             yBuf.get(reusableY, 0, yLen)
                             uBuf.get(reusableU, 0, uLen)
                             vBuf.get(reusableV, 0, vLen)
+                            val (avgLuma, p75Luma, p99Luma) = CameraEngine.computeYPlaneLumaStats(
+                              yBytes = reusableY,
+                              width = image.width,
+                              height = image.height,
+                              yRowStride = planes[0].rowStride,
+                            )
+                            maybeEmitNightTelemetry(
+                              nowMs = nowMs,
+                              avgLuma = avgLuma,
+                              p75Luma = p75Luma,
+                              p99Luma = p99Luma,
+                            )
+
                             val sensorTarget = CameraEngine.computeSensorTargetZoom(
                               effectiveZoom = CameraEngine.coerceZoom(
                                 zoom = currentZoomLevel,
@@ -4939,6 +4845,45 @@ private fun HardwareCamera2Preview(
                 }
               }
 
+              // Dedicated high-detail still ImageReader (YUV_420_888) for multi-frame Night Sight bursts
+              // and crisp single-frame still photos without scraping the display TextureView.
+              var stillThread: HandlerThread? = null
+              var stillReader: ImageReader? = null
+              try {
+                val yuvStillSizes = chars
+                  .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                  ?.getOutputSizes(ImageFormat.YUV_420_888)
+                  ?.map { Pair(it.width, it.height) }
+                  .orEmpty()
+                val chosenStillSize = CameraEngine.selectOptimalStillYuvSize(
+                  supportedYuvSizes = yuvStillSizes,
+                  previewSize = chosenSize,
+                  maxLongEdgePx = 2560,
+                )
+                if (chosenStillSize != null) {
+                  val sThread = HandlerThread("CameraStillThread").apply { start() }
+                  val sReader = ImageReader.newInstance(
+                    chosenStillSize.first,
+                    chosenStillSize.second,
+                    ImageFormat.YUV_420_888,
+                    10,
+                  )
+                  stillThread = sThread
+                  stillReader = sReader
+                  activeStillThread = sThread
+                  activeStillReader = sReader
+                }
+              } catch (_: Throwable) {
+                try {
+                  stillReader?.close()
+                } catch (_: Throwable) {}
+                try {
+                  stillThread?.quitSafely()
+                } catch (_: Throwable) {}
+                stillReader = null
+                stillThread = null
+              }
+
               val availableAfModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
               val initialSmoothAfMode = CameraEngine.selectSmoothHardwareAfMode(
                 availableAfModes = availableAfModes,
@@ -4958,21 +4903,36 @@ private fun HardwareCamera2Preview(
                 minZ = currentMinZoom,
                 maxZ = currentMaxZoom,
               )
+              applyAeFpsRangeToBuilder(
+                reqBuilder = builder,
+                chars = chars,
+                mode = currentCaptureMode,
+                nightEngaged = currentIsNightSightEngaged,
+              )
               appliedHardwareZoom = initialHwZoom
               currentOnHardwareZoomChanged(initialHwZoom)
               previewBuilder = builder
 
               @Suppress("DEPRECATION")
-              fun createStandardSession(includeAnalysisSurface: Boolean = true) {
+              fun createStandardSession(
+                includeAnalysisSurface: Boolean = true,
+                includeStillSurface: Boolean = true,
+              ) {
                 try {
-                  val targetSurfaces = buildList {
+                  val previewTargetSurfaces = buildList {
                     add(surface)
                     if (includeAnalysisSurface) {
                       analysisReader?.surface?.let { add(it) }
                     }
                   }
+                  val sessionOutputs = buildList {
+                    addAll(previewTargetSurfaces)
+                    if (includeStillSurface) {
+                      stillReader?.surface?.let { add(it) }
+                    }
+                  }
                   val previewReqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                    targetSurfaces.forEach { addTarget(it) }
+                    previewTargetSurfaces.forEach { addTarget(it) }
                     set(CaptureRequest.CONTROL_AF_MODE, initialSmoothAfMode)
                   }
                   val (_, stdHwZoom, _) = applyZoomToBuilder(
@@ -4983,11 +4943,17 @@ private fun HardwareCamera2Preview(
                     minZ = currentMinZoom,
                     maxZ = currentMaxZoom,
                   )
+                  applyAeFpsRangeToBuilder(
+                    reqBuilder = previewReqBuilder,
+                    chars = chars,
+                    mode = currentCaptureMode,
+                    nightEngaged = currentIsNightSightEngaged,
+                  )
                   appliedHardwareZoom = stdHwZoom
                   currentOnHardwareZoomChanged(stdHwZoom)
                   previewBuilder = previewReqBuilder
                   device.createCaptureSession(
-                    targetSurfaces,
+                    sessionOutputs,
                     object : CameraCaptureSession.StateCallback() {
                       override fun onConfigured(session: CameraCaptureSession) {
                         if (isDisposed || !isLifecycleResumed) {
@@ -4996,29 +4962,520 @@ private fun HardwareCamera2Preview(
                           } catch (_: Throwable) {}
                           return
                         }
+                        isStillSurfaceAttached = includeStillSurface && stillReader != null
                         openedSession = session
                         captureSession = session
                         try {
-                          session.setRepeatingRequest(previewReqBuilder.build(), null, mainHandler)
+                          session.setRepeatingRequest(
+                            previewReqBuilder.build(),
+                            previewCaptureCallback,
+                            mainHandler,
+                          )
                         } catch (_: Throwable) {}
                       }
 
                       override fun onConfigureFailed(session: CameraCaptureSession) {
-                        if (includeAnalysisSurface && analysisReader != null && !isDisposed && isLifecycleResumed) {
-                          latestAnalysisBitmapRef?.set(null)
-                          createStandardSession(includeAnalysisSurface = false)
+                        if (isDisposed || !isLifecycleResumed) return
+                        when {
+                          includeAnalysisSurface && includeStillSurface && analysisReader != null -> {
+                            latestAnalysisBitmapRef?.set(null)
+                            createStandardSession(includeAnalysisSurface = false, includeStillSurface = true)
+                          }
+                          includeStillSurface && stillReader != null -> {
+                            isStillSurfaceAttached = false
+                            createStandardSession(includeAnalysisSurface = false, includeStillSurface = false)
+                          }
+                          includeAnalysisSurface && analysisReader != null -> {
+                            latestAnalysisBitmapRef?.set(null)
+                            createStandardSession(includeAnalysisSurface = false, includeStillSurface = false)
+                          }
                         }
                       }
                     },
                     mainHandler,
                   )
                 } catch (_: Throwable) {
-                  if (includeAnalysisSurface && analysisReader != null && !isDisposed && isLifecycleResumed) {
-                    latestAnalysisBitmapRef?.set(null)
-                    createStandardSession(includeAnalysisSurface = false)
+                  if (!isDisposed && isLifecycleResumed) {
+                    if (includeAnalysisSurface && includeStillSurface) {
+                      latestAnalysisBitmapRef?.set(null)
+                      createStandardSession(includeAnalysisSurface = false, includeStillSurface = true)
+                    } else if (includeStillSurface) {
+                      isStillSurfaceAttached = false
+                      createStandardSession(includeAnalysisSurface = false, includeStillSurface = false)
+                    }
                   }
                 }
               }
+
+              val stillController = object : CameraHardwareStillController {
+                override suspend fun capturePhoto(
+                  useNightSight: Boolean,
+                  burstPlan: CameraNightBurstPlan,
+                  aspectRatio: CameraAspectRatio,
+                  residualZoom: Float,
+                  deviceOrientationDegrees: Int,
+                  displayRotationDegrees: Int,
+                  mirrorFront: Boolean,
+                  filter: CameraColorFilter,
+                  exposureEv: Float,
+                  onProgress: (Float) -> Unit,
+                ): Bitmap? {
+                  if (isDisposed || !isLifecycleResumed) return null
+                  val dev = openedDevice ?: return null
+                  val captureRotDegrees = CameraEngine.computePreviewCaptureRotationDegrees(
+                    deviceOrientationDegrees = deviceOrientationDegrees,
+                    displayRotationDegrees = displayRotationDegrees,
+                  )
+
+                  // Path A: Android 12+ (API 31+) Vendor CameraExtensionCharacteristics.EXTENSION_NIGHT
+                  if (useNightSight &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    selectedCamera.supportsNightExtension &&
+                    requestedPhysicalCameraId == null &&
+                    activeMediaRecorder == null
+                  ) {
+                    val vendorNightBmp = tryCaptureWithHardwareNightExtension(
+                      dev = dev,
+                      aspectRatio = aspectRatio,
+                      residualZoom = residualZoom,
+                      deviceOrientationDegrees = deviceOrientationDegrees,
+                      mirrorFront = mirrorFront,
+                      filter = filter,
+                      exposureEv = exposureEv,
+                      onProgress = onProgress,
+                    )
+                    if (vendorNightBmp != null) {
+                      return vendorNightBmp
+                    }
+                  }
+
+                  // Path B / C: Universal Camera2 YUV_420_888 Multi-Frame Burst (Night Sight) or Crisp Single Still
+                  val sReader = stillReader
+                  val sThread = stillThread
+                  val session = openedSession
+                  if (sReader == null || sThread == null || session == null || !isStillSurfaceAttached) {
+                    return null
+                  }
+                  val stillHandler = Handler(sThread.looper)
+
+                  // Drain any stale buffered frames before starting burst
+                  while (true) {
+                    val stale = try {
+                      sReader.acquireNextImage()
+                    } catch (_: Throwable) {
+                      null
+                    } ?: break
+                    try {
+                      stale.close()
+                    } catch (_: Throwable) {}
+                  }
+
+                  val targetCount = if (useNightSight) burstPlan.totalFrames.coerceIn(3, 8) else 1
+                  val includeHighlightFrame = useNightSight && burstPlan.includeHighlightProtectionFrame
+                  val evRange: Range<Int>? = try {
+                    chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+                  } catch (_: Throwable) {
+                    null
+                  }
+
+                  fun evToSteps(targetEv: Float): Int? {
+                    if (evRange == null || evRange.upper <= evRange.lower) return null
+                    val norm = ((targetEv - MIN_CAMERA_EXPOSURE_EV) / (MAX_CAMERA_EXPOSURE_EV - MIN_CAMERA_EXPOSURE_EV))
+                      .coerceIn(0f, 1f)
+                    return (evRange.lower + norm * (evRange.upper - evRange.lower)).roundToInt()
+                      .coerceIn(evRange.lower, evRange.upper)
+                  }
+
+                  val requests = ArrayList<CaptureRequest>(targetCount)
+                  for (idx in 0 until targetCount) {
+                    val isHighlightReq = includeHighlightFrame && idx == 0
+                    val reqBuilder = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                      addTarget(sReader.surface)
+                      addTarget(surface)
+                      set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                      set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+                      try {
+                        set(
+                          CaptureRequest.NOISE_REDUCTION_MODE,
+                          if (useNightSight) {
+                            CaptureRequest.NOISE_REDUCTION_MODE_FAST
+                          } else {
+                            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                          },
+                        )
+                      } catch (_: Throwable) {}
+                      if (!useNightSight) {
+                        try {
+                          set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+                        } catch (_: Throwable) {}
+                      }
+                    }
+                    applyZoomToBuilder(
+                      reqBuilder = reqBuilder,
+                      chars = chars,
+                      effectiveZoom = currentZoomLevel,
+                      targetSession = currentSessionTarget,
+                      minZ = currentMinZoom,
+                      maxZ = currentMaxZoom,
+                    )
+                    val reqEv = when {
+                      isHighlightReq -> (currentExposureEv + burstPlan.highlightFrameEvOffset)
+                        .coerceIn(MIN_CAMERA_EXPOSURE_EV, MAX_CAMERA_EXPOSURE_EV)
+                      useNightSight -> (currentExposureEv + burstPlan.baseExposureBoostEv)
+                        .coerceIn(MIN_CAMERA_EXPOSURE_EV, MAX_CAMERA_EXPOSURE_EV)
+                      else -> currentExposureEv
+                    }
+                    evToSteps(reqEv)?.let { steps ->
+                      try {
+                        reqBuilder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, steps)
+                      } catch (_: Throwable) {}
+                    }
+                    requests.add(reqBuilder.build())
+                  }
+
+                  val timeoutMs = if (useNightSight) 3200L else 1200L
+                  val capturedFrames: List<CameraYuvFrame> = withTimeoutOrNull(timeoutMs) {
+                    suspendCancellableCoroutine { cont ->
+                      val collected = ArrayList<CameraYuvFrame>(targetCount)
+                      var finished = false
+                      sReader.setOnImageAvailableListener(
+                        { reader ->
+                          val img = try {
+                            reader.acquireNextImage()
+                          } catch (_: Throwable) {
+                            null
+                          } ?: return@setOnImageAvailableListener
+                          try {
+                            if (!finished && img.planes.size >= 3) {
+                              val p0 = img.planes[0]
+                              val p1 = img.planes[1]
+                              val p2 = img.planes[2]
+                              val yBytes = ByteArray(p0.buffer.remaining()).also { p0.buffer.get(it) }
+                              val uBytes = ByteArray(p1.buffer.remaining()).also { p1.buffer.get(it) }
+                              val vBytes = ByteArray(p2.buffer.remaining()).also { p2.buffer.get(it) }
+                              val frameIdx = collected.size
+                              val isHi = includeHighlightFrame && frameIdx == 0
+                              collected.add(
+                                CameraYuvFrame(
+                                  yBytes = yBytes,
+                                  uBytes = uBytes,
+                                  vBytes = vBytes,
+                                  width = img.width,
+                                  height = img.height,
+                                  yRowStride = p0.rowStride,
+                                  uvRowStride = p1.rowStride,
+                                  uvPixelStride = p1.pixelStride,
+                                  isHighlightProtectionFrame = isHi,
+                                  evOffset = if (isHi) burstPlan.highlightFrameEvOffset else 0f,
+                                )
+                              )
+                              val frac = 0.12f + (collected.size.toFloat() / targetCount.toFloat()) * 0.72f
+                              mainHandler.post { onProgress(frac.coerceIn(0.12f, 0.85f)) }
+                              if (collected.size >= targetCount) {
+                                finished = true
+                                reader.setOnImageAvailableListener(null, null)
+                                if (cont.isActive) cont.resume(collected.toList())
+                              }
+                            }
+                          } catch (_: Throwable) {
+                            // Ignore malformed single frame
+                          } finally {
+                            try {
+                              img.close()
+                            } catch (_: Throwable) {}
+                          }
+                        },
+                        stillHandler,
+                      )
+                      cont.invokeOnCancellation {
+                        try {
+                          sReader.setOnImageAvailableListener(null, null)
+                        } catch (_: Throwable) {}
+                      }
+                      try {
+                        if (requests.size == 1) {
+                          session.capture(requests[0], null, stillHandler)
+                        } else {
+                          session.captureBurst(requests, null, stillHandler)
+                        }
+                      } catch (_: Throwable) {
+                        finished = true
+                        sReader.setOnImageAvailableListener(null, null)
+                        if (cont.isActive) cont.resume(collected.toList())
+                      }
+                    }
+                  }.orEmpty()
+
+                  try {
+                    sReader.setOnImageAvailableListener(null, null)
+                  } catch (_: Throwable) {}
+
+                  if (capturedFrames.isEmpty()) return null
+                  onProgress(0.90f)
+                  return withContext(Dispatchers.Default) {
+                    CameraEngine.mergeNightSightYuvFrames(
+                      frames = capturedFrames,
+                      sensorOrientationDegrees = sensorOrientation,
+                      lensFacing = currentLensFacing,
+                      mirrorFront = mirrorFront,
+                      aspectRatio = aspectRatio,
+                      residualZoom = residualZoom,
+                      outputRotationDegrees = captureRotDegrees,
+                      useNightSight = useNightSight,
+                      filter = filter,
+                      exposureEv = exposureEv,
+                      maxLongEdgePx = 2560,
+                    )
+                  }
+                }
+
+                @SuppressLint("NewApi")
+                private suspend fun tryCaptureWithHardwareNightExtension(
+                  dev: CameraDevice,
+                  aspectRatio: CameraAspectRatio,
+                  residualZoom: Float,
+                  deviceOrientationDegrees: Int,
+                  mirrorFront: Boolean,
+                  filter: CameraColorFilter,
+                  exposureEv: Float,
+                  onProgress: (Float) -> Unit,
+                ): Bitmap? {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+                  val extChars = try {
+                    manager.getCameraExtensionCharacteristics(cameraId)
+                  } catch (_: Throwable) {
+                    null
+                  } ?: return null
+                  val supportedExts = try {
+                    extChars.supportedExtensions
+                  } catch (_: Throwable) {
+                    emptyList()
+                  }
+                  if (!supportedExts.contains(CameraExtensionCharacteristics.EXTENSION_NIGHT)) {
+                    return null
+                  }
+                  val jpegSizes = try {
+                    extChars.getExtensionSupportedSizes(
+                      CameraExtensionCharacteristics.EXTENSION_NIGHT,
+                      ImageFormat.JPEG,
+                    )
+                  } catch (_: Throwable) {
+                    emptyList()
+                  }
+                  if (jpegSizes.isEmpty()) return null
+                  val targetRatio = chosenSize.first.toFloat() / chosenSize.second.coerceAtLeast(1).toFloat()
+                  val chosenJpegSize = jpegSizes
+                    .filter { maxOf(it.width, it.height) <= 4096 }
+                    .ifEmpty { jpegSizes }
+                    .minByOrNull { sz ->
+                      val r = sz.width.toFloat() / sz.height.coerceAtLeast(1).toFloat()
+                      abs(r - targetRatio) * 10f - (sz.width.toLong() * sz.height.toLong()).toFloat() / 12_000_000f
+                    } ?: return null
+
+                  val extThread = HandlerThread("CameraNightExtThread").apply { start() }
+                  val extHandler = Handler(extThread.looper)
+                  val extExecutor = java.util.concurrent.Executor { cmd -> extHandler.post(cmd) }
+                  val jpegReader = ImageReader.newInstance(
+                    chosenJpegSize.width,
+                    chosenJpegSize.height,
+                    ImageFormat.JPEG,
+                    2,
+                  )
+                  var extSessionRef: CameraExtensionSession? = null
+                  return try {
+                    try {
+                      openedSession?.close()
+                    } catch (_: Throwable) {}
+                    openedSession = null
+                    captureSession = null
+
+                    val jpegBytes: ByteArray? = withTimeoutOrNull(5500L) {
+                      suspendCancellableCoroutine { cont ->
+                        var completed = false
+                        jpegReader.setOnImageAvailableListener(
+                          { reader ->
+                            val img = try {
+                              reader.acquireLatestImage()
+                            } catch (_: Throwable) {
+                              null
+                            } ?: return@setOnImageAvailableListener
+                            try {
+                              if (!completed && img.planes.isNotEmpty()) {
+                                val buf = img.planes[0].buffer
+                                val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+                                completed = true
+                                if (cont.isActive) cont.resume(bytes)
+                              }
+                            } finally {
+                              try {
+                                img.close()
+                              } catch (_: Throwable) {}
+                            }
+                          },
+                          extHandler,
+                        )
+
+                        val outputs = listOf(
+                          OutputConfiguration(surface),
+                          OutputConfiguration(jpegReader.surface),
+                        )
+                        val extConfig = ExtensionSessionConfiguration(
+                          CameraExtensionCharacteristics.EXTENSION_NIGHT,
+                          outputs,
+                          extExecutor,
+                          object : CameraExtensionSession.StateCallback() {
+                            override fun onConfigured(extSession: CameraExtensionSession) {
+                              if (isDisposed || !isLifecycleResumed || completed) {
+                                try {
+                                  extSession.close()
+                                } catch (_: Throwable) {}
+                                if (!completed && cont.isActive) {
+                                  completed = true
+                                  cont.resume(null)
+                                }
+                                return
+                              }
+                              extSessionRef = extSession
+                              try {
+                                val prevReq = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                                  addTarget(surface)
+                                }
+                                applyZoomToBuilder(
+                                  reqBuilder = prevReq,
+                                  chars = chars,
+                                  effectiveZoom = currentZoomLevel,
+                                  targetSession = currentSessionTarget,
+                                  minZ = currentMinZoom,
+                                  maxZ = currentMaxZoom,
+                                )
+                                extSession.setRepeatingRequest(
+                                  prevReq.build(),
+                                  extExecutor,
+                                  object : CameraExtensionSession.ExtensionCaptureCallback() {},
+                                )
+
+                                extHandler.postDelayed(
+                                  {
+                                    if (completed || isDisposed || !isLifecycleResumed) return@postDelayed
+                                    try {
+                                      val orientHint = CameraEngine.computeSensorOutputOrientationDegrees(
+                                        sensorOrientationDegrees = sensorOrientation,
+                                        deviceOrientationDegrees = deviceOrientationDegrees,
+                                        lensFacing = currentLensFacing,
+                                      )
+                                      val stillReq = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                        addTarget(jpegReader.surface)
+                                        try {
+                                          set(CaptureRequest.JPEG_ORIENTATION, orientHint)
+                                        } catch (_: Throwable) {}
+                                      }
+                                      applyZoomToBuilder(
+                                        reqBuilder = stillReq,
+                                        chars = chars,
+                                        effectiveZoom = currentZoomLevel,
+                                        targetSession = currentSessionTarget,
+                                        minZ = currentMinZoom,
+                                        maxZ = currentMaxZoom,
+                                      )
+                                      extSession.capture(
+                                        stillReq.build(),
+                                        extExecutor,
+                                        object : CameraExtensionSession.ExtensionCaptureCallback() {
+                                          override fun onCaptureProcessProgressed(
+                                            session: CameraExtensionSession,
+                                            request: CaptureRequest,
+                                            progress: Int,
+                                          ) {
+                                            val p = (progress / 100f).coerceIn(0.10f, 0.96f)
+                                            mainHandler.post { onProgress(p) }
+                                          }
+
+                                          override fun onCaptureFailed(
+                                            session: CameraExtensionSession,
+                                            request: CaptureRequest,
+                                          ) {
+                                            if (!completed && cont.isActive) {
+                                              completed = true
+                                              cont.resume(null)
+                                            }
+                                          }
+                                        },
+                                      )
+                                    } catch (_: Throwable) {
+                                      if (!completed && cont.isActive) {
+                                        completed = true
+                                        cont.resume(null)
+                                      }
+                                    }
+                                  },
+                                  110L,
+                                )
+                              } catch (_: Throwable) {
+                                if (!completed && cont.isActive) {
+                                  completed = true
+                                  cont.resume(null)
+                                }
+                              }
+                            }
+
+                            override fun onConfigureFailed(extSession: CameraExtensionSession) {
+                              if (!completed && cont.isActive) {
+                                completed = true
+                                cont.resume(null)
+                              }
+                            }
+                          },
+                        )
+                        dev.createExtensionSession(extConfig)
+                      }
+                    }
+
+                    if (jpegBytes != null && jpegBytes.size > 128) {
+                      withContext(Dispatchers.Default) {
+                        val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+                        if (decoded != null && decoded.width > 16 && decoded.height > 16) {
+                          val cropped = cropAndMirrorVendorStillBitmap(
+                            src = decoded,
+                            aspectRatio = aspectRatio,
+                            residualZoom = residualZoom,
+                            mirrorFront = currentLensFacing == CameraLensFacing.FRONT && mirrorFront,
+                          )
+                          if (filter != CameraColorFilter.NONE || abs(exposureEv) >= 0.05f) {
+                            CameraEngine.applyPhotoEnhancementsToBitmap(
+                              bitmap = cropped,
+                              filter = filter,
+                              exposureEv = exposureEv,
+                              nightMode = CameraNightMode.OFF,
+                            )
+                          } else {
+                            cropped
+                          }
+                        } else {
+                          null
+                        }
+                      }
+                    } else {
+                      null
+                    }
+                  } catch (_: Throwable) {
+                    null
+                  } finally {
+                    try {
+                      extSessionRef?.close()
+                    } catch (_: Throwable) {}
+                    try {
+                      jpegReader.close()
+                    } catch (_: Throwable) {}
+                    try {
+                      extThread.quitSafely()
+                    } catch (_: Throwable) {}
+                    if (!isDisposed && isLifecycleResumed && openedDevice != null && activeMediaRecorder == null) {
+                      mainHandler.post { createStandardSession() }
+                    }
+                  }
+                }
+              }
+              currentOnStillControllerReady(stillController)
 
               val videoController = object : CameraHardwareVideoController {
                 @Suppress("DEPRECATION")
@@ -5095,6 +5552,12 @@ private fun HardwareCamera2Preview(
                       minZ = currentMinZoom,
                       maxZ = currentMaxZoom,
                     )
+                    applyAeFpsRangeToBuilder(
+                      reqBuilder = recordBuilder,
+                      chars = chars,
+                      mode = CameraCaptureMode.VIDEO,
+                      nightEngaged = currentIsNightSightEngaged,
+                    )
                     appliedHardwareZoom = recHwZoom
                     currentOnHardwareZoomChanged(recHwZoom)
                     latestAnalysisBitmapRef?.set(null)
@@ -5104,6 +5567,7 @@ private fun HardwareCamera2Preview(
                     } catch (_: Throwable) {}
                     openedSession = null
                     captureSession = null
+                    isStillSurfaceAttached = false
 
                     dev.createCaptureSession(
                       listOf(prevSurface, recorderSurface),
@@ -5120,7 +5584,11 @@ private fun HardwareCamera2Preview(
                           captureSession = session
                           previewBuilder = recordBuilder
                           try {
-                            session.setRepeatingRequest(recordBuilder.build(), null, mainHandler)
+                            session.setRepeatingRequest(
+                              recordBuilder.build(),
+                              previewCaptureCallback,
+                              mainHandler,
+                            )
                             recorder.start()
                             isRecorderStarted = true
                           } catch (_: Throwable) {
@@ -5175,6 +5643,13 @@ private fun HardwareCamera2Preview(
                         }
                       )
                     }
+                    stillReader?.surface?.let { stillSurface ->
+                      add(
+                        OutputConfiguration(stillSurface).apply {
+                          setPhysicalCameraId(requestedPhysicalCameraId)
+                        }
+                      )
+                    }
                   }
                   val sessionConfig = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
@@ -5188,10 +5663,15 @@ private fun HardwareCamera2Preview(
                           } catch (_: Throwable) {}
                           return
                         }
+                        isStillSurfaceAttached = stillReader != null
                         openedSession = session
                         captureSession = session
                         try {
-                          session.setRepeatingRequest(builder.build(), null, mainHandler)
+                          session.setRepeatingRequest(
+                            builder.build(),
+                            previewCaptureCallback,
+                            mainHandler,
+                          )
                         } catch (_: Throwable) {}
                       }
 
@@ -5215,6 +5695,7 @@ private fun HardwareCamera2Preview(
           override fun onDisconnected(device: CameraDevice) {
             isOpeningOrOpened = false
             currentOnVideoControllerReady(null)
+            currentOnStillControllerReady(null)
             releaseActiveRecorder(stopFirst = false)
             try {
               device.close()
@@ -5231,6 +5712,7 @@ private fun HardwareCamera2Preview(
           override fun onError(device: CameraDevice, error: Int) {
             isOpeningOrOpened = false
             currentOnVideoControllerReady(null)
+            currentOnStillControllerReady(null)
             releaseActiveRecorder(stopFirst = false)
             try {
               device.close()
@@ -5259,6 +5741,8 @@ private fun HardwareCamera2Preview(
       isOpeningOrOpened = false
       mainHandler.removeCallbacks(retryRunnable)
       currentOnVideoControllerReady(null)
+      currentOnStillControllerReady(null)
+      activePreviewCaptureCallback = null
       releaseActiveRecorder(stopFirst = true)
       try {
         manager.unregisterAvailabilityCallback(availabilityCallback)
@@ -5278,6 +5762,13 @@ private fun HardwareCamera2Preview(
       try {
         activeAnalysisThread?.quitSafely()
       } catch (_: Throwable) {}
+      try {
+        activeStillReader?.close()
+      } catch (_: Throwable) {}
+      try {
+        activeStillThread?.quitSafely()
+      } catch (_: Throwable) {}
+      isStillSurfaceAttached = false
       latestAnalysisBitmapRef?.set(null)
       captureSession = null
       cameraDevice = null
@@ -5833,431 +6324,6 @@ private fun DocumentNoteReticleOverlayCanvas(
         strokeWidth = strokePx,
         cap = StrokeCap.Round,
       )
-    }
-  }
-}
-
-/**
- * Viewfinder panoramic horizon track overlay rendered when [CameraCaptureMode.PHOTO] and
- * [CameraPhotoSubMode.PANORAMA] are active.
- * Displays real-time sweep progress, captured segment dots, horizon level indicator, and status prompt.
- */
-@Composable
-private fun PanoramaReticleOverlayCanvas(
-  isCapturingPanorama: Boolean,
-  isStitchingPanorama: Boolean = false,
-  sweepProgress: Float,
-  capturedSegments: Int,
-  targetSegments: Int = PANORAMA_TARGET_SEGMENTS,
-  verticalOffsetNorm: Float = 0f,
-  rollDegrees: Float = 0f,
-  panDirectionSign: Int = 0,
-  orientation: CameraPanoramaOrientation = CameraPanoramaOrientation.HORIZONTAL,
-  span: CameraPanoramaSpan = CameraPanoramaSpan.WIDE,
-  isMovingTooFast: Boolean = false,
-  isPanningBackward: Boolean = false,
-  previewThumbnails: List<ImageBitmap> = emptyList(),
-  onSelectSpan: (CameraPanoramaSpan) -> Unit = {},
-  onToggleOrientation: () -> Unit = {},
-  onCancelSweep: () -> Unit = {},
-  modifier: Modifier = Modifier,
-  topInset: Dp = 24.dp,
-) {
-  val isWarning = isCapturingPanorama && (isMovingTooFast || isPanningBackward)
-  val bracketColor = when {
-    isWarning -> MaterialTheme.colorScheme.error
-    isCapturingPanorama -> MaterialTheme.colorScheme.primary
-    else -> MaterialTheme.colorScheme.tertiary
-  }
-  val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-  val progressFillColor = if (isWarning) {
-    MaterialTheme.colorScheme.error.copy(alpha = 0.26f)
-  } else {
-    MaterialTheme.colorScheme.primary.copy(alpha = 0.26f)
-  }
-  val guideLineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-  val activeDotColor = if (isWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
-  val clampedProgress = sweepProgress.coerceIn(0f, 1f)
-  val totalSegs = targetSegments.coerceAtLeast(2)
-  val isVertical = orientation == CameraPanoramaOrientation.VERTICAL
-  val isReverse = panDirectionSign < 0
-
-  Box(modifier = modifier) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-      val panoW: Float
-      val panoH: Float
-      val left: Float
-      val top: Float
-      if (isVertical) {
-        panoW = (size.width * 0.28f).coerceIn(88.dp.toPx(), 132.dp.toPx())
-        panoH = ((size.height - topInset.toPx()) * 0.56f).coerceIn(180.dp.toPx(), 340.dp.toPx())
-        left = (size.width - panoW) / 2f
-        top = (topInset.toPx() + 64.dp.toPx() + (size.height - topInset.toPx() - 64.dp.toPx() - panoH) * 0.28f)
-          .coerceIn(topInset.toPx() + 56.dp.toPx(), (size.height - panoH).coerceAtLeast(0f))
-      } else {
-        panoW = (size.width * 0.86f).coerceAtLeast(180.dp.toPx())
-        panoH = (panoW * 0.36f).coerceIn(88.dp.toPx(), 140.dp.toPx())
-        left = (size.width - panoW) / 2f
-        top = (topInset.toPx() + 56.dp.toPx() + (size.height - topInset.toPx() - 56.dp.toPx() - panoH) * 0.30f)
-          .coerceAtMost((size.height - panoH).coerceAtLeast(0f))
-      }
-      val right = left + panoW
-      val bottom = top + panoH
-      val cx = (left + right) / 2f
-      val cy = (top + bottom) / 2f
-      val armLen = minOf(panoW, panoH) * 0.22f
-      val strokePx = 3.5.dp.toPx()
-
-      // Live scrolling preview ribbon thumbnails inside the panoramic track
-      if (isCapturingPanorama && previewThumbnails.isNotEmpty()) {
-        val count = previewThumbnails.size
-        val inset = 4.dp.toPx()
-        if (isVertical) {
-          val innerW = (panoW - inset * 2f).coerceAtLeast(16f)
-          val innerH = (panoH - inset * 2f).coerceAtLeast(16f)
-          val slotH = (innerH / totalSegs.toFloat()).coerceAtLeast(8f)
-          for (i in 0 until minOf(count, totalSegs)) {
-            val thumb = previewThumbnails[i]
-            val dstTop = if (isReverse) {
-              top + inset + i * slotH
-            } else {
-              bottom - inset - (i + 1) * slotH
-            }
-            drawImage(
-              image = thumb,
-              dstOffset = IntOffset((left + inset).roundToInt(), dstTop.roundToInt()),
-              dstSize = IntSize(innerW.roundToInt().coerceAtLeast(1), slotH.roundToInt().coerceAtLeast(1)),
-              alpha = 0.78f,
-            )
-          }
-        } else {
-          val innerW = (panoW - inset * 2f).coerceAtLeast(16f)
-          val innerH = (panoH - inset * 2f).coerceAtLeast(16f)
-          val slotW = (innerW / totalSegs.toFloat()).coerceAtLeast(8f)
-          for (i in 0 until minOf(count, totalSegs)) {
-            val thumb = previewThumbnails[i]
-            val dstLeft = if (isReverse) {
-              right - inset - (i + 1) * slotW
-            } else {
-              left + inset + i * slotW
-            }
-            drawImage(
-              image = thumb,
-              dstOffset = IntOffset(dstLeft.roundToInt(), (top + inset).roundToInt()),
-              dstSize = IntSize(slotW.roundToInt().coerceAtLeast(1), innerH.roundToInt().coerceAtLeast(1)),
-              alpha = 0.78f,
-            )
-          }
-        }
-      }
-
-      // Live sweep progress fill inside the panoramic track (auto-flips for reverse sweep direction)
-      if (isCapturingPanorama && clampedProgress > 0f) {
-        if (isVertical) {
-          val fillH = panoH * clampedProgress
-          val fillTop = if (isReverse) top else bottom - fillH
-          drawRoundRect(
-            color = progressFillColor,
-            topLeft = Offset(left, fillTop),
-            size = Size(panoW, fillH),
-            cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
-          )
-        } else {
-          val fillW = panoW * clampedProgress
-          val fillLeft = if (isReverse) right - fillW else left
-          drawRoundRect(
-            color = progressFillColor,
-            topLeft = Offset(fillLeft, top),
-            size = Size(fillW, panoH),
-            cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
-          )
-        }
-      }
-
-      // Panoramic sweep track container
-      drawRoundRect(
-        color = trackColor,
-        topLeft = Offset(left, top),
-        size = Size(panoW, panoH),
-        cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
-        style = Stroke(width = 1.5.dp.toPx()),
-      )
-
-      // Dashed alignment guide line
-      if (isVertical) {
-        drawLine(
-          color = guideLineColor,
-          start = Offset(cx, top + 16.dp.toPx()),
-          end = Offset(cx, bottom - 16.dp.toPx()),
-          strokeWidth = 1.5.dp.toPx(),
-          pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
-        )
-        for (i in 1 until totalSegs) {
-          val segY = top + (panoH * i) / totalSegs.toFloat()
-          drawLine(
-            color = trackColor,
-            start = Offset(left + 10.dp.toPx(), segY),
-            end = Offset(right - 10.dp.toPx(), segY),
-            strokeWidth = 1.dp.toPx(),
-          )
-        }
-        for (i in 0 until totalSegs) {
-          val dotY = if (isReverse) {
-            top + panoH * ((i + 0.5f) / totalSegs.toFloat())
-          } else {
-            bottom - panoH * ((i + 0.5f) / totalSegs.toFloat())
-          }
-          val isCaptured = isCapturingPanorama && i < capturedSegments
-          drawCircle(
-            color = if (isCaptured) activeDotColor else guideLineColor,
-            radius = if (isCaptured) 5.dp.toPx() else 3.dp.toPx(),
-            center = Offset(cx, dotY),
-          )
-        }
-        if (isCapturingPanorama) {
-          val cursorY = if (isReverse) {
-            (top + 16.dp.toPx() + (panoH - 32.dp.toPx()) * clampedProgress)
-          } else {
-            (bottom - 16.dp.toPx() - (panoH - 32.dp.toPx()) * clampedProgress)
-          }.coerceIn(top + 16.dp.toPx(), bottom - 16.dp.toPx())
-          val cursorX = (cx + verticalOffsetNorm.coerceIn(-1f, 1f) * (panoW * 0.28f))
-            .coerceIn(left + 14.dp.toPx(), right - 14.dp.toPx())
-          drawCircle(
-            color = activeDotColor,
-            radius = 10.dp.toPx(),
-            center = Offset(cursorX, cursorY),
-            style = Stroke(width = 2.dp.toPx()),
-          )
-        }
-      } else {
-        drawLine(
-          color = guideLineColor,
-          start = Offset(left + 16.dp.toPx(), cy),
-          end = Offset(right - 16.dp.toPx(), cy),
-          strokeWidth = 1.5.dp.toPx(),
-          pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
-        )
-        for (i in 1 until totalSegs) {
-          val segX = left + (panoW * i) / totalSegs.toFloat()
-          drawLine(
-            color = trackColor,
-            start = Offset(segX, top + 10.dp.toPx()),
-            end = Offset(segX, bottom - 10.dp.toPx()),
-            strokeWidth = 1.dp.toPx(),
-          )
-        }
-        for (i in 0 until totalSegs) {
-          val dotX = if (isReverse) {
-            right - panoW * ((i + 0.5f) / totalSegs.toFloat())
-          } else {
-            left + panoW * ((i + 0.5f) / totalSegs.toFloat())
-          }
-          val isCaptured = isCapturingPanorama && i < capturedSegments
-          drawCircle(
-            color = if (isCaptured) activeDotColor else guideLineColor,
-            radius = if (isCaptured) 5.dp.toPx() else 3.dp.toPx(),
-            center = Offset(dotX, cy),
-          )
-        }
-        if (isCapturingPanorama) {
-          val cursorX = if (isReverse) {
-            (right - 16.dp.toPx() - (panoW - 32.dp.toPx()) * clampedProgress)
-          } else {
-            (left + 16.dp.toPx() + (panoW - 32.dp.toPx()) * clampedProgress)
-          }.coerceIn(left + 16.dp.toPx(), right - 16.dp.toPx())
-          val cursorY = (cy + verticalOffsetNorm.coerceIn(-1f, 1f) * (panoH * 0.28f))
-            .coerceIn(top + 14.dp.toPx(), bottom - 14.dp.toPx())
-          drawCircle(
-            color = activeDotColor,
-            radius = 10.dp.toPx(),
-            center = Offset(cursorX, cursorY),
-            style = Stroke(width = 2.dp.toPx()),
-          )
-          // Subtle roll-angle indicator tick through reticle ring
-          val rollRad = Math.toRadians(rollDegrees.coerceIn(-30f, 30f).toDouble()).toFloat()
-          val tickLen = 14.dp.toPx()
-          val dxTick = kotlin.math.cos(rollRad) * tickLen
-          val dyTick = kotlin.math.sin(rollRad) * tickLen
-          drawLine(
-            color = activeDotColor,
-            start = Offset(cursorX - dxTick, cursorY - dyTick),
-            end = Offset(cursorX + dxTick, cursorY + dyTick),
-            strokeWidth = 1.5.dp.toPx(),
-            cap = StrokeCap.Round,
-          )
-        }
-      }
-
-      // Corner brackets
-      drawLine(bracketColor, Offset(left, top + armLen), Offset(left, top), strokePx, StrokeCap.Round)
-      drawLine(bracketColor, Offset(left, top), Offset(left + armLen, top), strokePx, StrokeCap.Round)
-      drawLine(bracketColor, Offset(right - armLen, top), Offset(right, top), strokePx, StrokeCap.Round)
-      drawLine(bracketColor, Offset(right, top), Offset(right, top + armLen), strokePx, StrokeCap.Round)
-      drawLine(bracketColor, Offset(left, bottom - armLen), Offset(left, bottom), strokePx, StrokeCap.Round)
-      drawLine(bracketColor, Offset(left, bottom), Offset(left + armLen, bottom), strokePx, StrokeCap.Round)
-      drawLine(bracketColor, Offset(right - armLen, bottom), Offset(right, bottom), strokePx, StrokeCap.Round)
-      drawLine(bracketColor, Offset(right, bottom - armLen), Offset(right, bottom), strokePx, StrokeCap.Round)
-    }
-
-    // Panorama guidance badge + inline span / orientation / cancel controls
-    val hexagonEnabled = currentHexagonIconButtons()
-    val pillShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(20.dp)
-    Column(
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-      modifier = Modifier
-        .align(Alignment.TopCenter)
-        .padding(top = (topInset - 4.dp).coerceAtLeast(8.dp)),
-    ) {
-      val badgeContainerColor = when {
-        isWarning -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f)
-        isStitchingPanorama -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f)
-        isCapturingPanorama -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
-      }
-      val badgeContentColor = when {
-        isWarning -> MaterialTheme.colorScheme.onErrorContainer
-        isStitchingPanorama -> MaterialTheme.colorScheme.onSecondaryContainer
-        isCapturingPanorama -> MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSurface
-      }
-      val statusText = when {
-        isStitchingPanorama -> "Stitching panorama…"
-        isCapturingPanorama && isMovingTooFast -> "Slow down • Pan steadily"
-        isCapturingPanorama && isPanningBackward -> "Keep panning forward"
-        isCapturingPanorama && abs(verticalOffsetNorm) > 0.55f ->
-          if (isVertical) "Keep centered • ${capturedSegments.coerceAtLeast(1)}/$totalSegs" else "Keep level • ${capturedSegments.coerceAtLeast(1)}/$totalSegs"
-        isCapturingPanorama ->
-          "SWEEPING ${capturedSegments.coerceAtLeast(1)}/$totalSegs • Pan & tap shutter to finish"
-        else ->
-          "Panorama (${span.shortLabel} • ${orientation.shortLabel}) • Tap shutter and pan slowly"
-      }
-
-      Surface(
-        shape = pillShape,
-        color = badgeContainerColor,
-        modifier = Modifier.testTag("panorama_sweep_status_badge"),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-        ) {
-          if (isStitchingPanorama) {
-            CircularProgressIndicator(
-              strokeWidth = 2.dp,
-              color = badgeContentColor,
-              modifier = Modifier.size(12.dp),
-            )
-          }
-          Text(
-            text = statusText,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = badgeContentColor,
-          )
-        }
-      }
-
-      if (isCapturingPanorama) {
-        Surface(
-          shape = pillShape,
-          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f),
-          modifier = Modifier
-            .clip(pillShape)
-            .clickable { onCancelSweep() }
-            .testTag("panorama_cancel_button"),
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Default.Close,
-              contentDescription = "Discard panorama",
-              tint = MaterialTheme.colorScheme.onErrorContainer,
-              modifier = Modifier.size(14.dp),
-            )
-            Text(
-              text = "Discard",
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-          }
-        }
-      } else if (!isStitchingPanorama) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.testTag("panorama_controls_row"),
-        ) {
-          // Horizontal / Vertical toggle pill
-          Surface(
-            shape = pillShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-            modifier = Modifier
-              .clip(pillShape)
-              .clickable { onToggleOrientation() }
-              .testTag("panorama_orientation_toggle"),
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            ) {
-              Icon(
-                imageVector = if (isVertical) Icons.Default.PanoramaVertical else Icons.Default.PanoramaHorizontal,
-                contentDescription = "Toggle panorama orientation",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(14.dp),
-              )
-              Text(
-                text = orientation.shortLabel,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-          }
-
-          // Span selector pills (Wide / 180° / 360°)
-          CameraPanoramaSpan.entries.forEach { option ->
-            val selected = option == span
-            Surface(
-              shape = pillShape,
-              color = if (selected) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
-              } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f)
-              },
-              border = if (selected) {
-                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-              } else {
-                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-              },
-              modifier = Modifier
-                .clip(pillShape)
-                .clickable { onSelectSpan(option) }
-                .testTag("panorama_span_${option.name}"),
-            ) {
-              Text(
-                text = option.shortLabel,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) {
-                  MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-              )
-            }
-          }
-        }
-      }
     }
   }
 }
@@ -7477,6 +7543,54 @@ private fun executeScannedCodePrimaryAction(
   }
 }
 
+private fun cropAndMirrorVendorStillBitmap(
+  src: Bitmap,
+  aspectRatio: CameraAspectRatio,
+  residualZoom: Float,
+  mirrorFront: Boolean,
+): Bitmap {
+  val w = src.width
+  val h = src.height
+  if (w <= 16 || h <= 16) return src
+  val isLandscape = w > h
+  val basePortraitRatio = aspectRatio.portraitWidthToHeightRatio
+  val targetRatio = if (basePortraitRatio == null) {
+    w.toFloat() / h.toFloat()
+  } else if (isLandscape) {
+    1f / basePortraitRatio
+  } else {
+    basePortraitRatio
+  }
+  val srcRatio = w.toFloat() / h.toFloat()
+  val ratioCropW: Float
+  val ratioCropH: Float
+  if (srcRatio > targetRatio) {
+    ratioCropW = h * targetRatio
+    ratioCropH = h.toFloat()
+  } else {
+    ratioCropW = w.toFloat()
+    ratioCropH = w / targetRatio
+  }
+  val zoom = residualZoom.coerceIn(1.0f, MAX_CAMERA_ZOOM * 2f)
+  val finalCropW = (ratioCropW / zoom).roundToInt().coerceIn(16, w)
+  val finalCropH = (ratioCropH / zoom).roundToInt().coerceIn(16, h)
+  val left = ((w - finalCropW) / 2).coerceIn(0, w - finalCropW)
+  val top = ((h - finalCropH) / 2).coerceIn(0, h - finalCropH)
+  if (left == 0 && top == 0 && finalCropW == w && finalCropH == h && !mirrorFront) {
+    return src
+  }
+  val matrix = android.graphics.Matrix().apply {
+    if (mirrorFront) {
+      postScale(-1f, 1f)
+    }
+  }
+  return try {
+    Bitmap.createBitmap(src, left, top, finalCropW, finalCropH, matrix, true)
+  } catch (_: Throwable) {
+    src
+  }
+}
+
 /**
  * Renders the autofocus indicator (`camera_smart_af_indicator` for Smart ML Kit Object Detection
  * Autofocus, or `camera_focus_indicator` during a 7-second Manual Tap-to-Focus Override) with the
@@ -7494,6 +7608,7 @@ private fun CameraFocusReticleOverlay(
   lensFacing: CameraLensFacing,
   colorFilter: CameraColorFilter,
   exposureEv: Float,
+  useNightSight: Boolean = false,
   iconRotationDegreesProvider: () -> Float = { 0f },
   onOpenColorInColorsTool: (String) -> Unit,
 ) {
@@ -7513,6 +7628,7 @@ private fun CameraFocusReticleOverlay(
         lensFacing = lensFacing,
         filter = colorFilter,
         exposureEv = exposureEv,
+        useNightSight = useNightSight,
       )
     }
     val swatchColor = remember(activeHex) {
