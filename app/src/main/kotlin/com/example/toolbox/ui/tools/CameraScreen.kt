@@ -124,6 +124,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PanoramaHorizontal
+import androidx.compose.material.icons.filled.PanoramaVertical
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -147,6 +148,7 @@ import androidx.compose.material3.Badge
 import com.example.toolbox.ui.theme.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.example.toolbox.ui.theme.FilterChip
 import com.example.toolbox.ui.theme.HorizontalHexagonShape
@@ -191,6 +193,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -704,9 +707,30 @@ fun CameraScreen(
 
   // Interactive Panorama sweep state
   var isCapturingPanorama by remember { mutableStateOf(false) }
+  var isStitchingPanorama by remember { mutableStateOf(false) }
+  var panoramaSpan by remember {
+    mutableStateOf(
+      CameraPanoramaSpan.fromNameOrDefault(
+        prefs?.getString(PREF_KEY_CAMERA_PANORAMA_SPAN, null),
+      ),
+    )
+  }
+  var panoramaOrientation by remember {
+    mutableStateOf(
+      CameraPanoramaOrientation.fromNameOrDefault(
+        prefs?.getString(PREF_KEY_CAMERA_PANORAMA_ORIENTATION, null),
+      ),
+    )
+  }
   var panoramaSweepProgress by remember { mutableFloatStateOf(0f) }
   var panoramaCapturedCount by remember { mutableIntStateOf(0) }
   var panoramaVerticalOffsetNorm by remember { mutableFloatStateOf(0f) }
+  var panoramaRollDegrees by remember { mutableFloatStateOf(0f) }
+  var panoramaPanDirectionSign by remember { mutableIntStateOf(0) }
+  var panoramaTooFast by remember { mutableStateOf(false) }
+  var panoramaPanningBackward by remember { mutableStateOf(false) }
+  var hasPanoramaGyroSensor by remember { mutableStateOf(false) }
+  var panoramaPreviewThumbnails by remember { mutableStateOf<List<ImageBitmap>>(emptyList()) }
   val panoramaCapturedFrames = remember { mutableListOf<Bitmap>() }
 
   // Optional live hardware TextureView reference for capturing real camera frames when available
@@ -1596,7 +1620,7 @@ fun CameraScreen(
           outputRotationDegrees = captureRotationDegrees,
         )
         if (extractPanoramaBand) {
-          CameraEngine.extractPanoramaBandFromFrame(transformed)
+          CameraEngine.extractPanoramaBandFromFrame(transformed, panoramaOrientation)
         } else {
           transformed
         }
@@ -1678,11 +1702,59 @@ fun CameraScreen(
     return false
   }
 
+  fun resetPanoramaSweepState() {
+    isCapturingPanorama = false
+    panoramaCapturedFrames.clear()
+    panoramaPreviewThumbnails = emptyList()
+    panoramaSweepProgress = 0f
+    panoramaCapturedCount = 0
+    panoramaVerticalOffsetNorm = 0f
+    panoramaRollDegrees = 0f
+    panoramaPanDirectionSign = 0
+    panoramaTooFast = false
+    panoramaPanningBackward = false
+    hasPanoramaGyroSensor = false
+  }
+
+  fun appendPanoramaPreviewThumbnail(slice: Bitmap) {
+    try {
+      val maxDim = 112
+      val scale = maxDim.toFloat() / maxOf(slice.width, slice.height).toFloat().coerceAtLeast(1f)
+      val tw = (slice.width * scale).roundToInt().coerceAtLeast(16)
+      val th = (slice.height * scale).roundToInt().coerceAtLeast(16)
+      val thumb = Bitmap.createScaledBitmap(slice, tw, th, true).asImageBitmap()
+      panoramaPreviewThumbnails = (panoramaPreviewThumbnails + thumb).takeLast(panoramaSpan.targetSegments + 2)
+    } catch (_: Throwable) {
+      // Ignore thumbnail scaling failures
+    }
+  }
+
+  fun cancelPanoramaSweep() {
+    if (!isCapturingPanorama) return
+    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    resetPanoramaSweepState()
+    if (!isInspection) {
+      Toast.makeText(context, "Panorama discarded", Toast.LENGTH_SHORT).show()
+    }
+  }
+
   fun finishPanoramaSweep() {
     if (!isCapturingPanorama) return
     isCapturingPanorama = false
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     showShutterFlash = true
+
+    val activeOrientation = panoramaOrientation
+    val activeTargetSegments = panoramaSpan.targetSegments
+    val activeFormat = photoFormat
+    val activeFilter = colorFilter
+    val activeExposureEv = exposureEv
+    val activeFlashMode = flashMode
+    val activeNightMode = nightMode
+    val activeLensFacing = lensFacing
+    val activeZoom = zoomLevel
+    val activeMirrorFront = mirrorFrontCamera
+    val capturedCountSnapshot = panoramaCapturedCount
 
     // Capture final frame at the end of the sweep if distinct from the last keyframe
     val finalSlice = captureHardwarePreviewFrame(extractPanoramaBand = true)
@@ -1691,110 +1763,175 @@ fun CameraScreen(
       if (lastSlice == null) {
         panoramaCapturedFrames.add(finalSlice)
       } else {
-        val (shiftFrac, _, zeroMad) = CameraEngine.estimatePanoramaPairAlignment(lastSlice, finalSlice)
+        val prevEval = if (activeOrientation == CameraPanoramaOrientation.VERTICAL) {
+          CameraEngine.rotateBitmap90(lastSlice, clockwise = false)
+        } else {
+          lastSlice
+        }
+        val currEval = if (activeOrientation == CameraPanoramaOrientation.VERTICAL) {
+          CameraEngine.rotateBitmap90(finalSlice, clockwise = false)
+        } else {
+          finalSlice
+        }
+        val (shiftFrac, _, zeroMad) = CameraEngine.estimatePanoramaPairAlignment(prevEval, currEval)
         if (zeroMad >= 2.2f && abs(shiftFrac) >= 0.08f) {
           panoramaCapturedFrames.add(finalSlice)
         }
       }
     }
 
+    val framesToStitch = panoramaCapturedFrames.toList()
     val outputFile = CameraEngine.createTimestampedPhotoFile(
       directory = cameraDirectory,
-      format = photoFormat,
+      format = activeFormat,
       subMode = CameraPhotoSubMode.PANORAMA,
     )
 
-    val stitchedHardware = if (panoramaCapturedFrames.isNotEmpty()) {
-      val rawStitched = CameraEngine.stitchPanoramaBitmaps(panoramaCapturedFrames)
-      if (rawStitched != null) {
-        CameraEngine.applyPhotoEnhancementsToBitmap(
-          bitmap = rawStitched,
-          filter = colorFilter,
-          exposureEv = exposureEv,
-          flashMode = flashMode,
-          subMode = CameraPhotoSubMode.PANORAMA,
-          nightMode = nightMode,
-        )
-      } else {
-        null
+    resetPanoramaSweepState()
+
+    if (framesToStitch.isNotEmpty()) {
+      isStitchingPanorama = true
+      coroutineScope.launch {
+        val savedFromHardware = withContext(Dispatchers.Default) {
+          try {
+            val rawStitched = CameraEngine.stitchPanoramaBitmaps(
+              frames = framesToStitch,
+              options = PanoramaStitchOptions(
+                orientation = activeOrientation,
+                applyCylindricalWarp = true,
+                useOptimalSeam = true,
+                autoCropBorders = true,
+                maxOutputDimension = PANORAMA_MAX_OUTPUT_DIMENSION,
+              ),
+            )
+            val stitchedHardware = if (rawStitched != null) {
+              CameraEngine.applyPhotoEnhancementsToBitmap(
+                bitmap = rawStitched,
+                filter = activeFilter,
+                exposureEv = activeExposureEv,
+                flashMode = activeFlashMode,
+                subMode = CameraPhotoSubMode.PANORAMA,
+                nightMode = activeNightMode,
+              )
+            } else {
+              null
+            }
+            if (stitchedHardware != null && stitchedHardware.width > 16 && stitchedHardware.height > 16) {
+              val bos = ByteArrayOutputStream()
+              val fmt = if (activeFormat == CameraPhotoFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+              val compressed = stitchedHardware.compress(fmt, 92, bos)
+              if (compressed) {
+                val rawBytes = bos.toByteArray()
+                val finalBytes = if (activeFormat == CameraPhotoFormat.JPG) {
+                  CameraEngine.injectPanoramaXmpMetadata(
+                    jpegBytes = rawBytes,
+                    fullPanoWidth = stitchedHardware.width,
+                    fullPanoHeight = stitchedHardware.height,
+                  )
+                } else {
+                  rawBytes
+                }
+                withContext(Dispatchers.IO) {
+                  writePhotoBytesAndPublishToGallery(
+                    outputFile = outputFile,
+                    bytes = finalBytes,
+                    mimeType = activeFormat.mimeType,
+                  )
+                }
+              } else {
+                false
+              }
+            } else {
+              false
+            }
+          } catch (_: Throwable) {
+            false
+          }
+        }
+
+        if (!savedFromHardware) {
+          withContext(Dispatchers.IO) {
+            CameraEngine.captureSyntheticPanoramaFile(
+              outputFile = outputFile,
+              lensFacing = activeLensFacing,
+              filter = activeFilter,
+              zoom = activeZoom,
+              exposureEv = activeExposureEv,
+              mirrorFront = activeMirrorFront,
+              flashMode = activeFlashMode,
+              nightMode = activeNightMode,
+              segments = capturedCountSnapshot.coerceAtLeast(activeTargetSegments),
+            )
+            scanSavedMediaInGallery(outputFile, activeFormat.mimeType)
+          }
+        }
+
+        isStitchingPanorama = false
+        refreshTrigger++
+        if (!isInspection) {
+          Toast.makeText(context, "Saved panorama ${outputFile.name}", Toast.LENGTH_SHORT).show()
+        }
       }
     } else {
-      null
-    }
-
-    var savedFromHardware = false
-    if (stitchedHardware != null && stitchedHardware.width > 16 && stitchedHardware.height > 16) {
-      savedFromHardware = try {
-        val bos = ByteArrayOutputStream()
-        val fmt = if (photoFormat == CameraPhotoFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-        val compressed = stitchedHardware.compress(fmt, 92, bos)
-        val bytes = bos.toByteArray()
-        if (compressed) {
-          writePhotoBytesAndPublishToGallery(
-            outputFile = outputFile,
-            bytes = bytes,
-            mimeType = photoFormat.mimeType,
-          )
-        } else {
-          false
-        }
-      } catch (_: Throwable) {
-        false
-      }
-    }
-
-    if (!savedFromHardware) {
+      // Synchronous synthetic fallback when no hardware preview frames are available (e.g. tests/inspection)
       CameraEngine.captureSyntheticPanoramaFile(
         outputFile = outputFile,
-        lensFacing = lensFacing,
-        filter = colorFilter,
-        zoom = zoomLevel,
-        exposureEv = exposureEv,
-        mirrorFront = mirrorFrontCamera,
-        flashMode = flashMode,
-        nightMode = nightMode,
-        segments = panoramaCapturedCount.coerceAtLeast(PANORAMA_TARGET_SEGMENTS),
+        lensFacing = activeLensFacing,
+        filter = activeFilter,
+        zoom = activeZoom,
+        exposureEv = activeExposureEv,
+        mirrorFront = activeMirrorFront,
+        flashMode = activeFlashMode,
+        nightMode = activeNightMode,
+        segments = capturedCountSnapshot.coerceAtLeast(activeTargetSegments),
       )
-      scanSavedMediaInGallery(outputFile, photoFormat.mimeType)
-    }
-
-    panoramaCapturedFrames.clear()
-    panoramaSweepProgress = 0f
-    panoramaCapturedCount = 0
-    panoramaVerticalOffsetNorm = 0f
-    refreshTrigger++
-    if (!isInspection) {
-      Toast.makeText(context, "Saved panorama ${outputFile.name}", Toast.LENGTH_SHORT).show()
+      if (activeFormat == CameraPhotoFormat.JPG && outputFile.exists()) {
+        try {
+          val rawBytes = outputFile.readBytes()
+          val withXmp = CameraEngine.injectPanoramaXmpMetadata(
+            jpegBytes = rawBytes,
+            fullPanoWidth = 1440,
+            fullPanoHeight = 480,
+          )
+          if (withXmp !== rawBytes) {
+            outputFile.writeBytes(withXmp)
+          }
+        } catch (_: Throwable) {}
+      }
+      scanSavedMediaInGallery(outputFile, activeFormat.mimeType)
+      refreshTrigger++
+      if (!isInspection) {
+        Toast.makeText(context, "Saved panorama ${outputFile.name}", Toast.LENGTH_SHORT).show()
+      }
     }
   }
 
   fun startPanoramaSweep() {
+    if (isStitchingPanorama) return
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    panoramaCapturedFrames.clear()
+    resetPanoramaSweepState()
     val firstSlice = captureHardwarePreviewFrame(extractPanoramaBand = true)
     if (firstSlice != null) {
       panoramaCapturedFrames.add(firstSlice)
+      appendPanoramaPreviewThumbnail(firstSlice)
     }
+    val totalSegs = panoramaSpan.targetSegments.coerceAtLeast(2)
     panoramaCapturedCount = 1
-    panoramaSweepProgress = 1f / PANORAMA_TARGET_SEGMENTS.toFloat()
-    panoramaVerticalOffsetNorm = 0f
+    panoramaSweepProgress = 1f / totalSegs.toFloat()
     isCapturingPanorama = true
   }
 
   // Cancel active panorama sweep if user switches away from Photo / Panorama sub-mode
   LaunchedEffect(captureMode, photoSubMode) {
     if (isCapturingPanorama && (captureMode != CameraCaptureMode.PHOTO || photoSubMode != CameraPhotoSubMode.PANORAMA)) {
-      isCapturingPanorama = false
-      panoramaCapturedFrames.clear()
-      panoramaSweepProgress = 0f
-      panoramaCapturedCount = 0
-      panoramaVerticalOffsetNorm = 0f
+      resetPanoramaSweepState()
     }
   }
 
-  // Live gyroscope + optical frame shift tracking while sweeping a panorama
-  DisposableEffect(isCapturingPanorama) {
+  // Primary gyroscope sensor-fusion tracker while sweeping a panorama (signed sweep, orientation-aware, roll & speed warnings)
+  DisposableEffect(isCapturingPanorama, panoramaSpan, panoramaOrientation) {
     if (!isCapturingPanorama || isInspection) {
+      hasPanoramaGyroSensor = false
       return@DisposableEffect onDispose {}
     }
     val sensorManager = try {
@@ -1808,10 +1945,11 @@ fun CameraScreen(
       null
     }
 
+    hasPanoramaGyroSensor = sensorManager != null && gyroSensor != null
     var lastTimestampNs = 0L
-    var accumulatedYawRad = 0f
-    var accumulatedPitchRad = 0f
-    val radiansPerSegment = 0.16f // ~9.2 degrees of horizontal rotation per panorama segment
+    var motionState = PanoramaMotionState()
+    val targetSegs = panoramaSpan.targetSegments.coerceAtLeast(2)
+    val radiansPerSegment = panoramaSpan.radiansPerSegment
 
     val sensorListener = object : SensorEventListener {
       override fun onSensorChanged(event: SensorEvent?) {
@@ -1819,27 +1957,44 @@ fun CameraScreen(
         if (ev.sensor?.type != Sensor.TYPE_GYROSCOPE || ev.values.size < 3) return
         if (lastTimestampNs != 0L) {
           val dtSec = ((ev.timestamp - lastTimestampNs) * 1e-9f).coerceIn(0f, 0.25f)
-          val pitchRate = ev.values[0]
-          val yawRate = ev.values[1]
-          accumulatedYawRad += abs(yawRate) * dtSec
-          accumulatedPitchRad = (accumulatedPitchRad + pitchRate * dtSec).coerceIn(-0.35f, 0.35f)
-          panoramaVerticalOffsetNorm = (accumulatedPitchRad / 0.35f).coerceIn(-1f, 1f)
+          val displayRot = activeTextureView?.display?.rotation ?: Surface.ROTATION_0
+          val (pitchRate, yawRate, rollRate) = CameraEngine.remapGyroRatesForDisplayRotation(
+            rawX = ev.values[0],
+            rawY = ev.values[1],
+            rawZ = ev.values[2],
+            displayRotation = displayRot,
+          )
+          motionState = CameraEngine.stepPanoramaGyroMotion(
+            state = motionState,
+            pitchRate = pitchRate,
+            yawRate = yawRate,
+            rollRate = rollRate,
+            dtSec = dtSec,
+            orientation = panoramaOrientation,
+          )
+          panoramaVerticalOffsetNorm = motionState.verticalOffsetNorm
+          panoramaRollDegrees = motionState.rollDegrees
+          panoramaPanDirectionSign = motionState.panDirectionSign
+          panoramaTooFast = motionState.isMovingTooFast
+          panoramaPanningBackward = motionState.isPanningBackward
 
-          val targetCount = (1 + (accumulatedYawRad / radiansPerSegment).toInt())
-            .coerceIn(1, PANORAMA_TARGET_SEGMENTS)
-          val rawProgress = ((1f + (accumulatedYawRad / radiansPerSegment)) / PANORAMA_TARGET_SEGMENTS.toFloat())
-            .coerceIn(1f / PANORAMA_TARGET_SEGMENTS.toFloat(), 1f)
+          val targetCount = (1 + (motionState.maxForwardRad / radiansPerSegment).toInt())
+            .coerceIn(1, targetSegs)
+          val rawProgress = ((1f + (motionState.maxForwardRad / radiansPerSegment)) / targetSegs.toFloat())
+            .coerceIn(1f / targetSegs.toFloat(), 1f)
           if (rawProgress > panoramaSweepProgress) {
             panoramaSweepProgress = rawProgress
           }
-          if (targetCount > panoramaCapturedCount) {
+          // Gate keyframe capture on forward progress and acceptable angular speed to avoid motion blur
+          if (targetCount > panoramaCapturedCount && !motionState.isPanningBackward && !motionState.isMovingTooFast) {
             val nextSlice = captureHardwarePreviewFrame(extractPanoramaBand = true)
             if (nextSlice != null) {
               panoramaCapturedFrames.add(nextSlice)
+              appendPanoramaPreviewThumbnail(nextSlice)
             }
             panoramaCapturedCount = targetCount
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            if (panoramaCapturedCount >= PANORAMA_TARGET_SEGMENTS) {
+            if (panoramaCapturedCount >= targetSegs) {
               finishPanoramaSweep()
             }
           }
@@ -1853,7 +2008,9 @@ fun CameraScreen(
     if (sensorManager != null && gyroSensor != null) {
       try {
         sensorManager.registerListener(sensorListener, gyroSensor, SensorManager.SENSOR_DELAY_GAME)
-      } catch (_: Throwable) {}
+      } catch (_: Throwable) {
+        hasPanoramaGyroSensor = false
+      }
     }
 
     onDispose {
@@ -1865,12 +2022,13 @@ fun CameraScreen(
     }
   }
 
-  // Optical frame-to-frame translation fallback when panning without gyroscope trigger
-  LaunchedEffect(isCapturingPanorama, activeTextureView) {
-    if (!isCapturingPanorama || isInspection) {
+  // Optical frame-to-frame translation fallback ONLY when device has no gyroscope sensor
+  LaunchedEffect(isCapturingPanorama, activeTextureView, hasPanoramaGyroSensor, panoramaSpan, panoramaOrientation) {
+    if (!isCapturingPanorama || isInspection || hasPanoramaGyroSensor) {
       return@LaunchedEffect
     }
-    while (isActive && isCapturingPanorama) {
+    val targetSegs = panoramaSpan.targetSegments.coerceAtLeast(2)
+    while (isActive && isCapturingPanorama && !hasPanoramaGyroSensor) {
       delay(130L)
       if (!isCapturingPanorama) break
       val candidate = captureHardwarePreviewFrame(extractPanoramaBand = true)
@@ -1878,24 +2036,39 @@ fun CameraScreen(
         val lastKeyframe = panoramaCapturedFrames.lastOrNull()
         if (lastKeyframe == null) {
           panoramaCapturedFrames.add(candidate)
+          appendPanoramaPreviewThumbnail(candidate)
         } else {
           val (shiftFrac, dyFrac, zeroMad) = withContext(Dispatchers.Default) {
-            CameraEngine.estimatePanoramaPairAlignment(lastKeyframe, candidate)
+            val prevEval = if (panoramaOrientation == CameraPanoramaOrientation.VERTICAL) {
+              CameraEngine.rotateBitmap90(lastKeyframe, clockwise = false)
+            } else {
+              lastKeyframe
+            }
+            val currEval = if (panoramaOrientation == CameraPanoramaOrientation.VERTICAL) {
+              CameraEngine.rotateBitmap90(candidate, clockwise = false)
+            } else {
+              candidate
+            }
+            CameraEngine.estimatePanoramaPairAlignment(prevEval, currEval)
           }
           panoramaVerticalOffsetNorm = (dyFrac * 4f).coerceIn(-1f, 1f)
+          if (panoramaPanDirectionSign == 0 && abs(shiftFrac) >= 0.08f) {
+            panoramaPanDirectionSign = if (shiftFrac < 0f) -1 else 1
+          }
           val absShift = abs(shiftFrac)
           val stepThreshold = 0.22f
           val partialSegment = (absShift / stepThreshold).coerceIn(0f, 1f)
-          val opticalProgress = ((panoramaCapturedCount.toFloat() + partialSegment * 0.85f) / PANORAMA_TARGET_SEGMENTS.toFloat())
+          val opticalProgress = ((panoramaCapturedCount.toFloat() + partialSegment * 0.85f) / targetSegs.toFloat())
             .coerceIn(panoramaSweepProgress, 1f)
           panoramaSweepProgress = opticalProgress
 
           if (zeroMad >= 2.8f && absShift >= stepThreshold) {
             panoramaCapturedFrames.add(candidate)
-            panoramaCapturedCount = (panoramaCapturedCount + 1).coerceAtMost(PANORAMA_TARGET_SEGMENTS)
-            panoramaSweepProgress = (panoramaCapturedCount.toFloat() / PANORAMA_TARGET_SEGMENTS.toFloat()).coerceIn(0f, 1f)
+            appendPanoramaPreviewThumbnail(candidate)
+            panoramaCapturedCount = (panoramaCapturedCount + 1).coerceAtMost(targetSegs)
+            panoramaSweepProgress = (panoramaCapturedCount.toFloat() / targetSegs.toFloat()).coerceIn(0f, 1f)
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            if (panoramaCapturedCount >= PANORAMA_TARGET_SEGMENTS) {
+            if (panoramaCapturedCount >= targetSegs) {
               finishPanoramaSweep()
               break
             }
@@ -2316,6 +2489,7 @@ fun CameraScreen(
             mirrorFront = mirrorFrontCamera,
             captureMode = captureMode,
             focusTarget = activeFocusTarget,
+            lockAeAwb = isCapturingPanorama,
             onTextureViewReady = { tv -> activeTextureView = tv },
             onHardwareZoomChanged = { hwZoom -> activeHardwareZoom = hwZoom },
             onVideoControllerReady = { controller -> activeVideoController = controller },
@@ -2377,10 +2551,30 @@ fun CameraScreen(
           val reticleTopInset = (topOverlayHeight + 24.dp - frameTopInScreen).coerceAtLeast(24.dp)
           PanoramaReticleOverlayCanvas(
             isCapturingPanorama = isCapturingPanorama,
+            isStitchingPanorama = isStitchingPanorama,
             sweepProgress = panoramaSweepProgress,
             capturedSegments = panoramaCapturedCount,
-            targetSegments = PANORAMA_TARGET_SEGMENTS,
+            targetSegments = panoramaSpan.targetSegments,
             verticalOffsetNorm = panoramaVerticalOffsetNorm,
+            rollDegrees = panoramaRollDegrees,
+            panDirectionSign = panoramaPanDirectionSign,
+            orientation = panoramaOrientation,
+            span = panoramaSpan,
+            isMovingTooFast = panoramaTooFast,
+            isPanningBackward = panoramaPanningBackward,
+            previewThumbnails = panoramaPreviewThumbnails,
+            onSelectSpan = { nextSpan ->
+              panoramaSpan = nextSpan
+              prefs?.edit()?.putString(PREF_KEY_CAMERA_PANORAMA_SPAN, nextSpan.name)?.apply()
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            },
+            onToggleOrientation = {
+              val nextOrient = panoramaOrientation.toggle()
+              panoramaOrientation = nextOrient
+              prefs?.edit()?.putString(PREF_KEY_CAMERA_PANORAMA_ORIENTATION, nextOrient.name)?.apply()
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            },
+            onCancelSweep = { cancelPanoramaSweep() },
             topInset = reticleTopInset,
             modifier = Modifier
               .fillMaxSize()
@@ -3769,7 +3963,11 @@ fun CameraScreen(
                       )
                       else -> Icon(
                         imageVector = when (activePhotoSubMode) {
-                          CameraPhotoSubMode.PANORAMA -> Icons.Default.PanoramaHorizontal
+                          CameraPhotoSubMode.PANORAMA -> if (panoramaOrientation == CameraPanoramaOrientation.VERTICAL) {
+                            Icons.Default.PanoramaVertical
+                          } else {
+                            Icons.Default.PanoramaHorizontal
+                          }
                           CameraPhotoSubMode.HDR -> Icons.Default.HdrOn
                           CameraPhotoSubMode.BURST -> Icons.Default.BurstMode
                           CameraPhotoSubMode.STANDARD -> Icons.Default.Camera
@@ -4123,6 +4321,7 @@ private fun HardwareCamera2Preview(
   mirrorFront: Boolean,
   captureMode: CameraCaptureMode,
   focusTarget: CameraSmartFocusTarget?,
+  lockAeAwb: Boolean = false,
   onTextureViewReady: (TextureView?) -> Unit,
   onHardwareZoomChanged: (Float) -> Unit = {},
   onVideoControllerReady: (CameraHardwareVideoController?) -> Unit = {},
@@ -4291,13 +4490,14 @@ private fun HardwareCamera2Preview(
     flashMode,
     captureMode,
     focusTarget,
+    lockAeAwb,
     captureSession,
     previewBuilder,
   ) {
     val session = captureSession ?: return@LaunchedEffect
     val builder = previewBuilder ?: return@LaunchedEffect
     val chars = activeCharacteristics
-    val controlSignature = listOf<Any?>(zoomLevel, sessionTarget, exposureEv, flashMode, captureMode, session, builder)
+    val controlSignature = listOf<Any?>(zoomLevel, sessionTarget, exposureEv, flashMode, captureMode, lockAeAwb, session, builder)
     val controlsChanged = controlSignature != lastAppliedControlSignature
     val nowUptimeMs = android.os.SystemClock.uptimeMillis()
     val afUpdateNeeded = CameraEngine.shouldUpdateHardwareAfRegion(
@@ -4351,6 +4551,14 @@ private fun HardwareCamera2Preview(
           val targetSteps = (evRange.lower + normalized * (evRange.upper - evRange.lower)).roundToInt()
             .coerceIn(evRange.lower, evRange.upper)
           builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, targetSteps)
+        }
+
+        // Lock hardware AE & AWB during active panorama sweep for uniform exposure and color temperature
+        if (chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true) {
+          builder.set(CaptureRequest.CONTROL_AE_LOCK, lockAeAwb)
+        }
+        if (chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) {
+          builder.set(CaptureRequest.CONTROL_AWB_LOCK, lockAeAwb)
         }
 
         val maxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
@@ -5637,49 +5845,136 @@ private fun DocumentNoteReticleOverlayCanvas(
 @Composable
 private fun PanoramaReticleOverlayCanvas(
   isCapturingPanorama: Boolean,
+  isStitchingPanorama: Boolean = false,
   sweepProgress: Float,
   capturedSegments: Int,
   targetSegments: Int = PANORAMA_TARGET_SEGMENTS,
   verticalOffsetNorm: Float = 0f,
+  rollDegrees: Float = 0f,
+  panDirectionSign: Int = 0,
+  orientation: CameraPanoramaOrientation = CameraPanoramaOrientation.HORIZONTAL,
+  span: CameraPanoramaSpan = CameraPanoramaSpan.WIDE,
+  isMovingTooFast: Boolean = false,
+  isPanningBackward: Boolean = false,
+  previewThumbnails: List<ImageBitmap> = emptyList(),
+  onSelectSpan: (CameraPanoramaSpan) -> Unit = {},
+  onToggleOrientation: () -> Unit = {},
+  onCancelSweep: () -> Unit = {},
   modifier: Modifier = Modifier,
   topInset: Dp = 24.dp,
 ) {
-  val bracketColor = if (isCapturingPanorama) {
-    MaterialTheme.colorScheme.primary
-  } else {
-    MaterialTheme.colorScheme.tertiary
+  val isWarning = isCapturingPanorama && (isMovingTooFast || isPanningBackward)
+  val bracketColor = when {
+    isWarning -> MaterialTheme.colorScheme.error
+    isCapturingPanorama -> MaterialTheme.colorScheme.primary
+    else -> MaterialTheme.colorScheme.tertiary
   }
   val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-  val progressFillColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.26f)
+  val progressFillColor = if (isWarning) {
+    MaterialTheme.colorScheme.error.copy(alpha = 0.26f)
+  } else {
+    MaterialTheme.colorScheme.primary.copy(alpha = 0.26f)
+  }
   val guideLineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-  val activeDotColor = MaterialTheme.colorScheme.tertiary
+  val activeDotColor = if (isWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
   val clampedProgress = sweepProgress.coerceIn(0f, 1f)
   val totalSegs = targetSegments.coerceAtLeast(2)
+  val isVertical = orientation == CameraPanoramaOrientation.VERTICAL
+  val isReverse = panDirectionSign < 0
 
   Box(modifier = modifier) {
     Canvas(modifier = Modifier.fillMaxSize()) {
-      val panoW = (size.width * 0.86f).coerceAtLeast(180.dp.toPx())
-      val panoH = (panoW * 0.36f).coerceIn(88.dp.toPx(), 140.dp.toPx())
-      val left = (size.width - panoW) / 2f
-      val top = (topInset.toPx() + (size.height - topInset.toPx() - panoH) * 0.35f)
-        .coerceAtMost((size.height - panoH).coerceAtLeast(0f))
+      val panoW: Float
+      val panoH: Float
+      val left: Float
+      val top: Float
+      if (isVertical) {
+        panoW = (size.width * 0.28f).coerceIn(88.dp.toPx(), 132.dp.toPx())
+        panoH = ((size.height - topInset.toPx()) * 0.56f).coerceIn(180.dp.toPx(), 340.dp.toPx())
+        left = (size.width - panoW) / 2f
+        top = (topInset.toPx() + 64.dp.toPx() + (size.height - topInset.toPx() - 64.dp.toPx() - panoH) * 0.28f)
+          .coerceIn(topInset.toPx() + 56.dp.toPx(), (size.height - panoH).coerceAtLeast(0f))
+      } else {
+        panoW = (size.width * 0.86f).coerceAtLeast(180.dp.toPx())
+        panoH = (panoW * 0.36f).coerceIn(88.dp.toPx(), 140.dp.toPx())
+        left = (size.width - panoW) / 2f
+        top = (topInset.toPx() + 56.dp.toPx() + (size.height - topInset.toPx() - 56.dp.toPx() - panoH) * 0.30f)
+          .coerceAtMost((size.height - panoH).coerceAtLeast(0f))
+      }
       val right = left + panoW
       val bottom = top + panoH
+      val cx = (left + right) / 2f
       val cy = (top + bottom) / 2f
       val armLen = minOf(panoW, panoH) * 0.22f
       val strokePx = 3.5.dp.toPx()
 
-      // Live sweep progress fill inside the panoramic track
-      if (isCapturingPanorama && clampedProgress > 0f) {
-        drawRoundRect(
-          color = progressFillColor,
-          topLeft = Offset(left, top),
-          size = Size(panoW * clampedProgress, panoH),
-          cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
-        )
+      // Live scrolling preview ribbon thumbnails inside the panoramic track
+      if (isCapturingPanorama && previewThumbnails.isNotEmpty()) {
+        val count = previewThumbnails.size
+        val inset = 4.dp.toPx()
+        if (isVertical) {
+          val innerW = (panoW - inset * 2f).coerceAtLeast(16f)
+          val innerH = (panoH - inset * 2f).coerceAtLeast(16f)
+          val slotH = (innerH / totalSegs.toFloat()).coerceAtLeast(8f)
+          for (i in 0 until minOf(count, totalSegs)) {
+            val thumb = previewThumbnails[i]
+            val dstTop = if (isReverse) {
+              top + inset + i * slotH
+            } else {
+              bottom - inset - (i + 1) * slotH
+            }
+            drawImage(
+              image = thumb,
+              dstOffset = IntOffset((left + inset).roundToInt(), dstTop.roundToInt()),
+              dstSize = IntSize(innerW.roundToInt().coerceAtLeast(1), slotH.roundToInt().coerceAtLeast(1)),
+              alpha = 0.78f,
+            )
+          }
+        } else {
+          val innerW = (panoW - inset * 2f).coerceAtLeast(16f)
+          val innerH = (panoH - inset * 2f).coerceAtLeast(16f)
+          val slotW = (innerW / totalSegs.toFloat()).coerceAtLeast(8f)
+          for (i in 0 until minOf(count, totalSegs)) {
+            val thumb = previewThumbnails[i]
+            val dstLeft = if (isReverse) {
+              right - inset - (i + 1) * slotW
+            } else {
+              left + inset + i * slotW
+            }
+            drawImage(
+              image = thumb,
+              dstOffset = IntOffset(dstLeft.roundToInt(), (top + inset).roundToInt()),
+              dstSize = IntSize(slotW.roundToInt().coerceAtLeast(1), innerH.roundToInt().coerceAtLeast(1)),
+              alpha = 0.78f,
+            )
+          }
+        }
       }
 
-      // Wide panoramic sweep track container
+      // Live sweep progress fill inside the panoramic track (auto-flips for reverse sweep direction)
+      if (isCapturingPanorama && clampedProgress > 0f) {
+        if (isVertical) {
+          val fillH = panoH * clampedProgress
+          val fillTop = if (isReverse) top else bottom - fillH
+          drawRoundRect(
+            color = progressFillColor,
+            topLeft = Offset(left, fillTop),
+            size = Size(panoW, fillH),
+            cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+          )
+        } else {
+          val fillW = panoW * clampedProgress
+          val fillLeft = if (isReverse) right - fillW else left
+          drawRoundRect(
+            color = progressFillColor,
+            topLeft = Offset(fillLeft, top),
+            size = Size(fillW, panoH),
+            cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+          )
+        }
+      }
+
+      // Panoramic sweep track container
       drawRoundRect(
         color = trackColor,
         topLeft = Offset(left, top),
@@ -5688,47 +5983,109 @@ private fun PanoramaReticleOverlayCanvas(
         style = Stroke(width = 1.5.dp.toPx()),
       )
 
-      // Dashed horizontal horizon alignment line
-      drawLine(
-        color = guideLineColor,
-        start = Offset(left + 16.dp.toPx(), cy),
-        end = Offset(right - 16.dp.toPx(), cy),
-        strokeWidth = 1.5.dp.toPx(),
-        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
-      )
-
-      // Segment vertical dividers & alignment target dots
-      for (i in 1 until totalSegs) {
-        val segX = left + (panoW * i) / totalSegs.toFloat()
+      // Dashed alignment guide line
+      if (isVertical) {
         drawLine(
-          color = trackColor,
-          start = Offset(segX, top + 10.dp.toPx()),
-          end = Offset(segX, bottom - 10.dp.toPx()),
-          strokeWidth = 1.dp.toPx(),
+          color = guideLineColor,
+          start = Offset(cx, top + 16.dp.toPx()),
+          end = Offset(cx, bottom - 16.dp.toPx()),
+          strokeWidth = 1.5.dp.toPx(),
+          pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
         )
-      }
-      for (i in 0 until totalSegs) {
-        val dotX = left + panoW * ((i + 0.5f) / totalSegs.toFloat())
-        val isCaptured = isCapturingPanorama && i < capturedSegments
-        drawCircle(
-          color = if (isCaptured) activeDotColor else guideLineColor,
-          radius = if (isCaptured) 5.5.dp.toPx() else 3.5.dp.toPx(),
-          center = Offset(dotX, cy),
+        for (i in 1 until totalSegs) {
+          val segY = top + (panoH * i) / totalSegs.toFloat()
+          drawLine(
+            color = trackColor,
+            start = Offset(left + 10.dp.toPx(), segY),
+            end = Offset(right - 10.dp.toPx(), segY),
+            strokeWidth = 1.dp.toPx(),
+          )
+        }
+        for (i in 0 until totalSegs) {
+          val dotY = if (isReverse) {
+            top + panoH * ((i + 0.5f) / totalSegs.toFloat())
+          } else {
+            bottom - panoH * ((i + 0.5f) / totalSegs.toFloat())
+          }
+          val isCaptured = isCapturingPanorama && i < capturedSegments
+          drawCircle(
+            color = if (isCaptured) activeDotColor else guideLineColor,
+            radius = if (isCaptured) 5.dp.toPx() else 3.dp.toPx(),
+            center = Offset(cx, dotY),
+          )
+        }
+        if (isCapturingPanorama) {
+          val cursorY = if (isReverse) {
+            (top + 16.dp.toPx() + (panoH - 32.dp.toPx()) * clampedProgress)
+          } else {
+            (bottom - 16.dp.toPx() - (panoH - 32.dp.toPx()) * clampedProgress)
+          }.coerceIn(top + 16.dp.toPx(), bottom - 16.dp.toPx())
+          val cursorX = (cx + verticalOffsetNorm.coerceIn(-1f, 1f) * (panoW * 0.28f))
+            .coerceIn(left + 14.dp.toPx(), right - 14.dp.toPx())
+          drawCircle(
+            color = activeDotColor,
+            radius = 10.dp.toPx(),
+            center = Offset(cursorX, cursorY),
+            style = Stroke(width = 2.dp.toPx()),
+          )
+        }
+      } else {
+        drawLine(
+          color = guideLineColor,
+          start = Offset(left + 16.dp.toPx(), cy),
+          end = Offset(right - 16.dp.toPx(), cy),
+          strokeWidth = 1.5.dp.toPx(),
+          pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
         )
-      }
-
-      // Live moving reticle ring tracking horizontal sweep progress and vertical horizon tilt
-      if (isCapturingPanorama) {
-        val cursorX = (left + 16.dp.toPx() + (panoW - 32.dp.toPx()) * clampedProgress)
-          .coerceIn(left + 16.dp.toPx(), right - 16.dp.toPx())
-        val cursorY = (cy + verticalOffsetNorm.coerceIn(-1f, 1f) * (panoH * 0.28f))
-          .coerceIn(top + 14.dp.toPx(), bottom - 14.dp.toPx())
-        drawCircle(
-          color = activeDotColor,
-          radius = 10.dp.toPx(),
-          center = Offset(cursorX, cursorY),
-          style = Stroke(width = 2.dp.toPx()),
-        )
+        for (i in 1 until totalSegs) {
+          val segX = left + (panoW * i) / totalSegs.toFloat()
+          drawLine(
+            color = trackColor,
+            start = Offset(segX, top + 10.dp.toPx()),
+            end = Offset(segX, bottom - 10.dp.toPx()),
+            strokeWidth = 1.dp.toPx(),
+          )
+        }
+        for (i in 0 until totalSegs) {
+          val dotX = if (isReverse) {
+            right - panoW * ((i + 0.5f) / totalSegs.toFloat())
+          } else {
+            left + panoW * ((i + 0.5f) / totalSegs.toFloat())
+          }
+          val isCaptured = isCapturingPanorama && i < capturedSegments
+          drawCircle(
+            color = if (isCaptured) activeDotColor else guideLineColor,
+            radius = if (isCaptured) 5.dp.toPx() else 3.dp.toPx(),
+            center = Offset(dotX, cy),
+          )
+        }
+        if (isCapturingPanorama) {
+          val cursorX = if (isReverse) {
+            (right - 16.dp.toPx() - (panoW - 32.dp.toPx()) * clampedProgress)
+          } else {
+            (left + 16.dp.toPx() + (panoW - 32.dp.toPx()) * clampedProgress)
+          }.coerceIn(left + 16.dp.toPx(), right - 16.dp.toPx())
+          val cursorY = (cy + verticalOffsetNorm.coerceIn(-1f, 1f) * (panoH * 0.28f))
+            .coerceIn(top + 14.dp.toPx(), bottom - 14.dp.toPx())
+          drawCircle(
+            color = activeDotColor,
+            radius = 10.dp.toPx(),
+            center = Offset(cursorX, cursorY),
+            style = Stroke(width = 2.dp.toPx()),
+          )
+          // Subtle roll-angle indicator tick through reticle ring
+          val rollRad = Math.toRadians(rollDegrees.coerceIn(-30f, 30f).toDouble()).toFloat()
+          val tickLen = 14.dp.toPx()
+          val dxTick = kotlin.math.cos(rollRad) * tickLen
+          val dyTick = kotlin.math.sin(rollRad) * tickLen
+          drawLine(
+            color = activeDotColor,
+            start = Offset(cursorX - dxTick, cursorY - dyTick),
+            end = Offset(cursorX + dxTick, cursorY + dyTick),
+            strokeWidth = 1.5.dp.toPx(),
+            cap = StrokeCap.Round,
+          )
+        }
       }
 
       // Corner brackets
@@ -5742,35 +6099,165 @@ private fun PanoramaReticleOverlayCanvas(
       drawLine(bracketColor, Offset(right, bottom - armLen), Offset(right, bottom), strokePx, StrokeCap.Round)
     }
 
-    // Panorama guidance / active sweep status badge
+    // Panorama guidance badge + inline span / orientation / cancel controls
     val hexagonEnabled = currentHexagonIconButtons()
-    Surface(
-      shape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(20.dp),
-      color = if (isCapturingPanorama) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
-      } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
-      },
+    val pillShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(20.dp)
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(8.dp),
       modifier = Modifier
         .align(Alignment.TopCenter)
-        .padding(top = (topInset - 4.dp).coerceAtLeast(8.dp))
-        .testTag("panorama_sweep_status_badge"),
+        .padding(top = (topInset - 4.dp).coerceAtLeast(8.dp)),
     ) {
-      Text(
-        text = if (isCapturingPanorama) {
+      val badgeContainerColor = when {
+        isWarning -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f)
+        isStitchingPanorama -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f)
+        isCapturingPanorama -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
+      }
+      val badgeContentColor = when {
+        isWarning -> MaterialTheme.colorScheme.onErrorContainer
+        isStitchingPanorama -> MaterialTheme.colorScheme.onSecondaryContainer
+        isCapturingPanorama -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+      }
+      val statusText = when {
+        isStitchingPanorama -> "Stitching panorama…"
+        isCapturingPanorama && isMovingTooFast -> "Slow down • Pan steadily"
+        isCapturingPanorama && isPanningBackward -> "Keep panning forward"
+        isCapturingPanorama && abs(verticalOffsetNorm) > 0.55f ->
+          if (isVertical) "Keep centered • ${capturedSegments.coerceAtLeast(1)}/$totalSegs" else "Keep level • ${capturedSegments.coerceAtLeast(1)}/$totalSegs"
+        isCapturingPanorama ->
           "SWEEPING ${capturedSegments.coerceAtLeast(1)}/$totalSegs • Pan & tap shutter to finish"
-        } else {
-          "Panorama • Tap shutter and pan slowly"
-        },
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = if (isCapturingPanorama) {
-          MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-          MaterialTheme.colorScheme.onSurface
-        },
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-      )
+        else ->
+          "Panorama (${span.shortLabel} • ${orientation.shortLabel}) • Tap shutter and pan slowly"
+      }
+
+      Surface(
+        shape = pillShape,
+        color = badgeContainerColor,
+        modifier = Modifier.testTag("panorama_sweep_status_badge"),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+        ) {
+          if (isStitchingPanorama) {
+            CircularProgressIndicator(
+              strokeWidth = 2.dp,
+              color = badgeContentColor,
+              modifier = Modifier.size(12.dp),
+            )
+          }
+          Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = badgeContentColor,
+          )
+        }
+      }
+
+      if (isCapturingPanorama) {
+        Surface(
+          shape = pillShape,
+          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f),
+          modifier = Modifier
+            .clip(pillShape)
+            .clickable { onCancelSweep() }
+            .testTag("panorama_cancel_button"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Close,
+              contentDescription = "Discard panorama",
+              tint = MaterialTheme.colorScheme.onErrorContainer,
+              modifier = Modifier.size(14.dp),
+            )
+            Text(
+              text = "Discard",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+          }
+        }
+      } else if (!isStitchingPanorama) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.testTag("panorama_controls_row"),
+        ) {
+          // Horizontal / Vertical toggle pill
+          Surface(
+            shape = pillShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier
+              .clip(pillShape)
+              .clickable { onToggleOrientation() }
+              .testTag("panorama_orientation_toggle"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+              Icon(
+                imageVector = if (isVertical) Icons.Default.PanoramaVertical else Icons.Default.PanoramaHorizontal,
+                contentDescription = "Toggle panorama orientation",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp),
+              )
+              Text(
+                text = orientation.shortLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+
+          // Span selector pills (Wide / 180° / 360°)
+          CameraPanoramaSpan.entries.forEach { option ->
+            val selected = option == span
+            Surface(
+              shape = pillShape,
+              color = if (selected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+              } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f)
+              },
+              border = if (selected) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+              } else {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+              },
+              modifier = Modifier
+                .clip(pillShape)
+                .clickable { onSelectSpan(option) }
+                .testTag("panorama_span_${option.name}"),
+            ) {
+              Text(
+                text = option.shortLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) {
+                  MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              )
+            }
+          }
+        }
+      }
     }
   }
 }

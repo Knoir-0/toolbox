@@ -137,11 +137,26 @@ class CameraScreenTest {
     assertEquals(1, mediaAfterPhoto.size)
     assertTrue(mediaAfterPhoto.first().name.startsWith("IMG_"))
 
-    // Select Panorama from the Photo navigation pill bar, start a panorama sweep, and finish/stitch the panorama
+    // Select Panorama from the Photo navigation pill bar, verify controls, discard a sweep, then finish/stitch a panorama
     composeTestRule.onNodeWithTag("photo_sub_mode_PANORAMA").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_panorama_reticle_overlay").assertIsDisplayed()
     composeTestRule.onNodeWithTag("panorama_sweep_status_badge").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("panorama_orientation_toggle").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("panorama_span_PANORAMIC_180").assertIsDisplayed()
+
+    // Toggle orientation to Vertical and select 180° span
+    composeTestRule.onNodeWithTag("panorama_orientation_toggle").performClick()
+    composeTestRule.onNodeWithTag("panorama_span_PANORAMIC_180").performClick()
+    composeTestRule.waitForIdle()
+
+    // Start a sweep and discard it via Discard button (should not save a file)
+    composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("panorama_cancel_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("panorama_cancel_button").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(1, CameraEngine.listCapturedMedia(tempCameraDir).size)
 
     // Start panorama sweep
     composeTestRule.onNodeWithTag("camera_shutter_button").performClick()

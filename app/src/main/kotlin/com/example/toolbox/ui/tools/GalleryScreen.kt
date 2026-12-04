@@ -113,6 +113,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PanoramaHorizontal
 import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
@@ -4488,7 +4489,9 @@ private fun PhotoTileCard(
         modifier = Modifier.fillMaxSize(),
       )
 
-      if ((photo.isVideo || photo.isAnimatedImage) && !isCompact) {
+      val isPanoramaPhoto = !photo.isVideo && !photo.isAnimatedImage &&
+        photo.name.startsWith("PANO_", ignoreCase = true)
+      if ((photo.isVideo || photo.isAnimatedImage || isPanoramaPhoto) && !isCompact) {
         Surface(
           shape = CircleShape,
           color = Color.Black.copy(alpha = 0.62f),
@@ -4500,7 +4503,8 @@ private fun PhotoTileCard(
               when {
                 isPlayingVideoPreview -> "video_preview_playing_badge_${photo.name}"
                 photo.isVideo -> "video_tile_badge_${photo.name}"
-                else -> "gif_tile_badge_${photo.name}"
+                photo.isAnimatedImage -> "gif_tile_badge_${photo.name}"
+                else -> "panorama_tile_badge_${photo.name}"
               }
             ),
         ) {
@@ -4510,13 +4514,15 @@ private fun PhotoTileCard(
                 isPlayingVideoPreview && photo.isVideo -> Icons.AutoMirrored.Filled.VolumeOff
                 isPlayingVideoPreview -> Icons.Default.PlayArrow
                 photo.isVideo -> Icons.Default.PlayArrow
-                else -> Icons.Default.Gif
+                photo.isAnimatedImage -> Icons.Default.Gif
+                else -> Icons.Default.PanoramaHorizontal
               },
               contentDescription = when {
                 isPlayingVideoPreview && photo.isVideo -> "Playing muted video preview"
                 isPlayingVideoPreview -> "Playing animated image preview"
                 photo.isVideo -> "Video"
-                else -> "Animated image"
+                photo.isAnimatedImage -> "Animated image"
+                else -> "Panorama"
               },
               tint = Color.White,
               modifier = Modifier.size(13.dp),

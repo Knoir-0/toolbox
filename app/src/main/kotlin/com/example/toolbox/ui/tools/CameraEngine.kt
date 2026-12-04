@@ -54,11 +54,13 @@ import java.util.zip.Deflater
 import java.util.zip.Inflater
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tan
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 const val CAMERA_PREFS_NAME = "camera_tool_preferences"
@@ -78,8 +80,12 @@ const val PREF_KEY_CAMERA_VISION_THRESHOLD = "camera_vision_threshold"
 const val PREF_KEY_CAMERA_VISION_PRESET = "camera_vision_preset"
 const val PREF_KEY_CAMERA_PHOTO_SUB_MODE = "camera_photo_sub_mode"
 const val PREF_KEY_CAMERA_NIGHT_MODE = "camera_night_mode"
+const val PREF_KEY_CAMERA_PANORAMA_SPAN = "camera_panorama_span"
+const val PREF_KEY_CAMERA_PANORAMA_ORIENTATION = "camera_panorama_orientation"
 
 const val PANORAMA_TARGET_SEGMENTS = 5
+const val PANORAMA_MAX_OUTPUT_DIMENSION = 8192
+const val PANORAMA_TOO_FAST_RAD_PER_SEC = 1.15f
 
 const val DEFAULT_CAMERA_FOLDER_SUBPATH = "DCIM/Camera"
 const val DEFAULT_CAMERA_FOLDER_DISPLAY = "/DCIM/Camera"
@@ -509,6 +515,120 @@ enum class CameraPhotoSubMode(
       } ?: DEFAULT
     }
   }
+}
+
+/**
+ * Configurable angular span presets for [CameraPhotoSubMode.PANORAMA].
+ */
+enum class CameraPanoramaSpan(
+  val displayName: String,
+  val shortLabel: String,
+  val targetSegments: Int,
+  val targetSweepDegrees: Float,
+  val radiansPerSegment: Float,
+) {
+  WIDE(
+    displayName = "Wide",
+    shortLabel = "Wide",
+    targetSegments = PANORAMA_TARGET_SEGMENTS,
+    targetSweepDegrees = 90f,
+    radiansPerSegment = 0.16f,
+  ),
+  PANORAMIC_180(
+    displayName = "180°",
+    shortLabel = "180°",
+    targetSegments = 9,
+    targetSweepDegrees = 180f,
+    radiansPerSegment = 0.22f,
+  ),
+  FULL_360(
+    displayName = "360°",
+    shortLabel = "360°",
+    targetSegments = 16,
+    targetSweepDegrees = 360f,
+    radiansPerSegment = 0.24f,
+  ),
+  ;
+
+  fun next(): CameraPanoramaSpan {
+    val nextIndex = (ordinal + 1) % entries.size
+    return entries[nextIndex]
+  }
+
+  companion object {
+    val DEFAULT: CameraPanoramaSpan = WIDE
+
+    fun fromNameOrDefault(name: String?): CameraPanoramaSpan {
+      if (name.isNullOrBlank()) return DEFAULT
+      val trimmed = name.trim()
+      return entries.find {
+        it.name.equals(trimmed, ignoreCase = true) ||
+          it.displayName.equals(trimmed, ignoreCase = true) ||
+          it.shortLabel.equals(trimmed, ignoreCase = true)
+      } ?: DEFAULT
+    }
+  }
+}
+
+/**
+ * Sweep axis orientation for [CameraPhotoSubMode.PANORAMA].
+ */
+enum class CameraPanoramaOrientation(
+  val displayName: String,
+  val shortLabel: String,
+) {
+  HORIZONTAL(displayName = "Horizontal", shortLabel = "Horiz"),
+  VERTICAL(displayName = "Vertical", shortLabel = "Vert"),
+  ;
+
+  fun toggle(): CameraPanoramaOrientation =
+    if (this == HORIZONTAL) VERTICAL else HORIZONTAL
+
+  companion object {
+    val DEFAULT: CameraPanoramaOrientation = HORIZONTAL
+
+    fun fromNameOrDefault(name: String?): CameraPanoramaOrientation {
+      if (name.isNullOrBlank()) return DEFAULT
+      val trimmed = name.trim()
+      return entries.find {
+        it.name.equals(trimmed, ignoreCase = true) ||
+          it.displayName.equals(trimmed, ignoreCase = true) ||
+          it.shortLabel.equals(trimmed, ignoreCase = true)
+      } ?: DEFAULT
+    }
+  }
+}
+
+/**
+ * Configuration options for [CameraEngine.stitchPanoramaBitmaps].
+ */
+data class PanoramaStitchOptions(
+  val orientation: CameraPanoramaOrientation = CameraPanoramaOrientation.HORIZONTAL,
+  val overlapFraction: Float = 0.22f,
+  val horizontalFovDegrees: Float = 62f,
+  val applyCylindricalWarp: Boolean = true,
+  val useOptimalSeam: Boolean = true,
+  val autoCropBorders: Boolean = true,
+  val maxOutputDimension: Int = PANORAMA_MAX_OUTPUT_DIMENSION,
+)
+
+/**
+ * Immutable motion tracking state updated during an active panorama sweep.
+ */
+data class PanoramaMotionState(
+  val signedSweepRad: Float = 0f,
+  val crossAxisDriftRad: Float = 0f,
+  val rollRad: Float = 0f,
+  val panDirectionSign: Int = 0, // 0 = undecided, +1 = forward (L->R or B->T), -1 = reverse (R->L or T->B)
+  val maxForwardRad: Float = 0f,
+  val isMovingTooFast: Boolean = false,
+  val isPanningBackward: Boolean = false,
+) {
+  val verticalOffsetNorm: Float
+    get() = (crossAxisDriftRad / 0.35f).coerceIn(-1f, 1f)
+
+  val rollDegrees: Float
+    get() = Math.toDegrees(rollRad.toDouble()).toFloat().coerceIn(-45f, 45f)
 }
 
 /**
@@ -4092,13 +4212,227 @@ object CameraEngine {
   }
 
   /**
-   * Crops a tall portrait viewfinder frame to its central horizontal panoramic horizon band
-   * so stitched panorama slices produce a true wide panoramic aspect ratio matching the
-   * viewfinder Panorama reticle window.
+   * Remaps raw Android gyroscope angular rates `(x, y, z)` into screen-aligned
+   * `(pitchRate, yawRate, rollRate)` for the given `Surface.ROTATION_*` constant (`0..3`).
    */
-  fun extractPanoramaBandFromFrame(frame: Bitmap): Bitmap {
+  fun remapGyroRatesForDisplayRotation(
+    rawX: Float,
+    rawY: Float,
+    rawZ: Float,
+    displayRotation: Int,
+  ): Triple<Float, Float, Float> = when (displayRotation) {
+    1 -> Triple(-rawY, rawX, rawZ) // Surface.ROTATION_90 (landscape left)
+    2 -> Triple(-rawX, -rawY, rawZ) // Surface.ROTATION_180 (upside down)
+    3 -> Triple(rawY, -rawX, rawZ) // Surface.ROTATION_270 (landscape right)
+    else -> Triple(rawX, rawY, rawZ) // Surface.ROTATION_0 (portrait)
+  }
+
+  /**
+   * Integrates one gyroscope sample into [PanoramaMotionState] using signed sweep tracking
+   * (locking onto the user's initial pan direction so hand tremor never accumulates false progress),
+   * cross-axis tilt drift, roll angle, speed warning, and backward-panning detection.
+   */
+  fun stepPanoramaGyroMotion(
+    state: PanoramaMotionState,
+    pitchRate: Float,
+    yawRate: Float,
+    rollRate: Float,
+    dtSec: Float,
+    orientation: CameraPanoramaOrientation = CameraPanoramaOrientation.HORIZONTAL,
+    tooFastThresholdRadPerSec: Float = PANORAMA_TOO_FAST_RAD_PER_SEC,
+  ): PanoramaMotionState {
+    val clampedDt = dtSec.coerceIn(0f, 0.25f)
+    if (clampedDt <= 0f) return state
+
+    val sweepRate = if (orientation == CameraPanoramaOrientation.VERTICAL) pitchRate else yawRate
+    val crossRate = if (orientation == CameraPanoramaOrientation.VERTICAL) yawRate else pitchRate
+
+    val nextSignedSweep = state.signedSweepRad + sweepRate * clampedDt
+    val nextCrossDrift = (state.crossAxisDriftRad + crossRate * clampedDt).coerceIn(-0.45f, 0.45f)
+    val nextRoll = (state.rollRad + rollRate * clampedDt).coerceIn(-0.78f, 0.78f)
+
+    // Lock pan direction once user sweeps past ~2.6 degrees (0.045 rad)
+    val nextDirection = if (state.panDirectionSign != 0) {
+      state.panDirectionSign
+    } else if (abs(nextSignedSweep) >= 0.045f) {
+      if (nextSignedSweep > 0f) 1 else -1
+    } else {
+      0
+    }
+
+    val forwardProgressRad = if (nextDirection != 0) {
+      nextSignedSweep * nextDirection.toFloat()
+    } else {
+      abs(nextSignedSweep)
+    }
+
+    val nextMaxForward = maxOf(state.maxForwardRad, forwardProgressRad.coerceAtLeast(0f))
+    val isBackward = nextDirection != 0 && forwardProgressRad < nextMaxForward - 0.055f
+    val isTooFast = abs(sweepRate) > tooFastThresholdRadPerSec
+
+    return PanoramaMotionState(
+      signedSweepRad = nextSignedSweep,
+      crossAxisDriftRad = nextCrossDrift,
+      rollRad = nextRoll,
+      panDirectionSign = nextDirection,
+      maxForwardRad = nextMaxForward,
+      isMovingTooFast = isTooFast,
+      isPanningBackward = isBackward,
+    )
+  }
+
+  /**
+   * Computes a fast edge-sharpness score (average absolute Laplacian response on a 64x36 luma
+   * downsample) used to reject motion-blurred panorama frames and pick the sharpest keyframe.
+   */
+  fun estimateFrameSharpness(frame: Bitmap): Float {
+    if (frame.width <= 16 || frame.height <= 16) return 0f
+    return try {
+      val sw = 64
+      val sh = 36
+      val small = Bitmap.createScaledBitmap(frame, sw, sh, true)
+      val pixels = IntArray(sw * sh)
+      small.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+      val luma = IntArray(sw * sh) { i ->
+        val p = pixels[i]
+        (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
+      }
+      var lapSum = 0L
+      var count = 0
+      for (y in 1 until sh - 1) {
+        val row = y * sw
+        for (x in 1 until sw - 1) {
+          val lap = (4 * luma[row + x]) -
+            luma[row + x - 1] -
+            luma[row + x + 1] -
+            luma[row - sw + x] -
+            luma[row + sw + x]
+          lapSum += abs(lap)
+          count++
+        }
+      }
+      if (count > 0) lapSum.toFloat() / count.toFloat() else 0f
+    } catch (_: Throwable) {
+      0f
+    }
+  }
+
+  /**
+   * Projects a rectilinear camera frame onto a cylindrical surface along the horizontal sweep axis
+   * (using [fovDegrees]) so wide-angle lens edges align cleanly without perspective bowing.
+   */
+  fun warpBitmapCylindrical(
+    frame: Bitmap,
+    fovDegrees: Float = 62f,
+  ): Bitmap {
+    val w = frame.width
+    val h = frame.height
+    if (w <= 24 || h <= 24) return frame
+    val clampedFov = fovDegrees.coerceIn(25f, 110f)
+    return try {
+      val halfFovRad = Math.toRadians((clampedFov / 2f).toDouble()).toFloat()
+      val focalPx = (w / 2f) / tan(halfFovRad)
+      val cx = w / 2f
+      val cy = h / 2f
+      val maxTheta = atan(cx / focalPx)
+      val outW = (2f * focalPx * maxTheta).roundToInt().coerceIn(24, w)
+
+      val srcPixels = IntArray(w * h)
+      frame.getPixels(srcPixels, 0, w, 0, 0, w, h)
+      val dstPixels = IntArray(outW * h)
+      val outCx = outW / 2f
+
+      val sinTheta = FloatArray(outW)
+      val cosTheta = FloatArray(outW)
+      val srcXMap = FloatArray(outW)
+      for (ox in 0 until outW) {
+        val theta = (ox - outCx) / focalPx
+        val s = sin(theta)
+        val c = cos(theta).coerceAtLeast(0.1f)
+        sinTheta[ox] = s
+        cosTheta[ox] = c
+        srcXMap[ox] = (focalPx * (s / c) + cx).coerceIn(0f, (w - 1).toFloat())
+      }
+
+      for (oy in 0 until h) {
+        val dy = oy - cy
+        val dstRow = oy * outW
+        for (ox in 0 until outW) {
+          val sx = srcXMap[ox]
+          val sy = (dy / cosTheta[ox] + cy).coerceIn(0f, (h - 1).toFloat())
+          val x0 = sx.toInt().coerceIn(0, w - 1)
+          val y0 = sy.toInt().coerceIn(0, h - 1)
+          val x1 = (x0 + 1).coerceAtMost(w - 1)
+          val y1 = (y0 + 1).coerceAtMost(h - 1)
+          val fx = sx - x0
+          val fy = sy - y0
+          val invFx = 1f - fx
+          val invFy = 1f - fy
+
+          val p00 = srcPixels[y0 * w + x0]
+          val p10 = srcPixels[y0 * w + x1]
+          val p01 = srcPixels[y1 * w + x0]
+          val p11 = srcPixels[y1 * w + x1]
+
+          val w00 = invFx * invFy
+          val w10 = fx * invFy
+          val w01 = invFx * fy
+          val w11 = fx * fy
+
+          val r = (((p00 shr 16) and 0xFF) * w00 + ((p10 shr 16) and 0xFF) * w10 +
+            ((p01 shr 16) and 0xFF) * w01 + ((p11 shr 16) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+          val g = (((p00 shr 8) and 0xFF) * w00 + ((p10 shr 8) and 0xFF) * w10 +
+            ((p01 shr 8) and 0xFF) * w01 + ((p11 shr 8) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+          val b = ((p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
+            (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+
+          dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+      }
+
+      val out = Bitmap.createBitmap(outW, h, Bitmap.Config.ARGB_8888)
+      out.setPixels(dstPixels, 0, outW, 0, 0, outW, h)
+      out
+    } catch (_: Throwable) {
+      frame
+    }
+  }
+
+  /**
+   * Rotates a [Bitmap] by 90 degrees clockwise or counter-clockwise for vertical panorama stitching.
+   */
+  fun rotateBitmap90(frame: Bitmap, clockwise: Boolean): Bitmap {
+    if (frame.width <= 0 || frame.height <= 0) return frame
+    return try {
+      val matrix = Matrix().apply { postRotate(if (clockwise) 90f else -90f) }
+      Bitmap.createBitmap(frame, 0, 0, frame.width, frame.height, matrix, true)
+    } catch (_: Throwable) {
+      frame
+    }
+  }
+
+  /**
+   * Crops a viewfinder frame to its central panoramic band matching the active
+   * [CameraPanoramaOrientation] reticle window.
+   */
+  fun extractPanoramaBandFromFrame(
+    frame: Bitmap,
+    orientation: CameraPanoramaOrientation = CameraPanoramaOrientation.HORIZONTAL,
+  ): Bitmap {
     if (frame.width <= 16 || frame.height <= 16) return frame
-    // If already landscape or compact, keep as-is
+    if (orientation == CameraPanoramaOrientation.VERTICAL) {
+      if (frame.width <= (frame.height * 0.85f).roundToInt()) {
+        return frame
+      }
+      return try {
+        val bandW = (frame.height * 0.72f).roundToInt().coerceIn(64, frame.width)
+        val left = ((frame.width - bandW) / 2).coerceIn(0, (frame.width - bandW).coerceAtLeast(0))
+        Bitmap.createBitmap(frame, left, 0, bandW, frame.height)
+      } catch (_: Throwable) {
+        frame
+      }
+    }
+    // Horizontal: if already landscape or compact, keep as-is
     if (frame.height <= (frame.width * 0.85f).roundToInt()) {
       return frame
     }
@@ -4112,11 +4446,24 @@ object CameraEngine {
   }
 
   /**
-   * Crops a single stationary frame into a clean `2.4:1` wide panoramic strip instead of
-   * duplicating the same frame multiple times side by side.
+   * Crops a single stationary frame into a clean `2.4:1` wide (or `1:2.4` tall) panoramic strip
+   * instead of duplicating the same frame multiple times side by side.
    */
-  fun cropSingleFrameToWidePanorama(frame: Bitmap): Bitmap {
+  fun cropSingleFrameToWidePanorama(
+    frame: Bitmap,
+    orientation: CameraPanoramaOrientation = CameraPanoramaOrientation.HORIZONTAL,
+  ): Bitmap {
     if (frame.width <= 16 || frame.height <= 16) return frame
+    if (orientation == CameraPanoramaOrientation.VERTICAL) {
+      val targetW = (frame.height / 2.4f).roundToInt().coerceIn(32, frame.width)
+      if (targetW >= frame.width) return frame
+      return try {
+        val left = ((frame.width - targetW) / 2).coerceIn(0, (frame.width - targetW).coerceAtLeast(0))
+        Bitmap.createBitmap(frame, left, 0, targetW, frame.height)
+      } catch (_: Throwable) {
+        frame
+      }
+    }
     val targetH = (frame.width / 2.4f).roundToInt().coerceIn(32, frame.height)
     if (targetH >= frame.height) return frame
     return try {
@@ -4132,9 +4479,8 @@ object CameraEngine {
    * and vertical offset (`dy` in normalized fraction) between [prevFrame] and [currFrame],
    * along with the zero-shift Mean Absolute Difference (`zeroShiftMad` in `0f..255f`).
    *
-   * Used both during live panorama sweeping (to detect when the user has panned far enough
-   * for the next keyframe) and during final panorama stitching (to align overlapping seams
-   * and discard stationary duplicate frames).
+   * Uses a 2-stage coarse-to-fine pyramid (`64x36` coarse search -> `192x108` fine refinement)
+   * for accurate sub-percent seam alignment and stationary duplicate detection.
    */
   fun estimatePanoramaPairAlignment(
     prevFrame: Bitmap,
@@ -4146,81 +4492,127 @@ object CameraEngine {
       return Triple(defaultStep, 0f, 32f)
     }
     return try {
-      val sampleW = 48
-      val sampleH = 28
-      val prevSmall = Bitmap.createScaledBitmap(prevFrame, sampleW, sampleH, true)
-      val currSmall = Bitmap.createScaledBitmap(currFrame, sampleW, sampleH, true)
-      val prevPixels = IntArray(sampleW * sampleH)
-      val currPixels = IntArray(sampleW * sampleH)
-      prevSmall.getPixels(prevPixels, 0, sampleW, 0, 0, sampleW, sampleH)
-      currSmall.getPixels(currPixels, 0, sampleW, 0, 0, sampleW, sampleH)
-
-      fun luma(argb: Int): Int {
-        val r = (argb shr 16) and 0xFF
-        val g = (argb shr 8) and 0xFF
-        val b = argb and 0xFF
-        return (r * 77 + g * 150 + b * 29) shr 8
+      fun buildLumaGrid(bmp: Bitmap, w: Int, h: Int): IntArray {
+        val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+        val px = IntArray(w * h)
+        scaled.getPixels(px, 0, w, 0, 0, w, h)
+        return IntArray(w * h) { i ->
+          val argb = px[i]
+          (((argb shr 16) and 0xFF) * 77 + ((argb shr 8) and 0xFF) * 150 + (argb and 0xFF) * 29) shr 8
+        }
       }
 
-      val prevLuma = IntArray(sampleW * sampleH) { luma(prevPixels[it]) }
-      val currLuma = IntArray(sampleW * sampleH) { luma(currPixels[it]) }
+      // Stage 1: Coarse search on 64x36 grid
+      val coarseW = 64
+      val coarseH = 36
+      val prevCoarse = buildLumaGrid(prevFrame, coarseW, coarseH)
+      val currCoarse = buildLumaGrid(currFrame, coarseW, coarseH)
 
-      // 1. Check zero-shift MAD to detect stationary / duplicate frames
       var zeroDiffSum = 0L
-      for (i in prevLuma.indices) {
-        zeroDiffSum += abs(prevLuma[i] - currLuma[i])
+      for (i in prevCoarse.indices) {
+        zeroDiffSum += abs(prevCoarse[i] - currCoarse[i])
       }
-      val zeroShiftMad = zeroDiffSum.toFloat() / prevLuma.size.toFloat()
+      val zeroShiftMad = zeroDiffSum.toFloat() / prevCoarse.size.toFloat()
       if (zeroShiftMad < 2.2f) {
-        // Virtually identical stationary frame
         return Triple(0f, 0f, zeroShiftMad)
       }
 
-      // 2. Search horizontal step dx in [-0.75..+0.75] of sampleW and vertical dy in [-2..+2]
-      val minStepPx = (sampleW * 0.15f).roundToInt().coerceAtLeast(4)
-      val maxStepPx = (sampleW * 0.78f).roundToInt().coerceAtMost(sampleW - 6)
+      val minStepPx = (coarseW * 0.14f).roundToInt().coerceAtLeast(4)
+      val maxStepPx = (coarseW * 0.78f).roundToInt().coerceAtMost(coarseW - 6)
       var bestCost = Float.MAX_VALUE
-      var bestDxPx = (sampleW * defaultStep).roundToInt()
-      var bestDyPx = 0
+      var bestCoarseDx = (coarseW * defaultStep).roundToInt()
+      var bestCoarseDy = 0
 
       for (absDx in minStepPx..maxStepPx) {
         for (sign in intArrayOf(1, -1)) {
           val dx = absDx * sign
-          val overlapW = sampleW - absDx
+          val overlapW = coarseW - absDx
           if (overlapW < 6) continue
-          for (dy in -2..2) {
+          for (dy in -4..4) {
             var diffSum = 0L
             var count = 0
             val yStart = maxOf(2, 2 - dy)
-            val yEnd = minOf(sampleH - 2, sampleH - 2 - dy)
+            val yEnd = minOf(coarseH - 2, coarseH - 2 - dy)
             for (y in yStart until yEnd) {
-              val prevRow = y * sampleW
-              val currRow = (y + dy) * sampleW
+              val prevRow = y * coarseW
+              val currRow = (y + dy) * coarseW
               for (ox in 0 until overlapW) {
                 val pxPrev = if (dx >= 0) dx + ox else ox
                 val pxCurr = if (dx >= 0) ox else absDx + ox
-                diffSum += abs(prevLuma[prevRow + pxPrev] - currLuma[currRow + pxCurr])
+                diffSum += abs(prevCoarse[prevRow + pxPrev] - currCoarse[currRow + pxCurr])
                 count++
               }
             }
             if (count > 0) {
-              // Slight regularization toward moderate overlap so uniform skies don't collapse to extreme edges
               val mad = diffSum.toFloat() / count.toFloat()
-              val stepNorm = absDx.toFloat() / sampleW.toFloat()
-              val regPenalty = abs(stepNorm - 0.55f) * 3.0f + abs(dy) * 0.6f
+              val stepNorm = absDx.toFloat() / coarseW.toFloat()
+              val regPenalty = abs(stepNorm - 0.55f) * 2.5f + abs(dy) * 0.45f
               val cost = mad + regPenalty
               if (cost < bestCost) {
                 bestCost = cost
-                bestDxPx = dx
-                bestDyPx = dy
+                bestCoarseDx = dx
+                bestCoarseDy = dy
               }
             }
           }
         }
       }
 
-      val shiftFraction = (bestDxPx.toFloat() / sampleW.toFloat()).coerceIn(-0.85f, 0.85f)
-      val dyFraction = (bestDyPx.toFloat() / sampleH.toFloat()).coerceIn(-0.15f, 0.15f)
+      // Stage 2: Fine refinement on 192x108 grid around coarse peak (±4 px)
+      val fineW = minOf(192, prevFrame.width, currFrame.width).coerceAtLeast(coarseW)
+      val fineH = minOf(108, prevFrame.height, currFrame.height).coerceAtLeast(coarseH)
+      if (fineW > coarseW && fineH > coarseH) {
+        val prevFine = buildLumaGrid(prevFrame, fineW, fineH)
+        val currFine = buildLumaGrid(currFrame, fineW, fineH)
+        val centerDx = (bestCoarseDx.toFloat() / coarseW.toFloat() * fineW).roundToInt()
+        val centerDy = (bestCoarseDy.toFloat() / coarseH.toFloat() * fineH).roundToInt()
+        var bestFineCost = Float.MAX_VALUE
+        var bestFineDx = centerDx
+        var bestFineDy = centerDy
+
+        val minFineDx = (centerDx - 4).coerceAtLeast(-(fineW - 12))
+        val maxFineDx = (centerDx + 4).coerceAtMost(fineW - 12)
+        val minFineDy = (centerDy - 4).coerceAtLeast(-(fineH / 6))
+        val maxFineDy = (centerDy + 4).coerceAtMost(fineH / 6)
+
+        for (dx in minFineDx..maxFineDx) {
+          val absDx = abs(dx)
+          val overlapW = fineW - absDx
+          if (overlapW < 10) continue
+          for (dy in minFineDy..maxFineDy) {
+            var diffSum = 0L
+            var count = 0
+            val yStart = maxOf(4, 4 - dy)
+            val yEnd = minOf(fineH - 4, fineH - 4 - dy)
+            for (y in yStart until yEnd step 2) {
+              val prevRow = y * fineW
+              val currRow = (y + dy) * fineW
+              for (ox in 0 until overlapW step 2) {
+                val pxPrev = if (dx >= 0) dx + ox else ox
+                val pxCurr = if (dx >= 0) ox else absDx + ox
+                diffSum += abs(prevFine[prevRow + pxPrev] - currFine[currRow + pxCurr])
+                count++
+              }
+            }
+            if (count > 0) {
+              val mad = diffSum.toFloat() / count.toFloat()
+              val cost = mad + abs(dy - centerDy) * 0.2f
+              if (cost < bestFineCost) {
+                bestFineCost = cost
+                bestFineDx = dx
+                bestFineDy = dy
+              }
+            }
+          }
+        }
+
+        val shiftFraction = (bestFineDx.toFloat() / fineW.toFloat()).coerceIn(-0.85f, 0.85f)
+        val dyFraction = (bestFineDy.toFloat() / fineH.toFloat()).coerceIn(-0.18f, 0.18f)
+        return Triple(shiftFraction, dyFraction, zeroShiftMad)
+      }
+
+      val shiftFraction = (bestCoarseDx.toFloat() / coarseW.toFloat()).coerceIn(-0.85f, 0.85f)
+      val dyFraction = (bestCoarseDy.toFloat() / coarseH.toFloat()).coerceIn(-0.18f, 0.18f)
       Triple(shiftFraction, dyFraction, zeroShiftMad)
     } catch (_: Throwable) {
       Triple(defaultStep, 0f, 32f)
@@ -4228,25 +4620,129 @@ object CameraEngine {
   }
 
   /**
-   * Stitches a list of horizontal panoramic segment [frames] into a single wide panoramic [Bitmap]
+   * Finds a minimum-error vertical seam path (`seamX[y]` in `0 until overlapWidth`) across an
+   * overlap region using dynamic programming so moving foreground subjects do not ghost across seams.
+   */
+  fun findOptimalVerticalSeam(
+    leftPixels: IntArray,
+    leftStride: Int,
+    rightPixels: IntArray,
+    rightStride: Int,
+    rightHeight: Int,
+    overlapStart: Int,
+    overlapWidth: Int,
+    height: Int,
+    nextOriginX: Int,
+    cumulativeDyPx: Int,
+  ): IntArray {
+    val seam = IntArray(height) { overlapWidth / 2 }
+    if (overlapWidth <= 4 || height <= 4) return seam
+
+    val prevCost = FloatArray(overlapWidth)
+    val currCost = FloatArray(overlapWidth)
+    val backPtr = ByteArray(height * overlapWidth)
+
+    fun pixelError(xRel: Int, y: Int): Float {
+      val leftX = overlapStart + xRel
+      val srcX = (leftX - nextOriginX).coerceIn(0, rightStride - 1)
+      val srcY = (y - cumulativeDyPx).coerceIn(0, rightHeight - 1)
+      val lp = leftPixels[y * leftStride + leftX]
+      val rp = rightPixels[srcY * rightStride + srcX]
+      val dr = abs(((lp shr 16) and 0xFF) - ((rp shr 16) and 0xFF))
+      val dg = abs(((lp shr 8) and 0xFF) - ((rp shr 8) and 0xFF))
+      val db = abs((lp and 0xFF) - (rp and 0xFF))
+      // Slight bias toward center of overlap to keep seam away from hard borders
+      val centerDist = abs(xRel - overlapWidth * 0.5f) / overlapWidth.toFloat()
+      return (dr + dg + db).toFloat() + centerDist * 8f
+    }
+
+    for (x in 0 until overlapWidth) {
+      prevCost[x] = pixelError(x, 0)
+    }
+
+    val diagPenalty = 4.0f
+    for (y in 1 until height) {
+      val rowOffset = y * overlapWidth
+      for (x in 0 until overlapWidth) {
+        var bestPrev = prevCost[x]
+        var dir: Byte = 0
+        if (x > 0 && prevCost[x - 1] + diagPenalty < bestPrev) {
+          bestPrev = prevCost[x - 1] + diagPenalty
+          dir = -1
+        }
+        if (x + 1 < overlapWidth && prevCost[x + 1] + diagPenalty < bestPrev) {
+          bestPrev = prevCost[x + 1] + diagPenalty
+          dir = 1
+        }
+        currCost[x] = pixelError(x, y) + bestPrev
+        backPtr[rowOffset + x] = dir
+      }
+      System.arraycopy(currCost, 0, prevCost, 0, overlapWidth)
+    }
+
+    var bestEndX = 0
+    var minTotal = Float.MAX_VALUE
+    for (x in 0 until overlapWidth) {
+      if (prevCost[x] < minTotal) {
+        minTotal = prevCost[x]
+        bestEndX = x
+      }
+    }
+
+    var cx = bestEndX
+    for (y in height - 1 downTo 0) {
+      seam[y] = cx
+      val dir = backPtr[y * overlapWidth + cx].toInt()
+      cx = (cx + dir).coerceIn(0, overlapWidth - 1)
+    }
+    return seam
+  }
+
+  /**
+   * Stitches a list of panoramic segment [frames] into a single wide or tall panoramic [Bitmap]
    * with:
-   * - Automatic stationary/duplicate frame suppression (never clones identical frames side-by-side)
-   * - Pairwise horizontal and vertical alignment via [estimatePanoramaPairAlignment]
-   * - Raised-cosine feathered seam blending and luminance gain matching across overlap zones
+   * - Horizontal and Vertical sweep support ([PanoramaStitchOptions.orientation])
+   * - Cylindrical lens projection ([warpBitmapCylindrical]) to remove wide-angle edge bowing
+   * - Automatic stationary/duplicate frame suppression
+   * - 2-stage coarse-to-fine alignment via [estimatePanoramaPairAlignment]
+   * - Dynamic programming optimal seam finding ([findOptimalVerticalSeam]) with tight feathering
+   * - Per-channel RGB exposure & white-balance gain matching across overlap zones
+   * - Automatic border cropping to remove vertically smeared top/bottom edges
    */
   fun stitchPanoramaBitmaps(
     frames: List<Bitmap>,
     overlapFraction: Float = 0.22f,
+    options: PanoramaStitchOptions = PanoramaStitchOptions(overlapFraction = overlapFraction),
   ): Bitmap? {
     val valid = frames.filter { it.width > 16 && it.height > 16 }
     if (valid.isEmpty()) return null
     if (valid.size == 1) {
-      return cropSingleFrameToWidePanorama(extractPanoramaBandFromFrame(valid.first()))
+      return cropSingleFrameToWidePanorama(
+        frame = extractPanoramaBandFromFrame(valid.first(), options.orientation),
+        orientation = options.orientation,
+      )
     }
+    if (options.orientation == CameraPanoramaOrientation.VERTICAL) {
+      val rotated = valid.map { rotateBitmap90(extractPanoramaBandFromFrame(it, CameraPanoramaOrientation.VERTICAL), clockwise = false) }
+      val horizontalStitched = stitchPanoramaBitmaps(
+        frames = rotated,
+        overlapFraction = options.overlapFraction,
+        options = options.copy(orientation = CameraPanoramaOrientation.HORIZONTAL),
+      ) ?: return valid.firstOrNull()
+      return rotateBitmap90(horizontalStitched, clockwise = true)
+    }
+
     return try {
-      val bandedFrames = valid.map { extractPanoramaBandFromFrame(it) }
-      val targetH = bandedFrames.first().height.coerceIn(80, 1080)
-      val clampedOverlap = overlapFraction.coerceIn(0.08f, 0.55f)
+      val bandedFrames = valid.map { bmp ->
+        val band = extractPanoramaBandFromFrame(bmp, CameraPanoramaOrientation.HORIZONTAL)
+        if (options.applyCylindricalWarp && band.width >= 64) {
+          warpBitmapCylindrical(band, fovDegrees = options.horizontalFovDegrees)
+        } else {
+          band
+        }
+      }
+      val targetH = bandedFrames.first().height.coerceIn(80, 1600)
+      val clampedOverlap = options.overlapFraction.coerceIn(0.08f, 0.55f)
       val defaultStepFraction = (1f - clampedOverlap).coerceIn(0.35f, 0.90f)
 
       val scaledFrames = bandedFrames.map { bmp ->
@@ -4281,12 +4777,12 @@ object CameraEngine {
           panDirectionSign = if (shiftFrac < 0f) -1 else 1
         }
         uniqueFrames.add(curr)
-        stepFractions.add(abs(shiftFrac).coerceIn(0.25f, 0.85f))
+        stepFractions.add(abs(shiftFrac).coerceIn(0.22f, 0.85f))
         dyFractions.add(dyFrac)
       }
 
       if (uniqueFrames.size == 1) {
-        return cropSingleFrameToWidePanorama(uniqueFrames.first())
+        return cropSingleFrameToWidePanorama(uniqueFrames.first(), CameraPanoramaOrientation.HORIZONTAL)
       }
 
       // If user panned right-to-left, reverse frame order so we composite left-to-right
@@ -4296,12 +4792,13 @@ object CameraEngine {
 
       val frameW = orderedFrames.first().width
       val stepPixels = orderedSteps.map { frac ->
-        (frameW * frac.coerceIn(0.25f, defaultStepFraction.coerceAtLeast(0.45f)))
+        (frameW * frac.coerceIn(0.22f, defaultStepFraction.coerceAtLeast(0.45f)))
           .roundToInt()
           .coerceIn(16, (frameW - 8).coerceAtLeast(16))
       }
 
-      val totalW = (frameW + stepPixels.sum()).coerceIn(frameW, 4096)
+      val maxOutW = options.maxOutputDimension.coerceIn(1024, 12288)
+      val totalW = (frameW + stepPixels.sum()).coerceIn(frameW, maxOutW)
       val outPixels = IntArray(totalW * targetH)
 
       // Place first frame into output buffer
@@ -4314,6 +4811,8 @@ object CameraEngine {
       var currentRightEdge = minOf(frameW, totalW)
       var currentOriginX = 0
       var cumulativeDyPx = 0
+      var minValidTop = 0
+      var maxValidBottom = targetH
 
       for (idx in 1 until orderedFrames.size) {
         val frame = orderedFrames[idx]
@@ -4324,7 +4823,13 @@ object CameraEngine {
         if (nextOriginX >= totalW) break
 
         cumulativeDyPx = (cumulativeDyPx + (orderedDys[idx - 1] * targetH).roundToInt())
-          .coerceIn(-(targetH / 8), targetH / 8)
+          .coerceIn(-(targetH / 6), targetH / 6)
+
+        if (cumulativeDyPx > 0) {
+          minValidTop = maxOf(minValidTop, cumulativeDyPx)
+        } else if (cumulativeDyPx < 0) {
+          maxValidBottom = minOf(maxValidBottom, targetH + cumulativeDyPx)
+        }
 
         val framePixels = IntArray(fw * fh)
         frame.getPixels(framePixels, 0, fw, 0, 0, fw, fh)
@@ -4333,53 +4838,94 @@ object CameraEngine {
         val overlapEnd = minOf(currentRightEdge, minOf(nextOriginX + fw, totalW))
         val overlapWidth = (overlapEnd - overlapStart).coerceAtLeast(1)
 
-        // Compute luminance gain across the overlap zone for seamless exposure matching
-        var leftLumaSum = 0L
-        var rightLumaSum = 0L
-        var lumaSamples = 0
+        // Compute per-channel RGB gain across the overlap zone for seamless exposure & white-balance matching
+        var leftRSum = 0L
+        var leftGSum = 0L
+        var leftBSum = 0L
+        var rightRSum = 0L
+        var rightGSum = 0L
+        var rightBSum = 0L
+        var rgbSamples = 0
         for (y in (targetH / 6) until (targetH * 5 / 6) step 2) {
           val srcY = (y - cumulativeDyPx).coerceIn(0, fh - 1)
           for (x in overlapStart until overlapEnd step 2) {
             val leftArgb = outPixels[y * totalW + x]
             val rightArgb = framePixels[srcY * fw + (x - nextOriginX)]
-            val lLuma = (((leftArgb shr 16) and 0xFF) * 77 + ((leftArgb shr 8) and 0xFF) * 150 + (leftArgb and 0xFF) * 29) shr 8
-            val rLuma = (((rightArgb shr 16) and 0xFF) * 77 + ((rightArgb shr 8) and 0xFF) * 150 + (rightArgb and 0xFF) * 29) shr 8
-            leftLumaSum += lLuma
-            rightLumaSum += rLuma
-            lumaSamples++
+            leftRSum += (leftArgb shr 16) and 0xFF
+            leftGSum += (leftArgb shr 8) and 0xFF
+            leftBSum += leftArgb and 0xFF
+            rightRSum += (rightArgb shr 16) and 0xFF
+            rightGSum += (rightArgb shr 8) and 0xFF
+            rightBSum += rightArgb and 0xFF
+            rgbSamples++
           }
         }
-        val exposureGain = if (lumaSamples > 0 && rightLumaSum > 100L) {
-          (leftLumaSum.toFloat() / rightLumaSum.toFloat()).coerceIn(0.85f, 1.18f)
+        val gainR = if (rgbSamples > 0 && rightRSum > 100L) (leftRSum.toFloat() / rightRSum.toFloat()).coerceIn(0.85f, 1.18f) else 1.0f
+        val gainG = if (rgbSamples > 0 && rightGSum > 100L) (leftGSum.toFloat() / rightGSum.toFloat()).coerceIn(0.85f, 1.18f) else 1.0f
+        val gainB = if (rgbSamples > 0 && rightBSum > 100L) (leftBSum.toFloat() / rightBSum.toFloat()).coerceIn(0.85f, 1.18f) else 1.0f
+
+        val optimalSeam = if (options.useOptimalSeam && overlapWidth > 8) {
+          findOptimalVerticalSeam(
+            leftPixels = outPixels,
+            leftStride = totalW,
+            rightPixels = framePixels,
+            rightStride = fw,
+            rightHeight = fh,
+            overlapStart = overlapStart,
+            overlapWidth = overlapWidth,
+            height = targetH,
+            nextOriginX = nextOriginX,
+            cumulativeDyPx = cumulativeDyPx,
+          )
         } else {
-          1.0f
+          null
         }
+        val featherHalfWidth = maxOf(6, overlapWidth / 8)
 
         val copyEnd = minOf(nextOriginX + fw, totalW)
         for (x in nextOriginX until copyEnd) {
           val srcX = x - nextOriginX
-          // Raised-cosine feathered blend weight across overlap zone, 1.0f past overlapEnd
-          val weightRight = if (x < overlapEnd && overlapWidth > 1) {
+          val gainProgress = ((x - nextOriginX).toFloat() / fw.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+          val colGainR = gainR + (1.0f - gainR) * gainProgress
+          val colGainG = gainG + (1.0f - gainG) * gainProgress
+          val colGainB = gainB + (1.0f - gainB) * gainProgress
+
+          val inOverlap = x < overlapEnd && overlapWidth > 1
+          val fullRampWeight = if (inOverlap) {
             val t = ((x - overlapStart).toFloat() / overlapWidth.toFloat()).coerceIn(0f, 1f)
             (0.5f - 0.5f * cos(Math.PI * t).toFloat()).coerceIn(0f, 1f)
           } else {
             1.0f
           }
-          val weightLeft = 1.0f - weightRight
-          // Smoothly taper gain adjustment from exposureGain at overlapStart to 1.0f at copyEnd
-          val gainProgress = ((x - nextOriginX).toFloat() / fw.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-          val colGain = exposureGain + (1.0f - exposureGain) * gainProgress
 
           for (y in 0 until targetH) {
             val srcY = (y - cumulativeDyPx).coerceIn(0, fh - 1)
             val rightArgb = framePixels[srcY * fw + srcX]
-            val rr = (((rightArgb shr 16) and 0xFF) * colGain).roundToInt().coerceIn(0, 255)
-            val rg = (((rightArgb shr 8) and 0xFF) * colGain).roundToInt().coerceIn(0, 255)
-            val rb = ((rightArgb and 0xFF) * colGain).roundToInt().coerceIn(0, 255)
+            val rr = (((rightArgb shr 16) and 0xFF) * colGainR).roundToInt().coerceIn(0, 255)
+            val rg = (((rightArgb shr 8) and 0xFF) * colGainG).roundToInt().coerceIn(0, 255)
+            val rb = ((rightArgb and 0xFF) * colGainB).roundToInt().coerceIn(0, 255)
+
+            val weightRight = if (!inOverlap) {
+              1.0f
+            } else if (optimalSeam != null) {
+              val seamCol = overlapStart + optimalSeam[y]
+              val dist = x - seamCol
+              when {
+                dist <= -featherHalfWidth -> 0.0f
+                dist >= featherHalfWidth -> 1.0f
+                else -> {
+                  val t = ((dist + featherHalfWidth).toFloat() / (2f * featherHalfWidth)).coerceIn(0f, 1f)
+                  (0.5f - 0.5f * cos(Math.PI * t).toFloat()).coerceIn(0f, 1f)
+                }
+              }
+            } else {
+              fullRampWeight
+            }
 
             if (weightRight >= 0.999f) {
               outPixels[y * totalW + x] = (0xFF shl 24) or (rr shl 16) or (rg shl 8) or rb
-            } else {
+            } else if (weightRight > 0.001f) {
+              val weightLeft = 1.0f - weightRight
               val leftArgb = outPixels[y * totalW + x]
               val lr = (leftArgb shr 16) and 0xFF
               val lg = (leftArgb shr 8) and 0xFF
@@ -4397,12 +4943,87 @@ object CameraEngine {
       }
 
       val finalW = currentRightEdge.coerceIn(32, totalW)
-      val outBmp = Bitmap.createBitmap(finalW, targetH, Bitmap.Config.ARGB_8888)
-      outBmp.setPixels(outPixels, 0, totalW, 0, 0, finalW, targetH)
+      val cropTop = if (options.autoCropBorders && (maxValidBottom - minValidTop) >= (targetH * 0.6f).roundToInt()) {
+        minValidTop.coerceIn(0, targetH - 1)
+      } else {
+        0
+      }
+      val cropH = if (options.autoCropBorders && (maxValidBottom - minValidTop) >= (targetH * 0.6f).roundToInt()) {
+        (maxValidBottom - cropTop).coerceIn(32, targetH - cropTop)
+      } else {
+        targetH
+      }
+
+      val outBmp = Bitmap.createBitmap(finalW, cropH, Bitmap.Config.ARGB_8888)
+      outBmp.setPixels(outPixels, cropTop * totalW, totalW, 0, 0, finalW, cropH)
       outBmp
     } catch (_: Throwable) {
       valid.firstOrNull()
     }
+  }
+
+  /**
+   * Injects standard Google Photo Sphere (`GPano`) XMP metadata into a JPEG byte array
+   * as an `APP1` (`0xFFE1`) segment immediately following the JPEG SOI (`0xFFD8`) marker so
+   * Gallery apps recognize the image as an interactive cylindrical panorama.
+   */
+  fun injectPanoramaXmpMetadata(
+    jpegBytes: ByteArray,
+    fullPanoWidth: Int,
+    fullPanoHeight: Int,
+    croppedWidth: Int = fullPanoWidth,
+    croppedHeight: Int = fullPanoHeight,
+    projectionType: String = "cylindrical",
+  ): ByteArray {
+    if (jpegBytes.size < 4 || jpegBytes[0] != 0xFF.toByte() || jpegBytes[1] != 0xD8.toByte()) {
+      return jpegBytes
+    }
+    val safeFullW = fullPanoWidth.coerceAtLeast(1)
+    val safeFullH = fullPanoHeight.coerceAtLeast(1)
+    val safeCropW = croppedWidth.coerceIn(1, safeFullW)
+    val safeCropH = croppedHeight.coerceIn(1, safeFullH)
+    val cropLeft = ((safeFullW - safeCropW) / 2).coerceAtLeast(0)
+    val cropTop = ((safeFullH - safeCropH) / 2).coerceAtLeast(0)
+
+    val xmpXml = buildString {
+      append("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">")
+      append("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">")
+      append("<rdf:Description rdf:about=\"\" xmlns:GPano=\"http://ns.google.com/photos/1.0/panorama/\">")
+      append("<GPano:UsePanoramaViewer>True</GPano:UsePanoramaViewer>")
+      append("<GPano:ProjectionType>").append(projectionType).append("</GPano:ProjectionType>")
+      append("<GPano:FullPanoWidthPixels>").append(safeFullW).append("</GPano:FullPanoWidthPixels>")
+      append("<GPano:FullPanoHeightPixels>").append(safeFullH).append("</GPano:FullPanoHeightPixels>")
+      append("<GPano:CroppedAreaImageWidthPixels>").append(safeCropW).append("</GPano:CroppedAreaImageWidthPixels>")
+      append("<GPano:CroppedAreaImageHeightPixels>").append(safeCropH).append("</GPano:CroppedAreaImageHeightPixels>")
+      append("<GPano:CroppedAreaLeftPixels>").append(cropLeft).append("</GPano:CroppedAreaLeftPixels>")
+      append("<GPano:CroppedAreaTopPixels>").append(cropTop).append("</GPano:CroppedAreaTopPixels>")
+      append("</rdf:Description></rdf:RDF></x:xmpmeta>")
+    }
+    val header = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(Charsets.UTF_8)
+    val payload = xmpXml.toByteArray(Charsets.UTF_8)
+    val segmentLength = 2 + header.size + payload.size
+    if (segmentLength > 0xFFFF) return jpegBytes
+
+    val out = ByteArrayOutputStream(jpegBytes.size + segmentLength + 2)
+    out.write(jpegBytes, 0, 2) // FF D8 (SOI)
+    out.write(0xFF)
+    out.write(0xE1) // APP1
+    out.write((segmentLength shr 8) and 0xFF)
+    out.write(segmentLength and 0xFF)
+    out.write(header)
+    out.write(payload)
+    out.write(jpegBytes, 2, jpegBytes.size - 2)
+    return out.toByteArray()
+  }
+
+  /**
+   * Returns `true` if [bytes] contains a `GPano:UsePanoramaViewer` XMP panorama tag.
+   */
+  fun hasPanoramaXmpMetadata(bytes: ByteArray): Boolean {
+    if (bytes.size < 32) return false
+    val scanLen = minOf(bytes.size, 8192)
+    val text = String(bytes, 0, scanLen, Charsets.ISO_8859_1)
+    return text.contains("GPano:UsePanoramaViewer")
   }
 
   /**

@@ -800,6 +800,96 @@ class CameraEngineTest {
   }
 
   @Test
+  fun panoramaMotionFusion_optimalSeam_andGpanoXmpMetadata_workAccurately() {
+    // Span & orientation enum parsing and cycling
+    assertEquals(CameraPanoramaSpan.PANORAMIC_180, CameraPanoramaSpan.WIDE.next())
+    assertEquals(CameraPanoramaSpan.FULL_360, CameraPanoramaSpan.PANORAMIC_180.next())
+    assertEquals(CameraPanoramaSpan.WIDE, CameraPanoramaSpan.FULL_360.next())
+    assertEquals(CameraPanoramaSpan.PANORAMIC_180, CameraPanoramaSpan.fromNameOrDefault("180°"))
+    assertEquals(CameraPanoramaOrientation.VERTICAL, CameraPanoramaOrientation.HORIZONTAL.toggle())
+    assertEquals(CameraPanoramaOrientation.VERTICAL, CameraPanoramaOrientation.fromNameOrDefault("Vert"))
+
+    // Display-rotation gyro remapping
+    val (p0, y0, r0) = CameraEngine.remapGyroRatesForDisplayRotation(0.2f, 0.5f, 0.1f, 0)
+    assertEquals(0.2f, p0, 1e-4f)
+    assertEquals(0.5f, y0, 1e-4f)
+    assertEquals(0.1f, r0, 1e-4f)
+    val (p90, y90, _) = CameraEngine.remapGyroRatesForDisplayRotation(0.2f, 0.5f, 0.1f, 1)
+    assertEquals(-0.5f, p90, 1e-4f)
+    assertEquals(0.2f, y90, 1e-4f)
+
+    // Signed yaw integration locks initial pan direction, ignores wobble, detects backward & fast motion
+    var state = PanoramaMotionState()
+    state = CameraEngine.stepPanoramaGyroMotion(state, pitchRate = 0.05f, yawRate = 0.6f, rollRate = 0.1f, dtSec = 0.1f)
+    assertEquals(1, state.panDirectionSign)
+    assertFalse(state.isMovingTooFast)
+    assertFalse(state.isPanningBackward)
+    val progressAfterForward = state.maxForwardRad
+    assertTrue(progressAfterForward > 0.05f)
+
+    // Panning backward should flag isPanningBackward and NOT increase maxForwardRad
+    state = CameraEngine.stepPanoramaGyroMotion(state, pitchRate = 0f, yawRate = -0.8f, rollRate = 0f, dtSec = 0.1f)
+    assertTrue(state.isPanningBackward)
+    assertEquals(progressAfterForward, state.maxForwardRad, 1e-4f)
+
+    // Moving too fast should flag isMovingTooFast
+    val fastState = CameraEngine.stepPanoramaGyroMotion(PanoramaMotionState(), pitchRate = 0f, yawRate = 2.0f, rollRate = 0f, dtSec = 0.05f)
+    assertTrue(fastState.isMovingTooFast)
+
+    // Vertical orientation tracks pitchRate as sweep axis
+    val vertState = CameraEngine.stepPanoramaGyroMotion(
+      PanoramaMotionState(),
+      pitchRate = 0.6f,
+      yawRate = 0.02f,
+      rollRate = 0f,
+      dtSec = 0.1f,
+      orientation = CameraPanoramaOrientation.VERTICAL,
+    )
+    assertEquals(1, vertState.panDirectionSign)
+    assertTrue(vertState.maxForwardRad > 0.05f)
+
+    // Optimal vertical seam finder avoids high-error moving obstacle column
+    val w = 20
+    val h = 12
+    val leftPx = IntArray(w * h) { 0xFF808080.toInt() }
+    val rightPx = IntArray(w * h) { 0xFF808080.toInt() }
+    // Put a bright obstacle in right frame at x = 0..6 (left side of overlap) so optimal seam stays on right side (x >= 7)
+    for (y in 0 until h) {
+      for (x in 0..6) {
+        rightPx[y * w + x] = 0xFFFFFFFF.toInt()
+      }
+    }
+    val seam = CameraEngine.findOptimalVerticalSeam(
+      leftPixels = leftPx,
+      leftStride = w,
+      rightPixels = rightPx,
+      rightStride = w,
+      rightHeight = h,
+      overlapStart = 0,
+      overlapWidth = 12,
+      height = h,
+      nextOriginX = 0,
+      cumulativeDyPx = 0,
+    )
+    assertEquals(h, seam.size)
+    assertTrue("Optimal seam should route around the high-error obstacle columns", seam.all { it >= 7 })
+
+    // GPano XMP metadata injection into JPEG
+    val minimalJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+    assertFalse(CameraEngine.hasPanoramaXmpMetadata(minimalJpeg))
+    val withXmp = CameraEngine.injectPanoramaXmpMetadata(
+      jpegBytes = minimalJpeg,
+      fullPanoWidth = 4096,
+      fullPanoHeight = 1024,
+    )
+    assertTrue(CameraEngine.hasPanoramaXmpMetadata(withXmp))
+    assertEquals(0xFF.toByte(), withXmp[0])
+    assertEquals(0xD8.toByte(), withXmp[1])
+    assertEquals(0xFF.toByte(), withXmp[2])
+    assertEquals(0xE1.toByte(), withXmp[3])
+  }
+
+  @Test
   fun systemCameraCatalog_detectsMultipleBackAndFrontLenses_andCyclesBetweenThem() {
     val rawCameras = listOf(
       // Main Wide Back Camera (ID 0, ~27mm 35mm-eq)
