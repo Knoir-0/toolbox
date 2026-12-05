@@ -8,10 +8,10 @@ plugins {
 }
 
 android {
-  namespace = "com.example.toolbox"
+  namespace = "dev.knoir.toolbox"
   compileSdk = 36
   defaultConfig {
-    applicationId = "com.example.toolbox"
+    applicationId = "dev.knoir.toolbox"
     minSdk = 24
     targetSdk = 36
     versionCode = 1

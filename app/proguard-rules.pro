@@ -8,7 +8,7 @@
 
 # Keep all Toolbox application classes and members intact so reflection, serialization,
 # Compose previews, and stack traces always work identically to unminified builds.
--keep class com.example.toolbox.** { *; }
+-keep class dev.knoir.toolbox.** { *; }
 
 # Keep FFmpegKit and Whisper JNI classes and native methods
 -keep class com.arthenica.ffmpegkit.** { *; }

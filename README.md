@@ -22,7 +22,7 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **📷 Camera** | Media | Photo (multi-frame Night Sight with pyramid tile alignment, highlight recovery, shadow chroma denoise, Android 12+ `EXTENSION_NIGHT` support & front Screen Fill-Light, plus filters, aspect ratios, grids & self-timer), Video (with low-light AE auto-FPS), seamless multi-lens optical zoom (`Ultra` / `Wide` / `Tele`), QR/barcode scanner & generator, ML Kit OCR document scanner, live MediaPipe Vision (`EfficientDet-Lite2` + `EfficientNet-Lite2`), Smart AF, and AppWidget. |
 | **🏞️ Gallery** | Media | Photo & video organizer with pinchable grid density, inline muted video previews, on-device MediaPipe Vision & ML Kit OCR smart tag search, and editor handoffs. |
 | **🖥️ Screen Recorder** `†` | Media | One-tap full-screen or single-app H.264 recorder with Mic, Device, and Combined audio options, Video Editor handoff, and AppWidget. |
-| **🎧 Music** | Audio | Offline music player with `MediaSession` integration, on-demand Whisper `.lrc` lyrics generation, live synced lyrics editor, dynamic album-art theming, and AppWidget. |
+| **🎧 Music** | Audio | Offline music player with `MediaSession` integration, 1:1 draggable mini-player & pull-up playback queue, on-demand Whisper `.lrc` lyrics generation, live synced lyrics editor, dynamic album-art theming, and AppWidget. |
 | **🎙️ Record** | Audio | Voice & audio recorder (M4A, WAV, AAC, OGG, 3GP) with live waveform, searchable library, mini player, and AppWidget. |
 | **🔊 Decibels** `†` | Audio | Real-time dB SPL sound level meter with rolling history graph, min/avg/max stats, and calibration offset. |
 | **🎚️ Audio Editor** `†` | Audio | Waveform editor with trim, cut, gain/normalize, fade envelopes, speed/pitch resampling, reverse, metadata editing, and multi-format export. |
@@ -30,7 +30,7 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **🔄 Convert** `†` | Files | Offline 35-format converter (image, audio, video, document, archive) using Android/Media3 APIs, FFmpeg, ML Kit OCR, and Whisper speech-to-text. |
 | **📄 Document Viewer** `†` | Files | Paginated viewer for PDF, text/markup, and Office documents with continuous scrolling, freehand drawing, text annotations, and annotated PDF export. |
 | **🗜️ Archive** `†` | Files | Explorer, extractor, and compressor for `.zip`, `.tar`, `.tar.gz`, and `.gz`, supporting AES-256 / ZipCrypto password encryption and in-archive previews. |
-| **🖼️ Viewer** `†` | Design | Full-screen image and animated GIF/WebP viewer with pinch-to-zoom, double-tap zoom, folder paging, OCR/QR inspection, and live color picker. |
+| **🖼️ Viewer** `†` | Design | Full-screen image and animated GIF/WebP viewer with pinch-to-zoom, double-tap zoom, folder paging, pull-up OCR/QR & file info inspector, and live color picker. |
 | **🖌️ Image Editor** `†` | Design | Non-destructive photo editor with crop/rotate/flip, color adjustments, filters, freehand drawing, text overlays, and PNG/JPEG export. |
 | **🎬 Video Editor** `†` | Design | Offline video trimmer and editor with filmstrip timeline, lossless stream-copy trim/mute, crop/rotate, speed, audio fades, filters, and MP4/GIF/M4A export. |
 | **🎨 Colors** `†` | Design | HSV color picker, live camera sampler, HEX/RGB/HSV/HSL/CMYK converter, WCAG 2.1 contrast checker, and color harmony generator. |
@@ -40,12 +40,12 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **🎸 Tuner** | Instruments | Real-time chromatic pitch detector with autocorrelation DSP, reference tone generator, 22 tuning presets, and AppWidget. |
 | **🎼 Chords** | Instruments | Algorithmic chord voicing & fingering solver across 7 instruments, reverse chord finder, 20 scale/mode diagrams, strum synthesis, and songbook. |
 | **⏱️ Metronome** `†` | Instruments | Low-latency PCM metronome (10–300 BPM) with pendulum visual, tap tempo, time signatures, subdivisions, and haptic pulse. |
-| **📺 Remote** | Devices | Bluetooth HID remote for TVs and PCs with D-Pad, media/volume controls, wireless keyboard, and touchpad / gyroscope air-mouse. |
-| **🎮 Gamepad** `†` | Devices | Bluetooth HID wireless game controller with dual thumbsticks, D-Pad, ABXY (with layout flip), shoulder triggers, and haptic feedback. |
-| **🚗 OBD2** `†` | Devices | BLE ELM327 vehicle diagnostics scanner with live Mode 01 gauges/telemetry, trouble code scanner & MIL reset, VIN decoder, I/M readiness, and Demo mode. |
+| **📺 Remote** | Devices | Bluetooth HID remote for TVs and PCs with pull-up device scanner, D-Pad, media/volume controls, wireless keyboard, and touchpad / gyroscope air-mouse. |
+| **🎮 Gamepad** `†` | Devices | Bluetooth HID wireless game controller with pull-up device scanner, dual thumbsticks, D-Pad, ABXY (with layout flip), shoulder triggers, and haptic feedback. |
+| **🚗 OBD2** `†` | Devices | BLE ELM327 vehicle diagnostics scanner with pull-up adapter scanner, live Mode 01 gauges/telemetry, trouble code scanner & MIL reset, VIN decoder, I/M readiness, and Demo mode. |
 | **🎲 Dice** | Misc | Tabletop RPG polyhedral dice roller (D4–D100) with 3D physics, Advantage/Disadvantage, presets, searchable structured SRD 5.2.1 spell & weapon stat cards, and D20 AppWidget. |
 | **😊 Good** | Misc | Minimalist daily encouragement canvas with smart repeat avoidance and a compact refreshable AppWidget. |
-| **🔍 Search** | System | Universal launcher and instant evaluator for math, units, colors, dice formulas, user data, and built-in tool catalogs. |
+| **🔍 Search** | System | Universal launcher with one-tap Home Screen shortcut pinning and instant evaluator for math, units, colors, dice formulas, user data, and built-in tool catalogs. |
 | **💻 Terminal** `†` | System | Local Android shell (`/system/bin/sh`) plus Wireless ADB (`uid=2000`) powered by a bundled `arm64-v8a` `adb` binary (`libadb.so`) with pairing, extra keys, and command presets. |
 | **⚙️ Settings** | System | Themes, Material You / Star Sign / live album-art colors, accent harmonies, 13 background textures, Hexagonify toggle, drawer customization, permissions, error logs, JSON backup/restore, and Style AppWidget. |
 
@@ -110,7 +110,7 @@ toolbox/
 │   └── src/
 │       ├── main/
 │       │   ├── AndroidManifest.xml
-│       │   ├── kotlin/com/example/toolbox/
+│       │   ├── kotlin/dev/knoir/toolbox/
 │       │   │   ├── MainActivity.kt         # Entry point & standalone shortcut router
 │       │   │   ├── Navigation.kt           # Navigation 3 backstack host
 │       │   │   ├── NavigationKeys.kt       # Navigation destinations
