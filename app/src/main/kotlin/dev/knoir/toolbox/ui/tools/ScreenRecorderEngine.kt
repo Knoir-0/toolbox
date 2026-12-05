@@ -476,7 +476,7 @@ object ScreenRecorderEngine {
               )
             )
           }
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
       }
       if (discovered.isNotEmpty()) {
         discovered.sortedBy { it.label.lowercase(Locale.ROOT) }
@@ -611,7 +611,7 @@ object ScreenRecorderEngine {
     try {
       ScreenRecorderForegroundService.startService(context, targetApp?.label)
       serviceStarted = true
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
 
     if (!needsHardwareProjection || !serviceStarted) {
       session.start()
@@ -642,7 +642,7 @@ object ScreenRecorderEngine {
     if (context != null) {
       try {
         ScreenRecorderForegroundService.stopService(context)
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
     }
 
     if (!wasRecording && session == null) return null
@@ -674,7 +674,7 @@ object ScreenRecorderEngine {
           arrayOf("video/mp4"),
           null,
         )
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
     }
 
     val item = buildRecordingItem(
@@ -720,9 +720,9 @@ object ScreenRecorderEngine {
       } finally {
         try {
           retriever.release()
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
 
     val inferredLabel = targetApp?.label ?: inferTargetAppLabelFromFileName(file.name)
     return ScreenRecordingItem(
@@ -790,7 +790,7 @@ object ScreenRecorderEngine {
       } finally {
         try {
           retriever.release()
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
       }
     } catch (_: Throwable) {
       null
@@ -909,7 +909,7 @@ object ScreenRecorderEngine {
       if (ReturnCode.isSuccess(session.returnCode) && outputFile.exists() && outputFile.length() > 256L) {
         return outputFile
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
 
     // Minimal valid ISO-BMFF MP4 box structure for JVM / fallback environments
     val ftypBox = byteArrayOf(
@@ -1030,7 +1030,7 @@ class ActiveScreenRecordingSession(
             recorder.setAudioSource(src)
             audioConfigured = true
             break
-          } catch (_: Throwable) {}
+          } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
         }
       }
       recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
@@ -1041,7 +1041,7 @@ class ActiveScreenRecordingSession(
           recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
           recorder.setAudioEncodingBitRate(128_000)
           recorder.setAudioSamplingRate(44_100)
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
       }
       val (captureWidth, captureHeight) = ScreenRecorderEngine.resolveCaptureDimensions(
         resolution = resolution,
@@ -1077,7 +1077,7 @@ class ActiveScreenRecordingSession(
   private fun cleanupHardware() {
     try {
       virtualDisplay?.release()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
     virtualDisplay = null
 
     val mr = mediaRecorder
@@ -1085,15 +1085,15 @@ class ActiveScreenRecordingSession(
     if (mr != null) {
       try {
         mr.stop()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
       try {
         mr.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
     }
 
     try {
       mediaProjection?.stop()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
     mediaProjection = null
   }
 
@@ -1141,12 +1141,12 @@ class ScreenRecorderForegroundService : Service() {
         dev.knoir.toolbox.ui.main.AppPermission.POST_NOTIFICATIONS,
         Tool.SCREEN_RECORDER,
       )
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
     // Only now that the service is in the foreground with type MEDIA_PROJECTION is it legal to call
     // MediaProjectionManager.getMediaProjection() (enforced on Android 14+).
     try {
       ScreenRecorderEngine.onForegroundServiceStarted()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("ScreenRecorderEngine", "Suppressed Throwable", e) }
     return START_NOT_STICKY
   }
 

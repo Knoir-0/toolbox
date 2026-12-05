@@ -991,7 +991,7 @@ object GalleryEngine {
     } finally {
       try {
         retriever.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
     }
   }
 
@@ -1010,7 +1010,7 @@ object GalleryEngine {
     } finally {
       try {
         retriever.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
     }
     return retrieverDuration.coerceAtLeast(0L)
   }
@@ -1404,7 +1404,7 @@ object GalleryEngine {
       if (!targetDir.exists()) {
         targetDir.mkdirs()
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
 
     val initialUri = buildInitialDocumentUriForFolder(folder)
     val baseIntent = if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1454,7 +1454,7 @@ object GalleryEngine {
       if (!targetDir.exists()) {
         targetDir.mkdirs()
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
 
     val docId = "primary:$relativePath"
     val initialUri = try {
@@ -2701,7 +2701,7 @@ object GalleryEngine {
         .putString(PREF_KEY_GALLERY_GROUP_OPTION, config.groupOption.name)
         .putString(PREF_KEY_GALLERY_SORT_ORDER, config.sortOrder.name)
         .apply()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
   }
 
   fun getFolderSortGroupConfig(
@@ -2746,7 +2746,7 @@ object GalleryEngine {
       prefs.edit()
         .putString(PREF_PREFIX_GALLERY_FOLDER_SORT_GROUP + folderKey, serializeSortGroupConfig(config))
         .apply()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
   }
 
   fun setFolderSortGroupConfig(
@@ -2766,7 +2766,7 @@ object GalleryEngine {
       prefs.edit()
         .remove(PREF_PREFIX_GALLERY_FOLDER_SORT_GROUP + folderKey)
         .apply()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
   }
 
   fun removeFolderSortGroupConfig(
@@ -3035,7 +3035,7 @@ object GalleryEngine {
             FileManagerEngine.copyMultipleFiles(children, targetAlbumDir)
           }
           copiedCount++
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
       }
     }
     if (photos.isNotEmpty()) {
@@ -3097,7 +3097,7 @@ object GalleryEngine {
           if (allDirsMoved) {
             movedCount++
           }
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
       }
     }
     if (photos.isNotEmpty()) {
@@ -3241,7 +3241,7 @@ object GalleryEngine {
       if (rotated != null && rotated !== bitmap) {
         try {
           bitmap.recycle()
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
         rotated
       } else {
         bitmap
@@ -3327,7 +3327,7 @@ object GalleryEngine {
           if (scaled != null && scaled !== rawFrame) {
             try {
               rawFrame.recycle()
-            } catch (_: Throwable) {}
+            } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
             scaled
           } else {
             rawFrame
@@ -3346,7 +3346,7 @@ object GalleryEngine {
       } finally {
         try {
           retriever.release()
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
       }
     }
 
@@ -3638,7 +3638,7 @@ object GalleryEngine {
           fos.flush()
           try {
             fos.fd.sync()
-          } catch (_: Throwable) {}
+          } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
         }
         try {
           Files.move(
@@ -3666,7 +3666,7 @@ object GalleryEngine {
         // Best-effort persistence
         try {
           tmpFile?.delete()
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
       }
     }
   }
@@ -4796,7 +4796,7 @@ object GalleryEngine {
         } finally {
           try {
             decoded.recycle()
-          } catch (_: Throwable) {}
+          } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
         }
       }
     }

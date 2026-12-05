@@ -147,7 +147,7 @@ object ToolboxWidgetKit {
         if (prefs != null && prefs.contains(PREF_KEY_HEXAGON_ICON_BUTTONS)) {
           return prefs.getBoolean(PREF_KEY_HEXAGON_ICON_BUTTONS, DEFAULT_HEXAGON_ICON_BUTTONS)
         }
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("ToolboxWidgetKit", "Suppressed Throwable", e) }
     }
     return NavigationPreferencesBridge.hexagonIconButtons
   }
@@ -165,7 +165,7 @@ object ToolboxWidgetKit {
         if (prefs != null && prefs.contains(PREF_KEY_BACKGROUND_TEXTURE)) {
           return BackgroundTexture.fromPrefValue(prefs.getString(PREF_KEY_BACKGROUND_TEXTURE, null))
         }
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("ToolboxWidgetKit", "Suppressed Throwable", e) }
     }
     return NavigationPreferencesBridge.backgroundTexture
   }
@@ -304,7 +304,7 @@ object ToolboxWidgetKit {
     if (context != null && usesMusicColors) {
       try {
         MusicPlayerEngine.ensureSystemMediaMonitoring(context)
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("ToolboxWidgetKit", "Suppressed Throwable", e) }
       if (
         !internalOwnsMedia &&
         MusicPlayerEngine.externalSystemMediaInfo == null &&
@@ -312,7 +312,7 @@ object ToolboxWidgetKit {
       ) {
         try {
           MusicPlayerEngine.syncExternalSystemMediaSessions(context)
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("ToolboxWidgetKit", "Suppressed Throwable", e) }
       }
     }
     val externalMedia = MusicPlayerEngine.externalSystemMediaInfo

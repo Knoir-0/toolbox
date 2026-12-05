@@ -174,45 +174,6 @@ const val PAGE_HOVER_EDGE_DWELL_MS = 400L
 const val PAGE_HOVER_REPEAT_DELAY_MS = 700L
 val TOOL_PANEL_HANDLE_HEIGHT = 26.dp
 
-/**
- * Defines the background style used by each tool screen.
- */
-enum class ToolBackgroundStyle {
-  SURFACE_CONTAINER_LOWEST,
-  SURFACE_CONTAINER,
-  BACKGROUND,
-}
-
-/**
- * Returns the [ToolBackgroundStyle] for the given [tool].
- * [Tool.RULER] uses [ToolBackgroundStyle.SURFACE_CONTAINER_LOWEST] to provide high contrast
- * for screen edge measurements.
- * [Tool.TODO_LIST] uses [ToolBackgroundStyle.SURFACE_CONTAINER] so the background behind
- * the toolbox navigation drawer matches the docked quick-add bar above it.
- * Other tools use [ToolBackgroundStyle.BACKGROUND].
- */
-fun toolBackgroundStyle(tool: Tool): ToolBackgroundStyle = when (tool) {
-  Tool.RULER -> ToolBackgroundStyle.SURFACE_CONTAINER_LOWEST
-  Tool.TODO_LIST -> ToolBackgroundStyle.SURFACE_CONTAINER
-  else -> ToolBackgroundStyle.BACKGROUND
-}
-
-/**
- * Returns the matching background color for a given [tool] so that the background
- * behind the toolbox navigation drawer seamlessly matches the tool screen above it.
- */
-@Composable
-fun toolBackgroundColor(tool: Tool): Color {
-  return when (toolBackgroundStyle(tool)) {
-    ToolBackgroundStyle.SURFACE_CONTAINER_LOWEST -> MaterialTheme.colorScheme.surfaceContainerLowest
-    ToolBackgroundStyle.SURFACE_CONTAINER -> MaterialTheme.colorScheme.surfaceContainer
-    ToolBackgroundStyle.BACKGROUND -> MaterialTheme.colorScheme.background
-  }
-}
-
-/**
- * Ensures the tools-per-row count is within [MIN_TOOLS_PER_ROW]..[MAX_TOOLS_PER_ROW].
- */
 fun coerceToolsPerRow(count: Int): Int = count.coerceIn(MIN_TOOLS_PER_ROW, MAX_TOOLS_PER_ROW)
 
 /**
@@ -345,192 +306,6 @@ fun mergeReorderedVisible(
   return merged.filter { it != Tool.SETTINGS } + Tool.SETTINGS
 }
 
-/**
- * Represents which edge of the current screen window corresponds to the physical bottom
- * of the device (the hardware charging-port edge in standard portrait `ROTATION_0`), so the
- * Toolbox navigation bar stays permanently anchored to the physical bottom of the device
- * regardless of screen rotation.
- */
-enum class PhysicalBottomDockEdge {
-  /** Standard portrait (`ROTATION_0`): physical bottom is at the bottom edge of the screen. */
-  BOTTOM,
-
-  /** Landscape (`ROTATION_90`, device rotated 90° CCW): physical bottom is at the right edge of the screen. */
-  RIGHT,
-
-  /** Reverse landscape (`ROTATION_270`, device rotated 90° CW): physical bottom is at the left edge of the screen. */
-  LEFT,
-
-  /** Upside-down portrait (`ROTATION_180`): physical bottom is at the top edge of the screen. */
-  TOP,
-}
-
-/**
- * Maps an Android display rotation constant ([AndroidSurface.ROTATION_0], [AndroidSurface.ROTATION_90],
- * [AndroidSurface.ROTATION_180], [AndroidSurface.ROTATION_270]) to the [PhysicalBottomDockEdge]
- * where the physical bottom of the device is located.
- */
-fun resolvePhysicalBottomDockEdge(displayRotation: Int): PhysicalBottomDockEdge = when (displayRotation) {
-  AndroidSurface.ROTATION_90 -> PhysicalBottomDockEdge.RIGHT
-  AndroidSurface.ROTATION_270 -> PhysicalBottomDockEdge.LEFT
-  AndroidSurface.ROTATION_180 -> PhysicalBottomDockEdge.TOP
-  else -> PhysicalBottomDockEdge.BOTTOM
-}
-
-/**
- * Returns the [Alignment] within the root container that anchors the navigation bar
- * to the physical bottom edge of the device.
- */
-fun PhysicalBottomDockEdge.containerAlignment(): Alignment = when (this) {
-  PhysicalBottomDockEdge.BOTTOM -> Alignment.BottomCenter
-  PhysicalBottomDockEdge.RIGHT -> Alignment.CenterEnd
-  PhysicalBottomDockEdge.LEFT -> Alignment.CenterStart
-  PhysicalBottomDockEdge.TOP -> Alignment.TopCenter
-}
-
-/**
- * Returns the drag [Orientation] used to pull open or collapse the navigation panel
- * perpendicular to the physical bottom edge of the device.
- */
-fun PhysicalBottomDockEdge.dragOrientation(): Orientation = when (this) {
-  PhysicalBottomDockEdge.BOTTOM, PhysicalBottomDockEdge.TOP -> Orientation.Vertical
-  PhysicalBottomDockEdge.RIGHT, PhysicalBottomDockEdge.LEFT -> Orientation.Horizontal
-}
-
-/**
- * Converts a raw pointer drag delta along [dragOrientation] into an inward panel-expansion delta
- * (where negative values expand the panel inward toward the center of the screen and positive
- * values collapse it toward the physical bottom edge, matching `dragStartHeightPx - dragDeltaSumPx`).
- */
-fun PhysicalBottomDockEdge.toSheetDragDelta(rawDragDelta: Float): Float = when (this) {
-  PhysicalBottomDockEdge.BOTTOM, PhysicalBottomDockEdge.RIGHT -> rawDragDelta
-  PhysicalBottomDockEdge.LEFT, PhysicalBottomDockEdge.TOP -> -rawDragDelta
-}
-
-/**
- * Returns the content [PaddingValues] that reserves space for the collapsed navigation bar
- * along the physical bottom edge of the device so tool content is never obscured.
- */
-fun PhysicalBottomDockEdge.toolContentPadding(inset: Dp): PaddingValues = when (this) {
-  PhysicalBottomDockEdge.BOTTOM -> PaddingValues(bottom = inset)
-  PhysicalBottomDockEdge.RIGHT -> PaddingValues(end = inset)
-  PhysicalBottomDockEdge.LEFT -> PaddingValues(start = inset)
-  PhysicalBottomDockEdge.TOP -> PaddingValues(top = inset)
-}
-
-/**
- * Reads the current display rotation (`Surface.ROTATION_*`) from the active [Context] / [LocalView],
- * falling back to [AndroidSurface.ROTATION_90] when the viewport is landscape and no display
- * rotation is available.
- */
-@Composable
-fun rememberCurrentDisplayRotation(
-  isLandscapeViewport: Boolean = false,
-): Int {
-  val context = LocalContext.current
-  val view = LocalView.current
-  val configuration = LocalConfiguration.current
-  return remember(context, view, configuration, isLandscapeViewport) {
-    val rawRotation = runCatching {
-      view.display?.rotation
-        ?: context.findDisplayRotation()
-    }.getOrNull()
-    when {
-      rawRotation != null &&
-        (rawRotation != AndroidSurface.ROTATION_0 || !isLandscapeViewport) -> rawRotation
-      isLandscapeViewport -> AndroidSurface.ROTATION_90
-      else -> rawRotation ?: AndroidSurface.ROTATION_0
-    }
-  }
-}
-
-private tailrec fun Context.findDisplayRotation(): Int? {
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-    val displayFromContext = runCatching { display.rotation }.getOrNull()
-    if (displayFromContext != null) return displayFromContext
-  }
-  val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-  @Suppress("DEPRECATION")
-  val wmRotation = runCatching { wm?.defaultDisplay?.rotation }.getOrNull()
-  if (wmRotation != null) return wmRotation
-  return (this as? ContextWrapper)?.baseContext?.findDisplayRotation()
-}
-
-internal tailrec fun Context.findActivity(): Activity? = when (this) {
-  is Activity -> this
-  is ContextWrapper -> baseContext.findActivity()
-  else -> null
-}
-
-/**
- * Synchronizes the host [Activity.setRequestedOrientation] with [tool]'s [Tool.screenOrientation].
- * When [restorePreviousOnDispose] is true (e.g. for temporary inline sub-screens), the previous
- * requestedOrientation is restored when this composable leaves composition.
- */
-@Composable
-fun SyncToolScreenOrientation(
-  tool: Tool,
-  enabled: Boolean = true,
-  restorePreviousOnDispose: Boolean = false,
-) {
-  if (!enabled || LocalInspectionMode.current) return
-  val context = LocalContext.current
-  DisposableEffect(context, tool, restorePreviousOnDispose) {
-    val activity = context.findActivity()
-    val previousOrientation = activity?.requestedOrientation
-    if (activity != null && activity.requestedOrientation != tool.screenOrientation) {
-      activity.requestedOrientation = tool.screenOrientation
-    }
-    onDispose {
-      if (restorePreviousOnDispose && activity != null && previousOrientation != null) {
-        if (activity.requestedOrientation != previousOrientation) {
-          activity.requestedOrientation = previousOrientation
-        }
-      }
-    }
-  }
-}
-
-/**
- * Rotates a composable that is laid out horizontally along a physical edge of length [edgeSpanPx]
- * so that it docks flush against [dockEdge] (with its pull handle facing the screen interior and its
- * bottom edge anchored to the physical bottom of the device).
- */
-fun Modifier.orientToPhysicalBottomEdge(
-  dockEdge: PhysicalBottomDockEdge,
-  edgeSpanPx: Int,
-  fixedThicknessPx: Int? = null,
-): Modifier = when (dockEdge) {
-  PhysicalBottomDockEdge.BOTTOM -> this
-  PhysicalBottomDockEdge.TOP -> this.graphicsLayer { rotationZ = 180f }
-  PhysicalBottomDockEdge.RIGHT, PhysicalBottomDockEdge.LEFT -> this
-    .layout { measurable, constraints ->
-      val span = edgeSpanPx.coerceAtLeast(1)
-      val maxThickness = constraints.maxWidth.coerceAtLeast(1)
-      val childConstraints = if (fixedThicknessPx != null) {
-        val clampedThickness = fixedThicknessPx.coerceIn(0, maxThickness)
-        androidx.compose.ui.unit.Constraints.fixed(width = span, height = clampedThickness)
-      } else {
-        androidx.compose.ui.unit.Constraints(
-          minWidth = span,
-          maxWidth = span,
-          minHeight = 0,
-          maxHeight = maxThickness,
-        )
-      }
-      val placeable = measurable.measure(childConstraints)
-      val w = placeable.height
-      val h = placeable.width
-      layout(w, h) {
-        placeable.placeWithLayer(
-          x = (w - placeable.width) / 2,
-          y = (h - placeable.height) / 2,
-        ) {
-          rotationZ = if (dockEdge == PhysicalBottomDockEdge.RIGHT) -90f else 90f
-        }
-      }
-    }
-}
 
 /**
  * Resolves the target [SheetValue] for the tool panel after a vertical drag gesture finishes.
@@ -597,6 +372,33 @@ fun resolveToolPanelSheetValue(
   }
 }
 
+private sealed interface ToolLinkPayload {
+  data class Color(val hex: String) : ToolLinkPayload
+  data class UnitConversion(val value: String, val fromUnitId: String?) : ToolLinkPayload
+  data class Calculation(val value: String) : ToolLinkPayload
+}
+
+private val ToolLinkPayloadSaver = androidx.compose.runtime.saveable.listSaver<ToolLinkPayload?, String>(
+  save = { payload ->
+    when (payload) {
+      null -> emptyList()
+      is ToolLinkPayload.Color -> listOf("color", payload.hex)
+      is ToolLinkPayload.UnitConversion -> listOf("unit", payload.value, payload.fromUnitId.orEmpty())
+      is ToolLinkPayload.Calculation -> listOf("calc", payload.value)
+    }
+  },
+  restore = { list ->
+    when (list.firstOrNull()) {
+      "color" -> list.getOrNull(1)?.let(ToolLinkPayload::Color)
+      "unit" -> list.getOrNull(1)?.let { value ->
+        ToolLinkPayload.UnitConversion(value, list.getOrNull(2)?.ifEmpty { null })
+      }
+      "calc" -> list.getOrNull(1)?.let(ToolLinkPayload::Calculation)
+      else -> null
+    }
+  },
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
@@ -605,6 +407,9 @@ fun MainScreen(
   initialDirectory: File? = null,
   initialExpandMusicPlayer: Boolean = false,
   initialColorPickerHex: String? = null,
+  initialUnitConverterValue: String? = null,
+  initialUnitConverterFromUnitId: String? = null,
+  initialCalculatorValue: String? = null,
   modifier: Modifier = Modifier,
   preferencesRepository: NavigationPreferencesRepository = rememberNavigationPreferencesRepository(),
 ) {
@@ -615,6 +420,9 @@ fun MainScreen(
       initialDirectory = initialDirectory,
       initialExpandMusicPlayer = initialExpandMusicPlayer,
       initialColorPickerHex = initialColorPickerHex,
+      initialUnitConverterValue = initialUnitConverterValue,
+      initialUnitConverterFromUnitId = initialUnitConverterFromUnitId,
+      initialCalculatorValue = initialCalculatorValue,
       preferencesRepository = preferencesRepository,
       modifier = modifier,
     )
@@ -627,6 +435,9 @@ fun MainScreen(
         initialDirectory = initialDirectory,
         initialExpandMusicPlayer = initialExpandMusicPlayer,
         initialColorPickerHex = initialColorPickerHex,
+        initialUnitConverterValue = initialUnitConverterValue,
+        initialUnitConverterFromUnitId = initialUnitConverterFromUnitId,
+        initialCalculatorValue = initialCalculatorValue,
         preferencesRepository = preferencesRepository,
         modifier = modifier,
       )
@@ -642,6 +453,9 @@ private fun MainScreenContent(
   initialDirectory: File?,
   initialExpandMusicPlayer: Boolean,
   initialColorPickerHex: String?,
+  initialUnitConverterValue: String?,
+  initialUnitConverterFromUnitId: String?,
+  initialCalculatorValue: String?,
   preferencesRepository: NavigationPreferencesRepository,
   modifier: Modifier = Modifier,
 ) {
@@ -652,6 +466,9 @@ private fun MainScreenContent(
       initialDirectory = initialDirectory,
       initialExpandMusicPlayer = initialExpandMusicPlayer,
       initialColorPickerHex = initialColorPickerHex,
+      initialUnitConverterValue = initialUnitConverterValue,
+      initialUnitConverterFromUnitId = initialUnitConverterFromUnitId,
+      initialCalculatorValue = initialCalculatorValue,
       preferencesRepository = preferencesRepository,
       modifier = modifier,
     )
@@ -764,10 +581,9 @@ fun ToolboxScaffold(
   val navInsetsPadding = WindowInsets.navigationBars.asPaddingValues()
 
   var sheetValue by rememberSaveable(initialSheetValue) { mutableStateOf(initialSheetValue) }
-  var selectedColorPickerHex by rememberSaveable { mutableStateOf<String?>(null) }
-  var selectedUnitConverterValue by rememberSaveable { mutableStateOf<String?>(null) }
-  var selectedUnitConverterFromUnitId by rememberSaveable { mutableStateOf<String?>(null) }
-  var selectedCalculatorValue by rememberSaveable { mutableStateOf<String?>(null) }
+  var activeLinkPayload by rememberSaveable(stateSaver = ToolLinkPayloadSaver) {
+    mutableStateOf<ToolLinkPayload?>(null)
+  }
   var colorLinkRequestId by rememberSaveable { mutableIntStateOf(0) }
 
   // Back from a linked tool returns to the tool that opened it
@@ -775,10 +591,7 @@ fun ToolboxScaffold(
     val returnTo = linkReturnTool
     linkedTool = null
     linkReturnTool = null
-    selectedColorPickerHex = null
-    selectedUnitConverterValue = null
-    selectedUnitConverterFromUnitId = null
-    selectedCalculatorValue = null
+    activeLinkPayload = null
     if (returnTo != null) onSelectTool(returnTo)
   }
 
@@ -871,60 +684,36 @@ fun ToolboxScaffold(
     ) {
       // Re-key on each link request so tapping a cross-tool link always updates the target tool
       key(selectedTool, colorLinkRequestId) {
+        fun navigateToLinkedTool(targetTool: Tool, payload: ToolLinkPayload?) {
+          activeLinkPayload = payload
+          if (payload != null) colorLinkRequestId++
+          linkReturnTool = selectedTool
+          linkedTool = targetTool
+          preferencesRepository?.incrementToolUsage(targetTool)
+          preferencesRepository?.setLastOpenedTool(targetTool)
+          onSelectTool(targetTool)
+        }
+
+        val currentPayload = activeLinkPayload
         ToolContentView(
           tool = selectedTool,
           bottomPadding = toolContentBottomPadding,
           initialDirectory = initialDirectory,
-          initialColorPickerHex = selectedColorPickerHex,
-          initialUnitConverterValue = selectedUnitConverterValue,
-          initialUnitConverterFromUnitId = selectedUnitConverterFromUnitId,
-          initialCalculatorValue = selectedCalculatorValue,
+          initialColorPickerHex = (currentPayload as? ToolLinkPayload.Color)?.hex,
+          initialUnitConverterValue = (currentPayload as? ToolLinkPayload.UnitConversion)?.value,
+          initialUnitConverterFromUnitId = (currentPayload as? ToolLinkPayload.UnitConversion)?.fromUnitId,
+          initialCalculatorValue = (currentPayload as? ToolLinkPayload.Calculation)?.value,
           onOpenColorPicker = { hex ->
-            selectedColorPickerHex = hex
-            selectedUnitConverterValue = null
-            selectedUnitConverterFromUnitId = null
-            selectedCalculatorValue = null
-            colorLinkRequestId++
-            linkReturnTool = selectedTool
-            linkedTool = Tool.COLOR_PICKER
-            preferencesRepository?.incrementToolUsage(Tool.COLOR_PICKER)
-            preferencesRepository?.setLastOpenedTool(Tool.COLOR_PICKER)
-            onSelectTool(Tool.COLOR_PICKER)
+            navigateToLinkedTool(Tool.COLOR_PICKER, ToolLinkPayload.Color(hex))
           },
           onOpenUnitConverter = { value, fromUnitId ->
-            selectedUnitConverterValue = value
-            selectedUnitConverterFromUnitId = fromUnitId
-            selectedColorPickerHex = null
-            selectedCalculatorValue = null
-            colorLinkRequestId++
-            linkReturnTool = selectedTool
-            linkedTool = Tool.UNIT_CONVERTER
-            preferencesRepository?.incrementToolUsage(Tool.UNIT_CONVERTER)
-            preferencesRepository?.setLastOpenedTool(Tool.UNIT_CONVERTER)
-            onSelectTool(Tool.UNIT_CONVERTER)
+            navigateToLinkedTool(Tool.UNIT_CONVERTER, ToolLinkPayload.UnitConversion(value, fromUnitId))
           },
           onOpenCalculator = { value ->
-            selectedCalculatorValue = value
-            selectedUnitConverterValue = null
-            selectedUnitConverterFromUnitId = null
-            selectedColorPickerHex = null
-            colorLinkRequestId++
-            linkReturnTool = selectedTool
-            linkedTool = Tool.CALCULATOR
-            preferencesRepository?.incrementToolUsage(Tool.CALCULATOR)
-            preferencesRepository?.setLastOpenedTool(Tool.CALCULATOR)
-            onSelectTool(Tool.CALCULATOR)
+            navigateToLinkedTool(Tool.CALCULATOR, ToolLinkPayload.Calculation(value))
           },
           onSelectTool = { tool ->
-            selectedColorPickerHex = null
-            selectedUnitConverterValue = null
-            selectedUnitConverterFromUnitId = null
-            selectedCalculatorValue = null
-            linkReturnTool = selectedTool
-            linkedTool = tool
-            preferencesRepository?.incrementToolUsage(tool)
-            preferencesRepository?.setLastOpenedTool(tool)
-            onSelectTool(tool)
+            navigateToLinkedTool(tool, null)
             if (sheetValue == SheetValue.Expanded) {
               sheetValue = SheetValue.PartiallyExpanded
             }
@@ -1041,10 +830,7 @@ fun ToolboxScaffold(
           // Manual navigation ends any cross-tool link so the Colors tool isn't stuck on a linked color
           linkedTool = null
           linkReturnTool = null
-          selectedColorPickerHex = null
-          selectedUnitConverterValue = null
-          selectedUnitConverterFromUnitId = null
-          selectedCalculatorValue = null
+          activeLinkPayload = null
           preferencesRepository?.incrementToolUsage(tool)
           preferencesRepository?.setLastOpenedTool(tool)
           onSelectTool(tool)
@@ -2567,296 +2353,6 @@ private fun ToolGridItem(
   }
 }
 
-/**
- * Renders a single tool in full-screen standalone mode without any navigation bar or drawer.
- * Used when the tool is launched directly from a home screen shortcut.
- */
-@Composable
-fun StandaloneToolScreen(
-  tool: Tool,
-  initialFile: File? = null,
-  initialDirectory: File? = null,
-  initialExpandMusicPlayer: Boolean = false,
-  initialColorPickerHex: String? = null,
-  modifier: Modifier = Modifier,
-  preferencesRepository: NavigationPreferencesRepository = rememberNavigationPreferencesRepository(),
-) {
-  val context = LocalContext.current
-  SyncToolScreenOrientation(tool = tool)
-
-  LaunchedEffect(tool) {
-    preferencesRepository.incrementToolUsage(tool)
-  }
-
-  fun launchStandaloneTarget(targetTool: Tool) {
-    preferencesRepository.incrementToolUsage(targetTool)
-    runCatching {
-      context.startActivity(createStandaloneToolIntent(context, targetTool))
-    }
-  }
-
-  val bgColor = toolBackgroundColor(tool)
-  val backgroundTexture by preferencesRepository.backgroundTextureFlow.collectAsState()
-  CompositionLocalProvider(LocalBackgroundTexture provides backgroundTexture) {
-    Box(
-      modifier = modifier
-        .fillMaxSize()
-        .toolboxScreenBackground(bgColor, texture = backgroundTexture)
-        .statusBarsPadding()
-        .navigationBarsPadding()
-        .testTag("standalone_tool_screen"),
-      contentAlignment = Alignment.Center,
-    ) {
-      ToolContentView(
-        tool = tool,
-        bottomPadding = 0.dp,
-        initialFile = initialFile,
-        initialDirectory = initialDirectory,
-        initialExpandMusicPlayer = initialExpandMusicPlayer,
-        initialColorPickerHex = initialColorPickerHex,
-        onOpenColorPicker = { hex ->
-          preferencesRepository.incrementToolUsage(Tool.COLOR_PICKER)
-          dev.knoir.toolbox.ui.tools.ColorPickerEngine.requestColor(hex)
-          runCatching {
-            context.startActivity(createColorPickerIntent(context, hex))
-          }
-        },
-        onOpenUnitConverter = { _, _ ->
-          launchStandaloneTarget(Tool.UNIT_CONVERTER)
-        },
-        onOpenCalculator = { _ ->
-          launchStandaloneTarget(Tool.CALCULATOR)
-        },
-        onSelectTool = { targetTool ->
-          launchStandaloneTarget(targetTool)
-        },
-        preferencesRepository = preferencesRepository,
-        modifier = Modifier.testTag("standalone_tool_screen_${tool.name}"),
-      )
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ToolContentView(
-  tool: Tool,
-  bottomPadding: Dp = 0.dp,
-  initialFile: File? = null,
-  initialDirectory: File? = null,
-  initialExpandMusicPlayer: Boolean = false,
-  initialColorPickerHex: String? = null,
-  initialUnitConverterValue: String? = null,
-  initialUnitConverterFromUnitId: String? = null,
-  initialCalculatorValue: String? = null,
-  onOpenColorPicker: ((String) -> Unit)? = null,
-  onOpenUnitConverter: ((value: String, fromUnitId: String?) -> Unit)? = null,
-  onOpenCalculator: ((String) -> Unit)? = null,
-  onSelectTool: ((Tool) -> Unit)? = null,
-  modifier: Modifier = Modifier,
-  preferencesRepository: NavigationPreferencesRepository? = null,
-) {
-  val bgColor = toolBackgroundColor(tool)
-  val activeTexture = preferencesRepository?.backgroundTextureFlow?.collectAsState()?.value
-    ?: currentBackgroundTexture()
-  val effectiveDirectory = initialDirectory ?: initialFile?.let { if (it.isDirectory) it else it.parentFile }
-  CompositionLocalProvider(LocalBackgroundTexture provides activeTexture) {
-  Box(
-    modifier = modifier
-      .fillMaxSize()
-      .toolboxScreenBackground(bgColor, texture = activeTexture),
-  ) {
-    when (tool) {
-      Tool.DICE_ROLLER -> DiceRollerScreen(modifier = Modifier.padding(bottom = bottomPadding))
-      Tool.UNIT_CONVERTER -> UnitConverterScreen(
-        initialValue = initialUnitConverterValue,
-        initialFromUnitId = initialUnitConverterFromUnitId,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.GUITAR_TUNER -> GuitarTunerScreen(modifier = Modifier.padding(bottom = bottomPadding))
-      Tool.METRONOME -> MetronomeScreen(modifier = Modifier.padding(bottom = bottomPadding))
-      Tool.COLOR_PICKER -> {
-        val resolvedHex = remember(initialColorPickerHex, initialFile?.absolutePath) {
-          initialColorPickerHex
-            ?: initialFile?.takeIf { it.isFile }?.let {
-              dev.knoir.toolbox.ui.tools.FileManagerEngine.extractDominantColorHex(it)
-            }
-        }
-        ColorPickerScreen(
-          initialHexColor = resolvedHex,
-          modifier = Modifier.padding(bottom = bottomPadding),
-        )
-      }
-      Tool.RULER -> RulerScreen(
-        onOpenCalculator = onOpenCalculator,
-        onOpenUnitConverter = onOpenUnitConverter,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.BLUETOOTH_REMOTE -> BluetoothRemoteScreen(modifier = Modifier.padding(bottom = bottomPadding))
-      Tool.CALCULATOR -> CalculatorScreen(
-        bottomPadding = bottomPadding,
-        initialValue = initialCalculatorValue,
-        onOpenUnitConverter = onOpenUnitConverter?.let { openConverter ->
-          { value -> openConverter(value, null) }
-        },
-        modifier = Modifier,
-      )
-      Tool.IMAGE -> ImageScreen(
-        initialFile = initialFile?.takeIf { it.isFile },
-        initialDirectory = effectiveDirectory,
-        onOpenImageEditor = { preferencesRepository?.incrementToolUsage(Tool.IMAGE_EDITOR) },
-        onOpenVideoEditor = { preferencesRepository?.incrementToolUsage(Tool.VIDEO_EDITOR) },
-        onOpenColorPicker = onOpenColorPicker,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.IMAGE_EDITOR -> ImageEditorScreen(
-        initialFile = initialFile?.takeIf { it.isFile },
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.TODO_LIST -> TodoListScreen(modifier = Modifier.padding(bottom = bottomPadding))
-      Tool.FILES -> {
-        FilesScreen(
-          initialDirectory = effectiveDirectory,
-          rootDirectory = effectiveDirectory,
-          onOpenFileConverter = { preferencesRepository?.incrementToolUsage(Tool.FILE_CONVERTER) },
-          onOpenImage = { preferencesRepository?.incrementToolUsage(Tool.IMAGE) },
-          onOpenImageEditor = { preferencesRepository?.incrementToolUsage(Tool.IMAGE_EDITOR) },
-          onOpenVideoEditor = { preferencesRepository?.incrementToolUsage(Tool.VIDEO_EDITOR) },
-          onOpenAudioEditor = { preferencesRepository?.incrementToolUsage(Tool.AUDIO_EDITOR) },
-          onOpenArchive = { preferencesRepository?.incrementToolUsage(Tool.ARCHIVE) },
-          onOpenPdfViewer = { preferencesRepository?.incrementToolUsage(Tool.PDF_VIEWER) },
-          onOpenMusicPlayer = { preferencesRepository?.incrementToolUsage(Tool.MUSIC) },
-          onOpenGallery = { preferencesRepository?.incrementToolUsage(Tool.GALLERY) },
-          onOpenColorPicker = { preferencesRepository?.incrementToolUsage(Tool.COLOR_PICKER) },
-          onOpenNotes = { preferencesRepository?.incrementToolUsage(Tool.NOTES) },
-          onOpenTodoList = { preferencesRepository?.incrementToolUsage(Tool.TODO_LIST) },
-          modifier = Modifier.padding(bottom = bottomPadding),
-        )
-      }
-      Tool.AUDIO_RECORDER -> AudioRecorderScreen(
-        initialDirectory = effectiveDirectory,
-        onOpenAudioEditor = { preferencesRepository?.incrementToolUsage(Tool.AUDIO_EDITOR) },
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.FILE_CONVERTER -> FileConverterScreen(
-        initialFile = initialFile?.takeIf { it.isFile },
-        initialDirectory = effectiveDirectory,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.GALLERY -> GalleryScreen(
-        rootDirectory = effectiveDirectory,
-        initialAlbumDirectory = effectiveDirectory,
-        initialPhotoFile = initialFile?.takeIf { it.isFile },
-        onOpenImage = { preferencesRepository?.incrementToolUsage(Tool.IMAGE) },
-        onOpenImageEditor = { preferencesRepository?.incrementToolUsage(Tool.IMAGE_EDITOR) },
-        onOpenVideoEditor = { preferencesRepository?.incrementToolUsage(Tool.VIDEO_EDITOR) },
-        onOpenColorPicker = onOpenColorPicker,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.NOTES -> NotesScreen(
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.CHORD_BOOK -> ChordBookScreen(
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.CAMERA -> CameraScreen(
-        initialDirectory = effectiveDirectory,
-        onOpenGallery = { preferencesRepository?.incrementToolUsage(Tool.GALLERY) },
-        onOpenNotes = { preferencesRepository?.incrementToolUsage(Tool.NOTES) },
-        onOpenColorPicker = onOpenColorPicker,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.AUDIO_EDITOR -> AudioEditorScreen(
-        initialFile = initialFile?.takeIf { it.isFile },
-        initialDirectory = effectiveDirectory,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.VIDEO_EDITOR -> VideoEditorScreen(
-        initialFile = initialFile?.takeIf { it.isFile },
-        initialDirectory = effectiveDirectory,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.SCREEN_RECORDER -> ScreenRecorderScreen(
-        initialDirectory = effectiveDirectory,
-        onOpenVideoEditor = { preferencesRepository?.incrementToolUsage(Tool.VIDEO_EDITOR) },
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.PLANT_SCHEDULE -> PlantScheduleScreen(
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.BLUETOOTH_GAMEPAD -> BluetoothGamepadScreen(
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.DECIBEL_METER -> DecibelMeterScreen(
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.ARCHIVE -> ArchiveScreen(
-        initialFile = initialFile?.takeIf { it.isFile },
-        initialDirectory = effectiveDirectory,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.MUSIC -> MusicPlayerScreen(
-        initialFile = initialFile?.takeIf { it.isFile },
-        initialDirectory = effectiveDirectory,
-        initialPlayerExpanded = initialExpandMusicPlayer || initialFile?.isFile == true,
-        onOpenColorPicker = onOpenColorPicker,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.PDF_VIEWER -> DocumentViewerScreen(
-        initialFile = initialFile?.takeIf { it.isFile },
-        initialDirectory = effectiveDirectory,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.RECIPES -> RecipeBookScreen(
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.OBD2_SCANNER -> Obd2ScannerScreen(
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.ELEMENTS -> ElementsScreen(
-        onOpenCalculator = onOpenCalculator,
-        onOpenUnitConverter = onOpenUnitConverter,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.GOOD -> GoodScreen(
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.STARS -> StarsScreen(
-        onOpenColorPicker = onOpenColorPicker,
-        onOpenNotes = { preferencesRepository?.incrementToolUsage(Tool.NOTES) },
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.CALENDAR -> CalendarScreen(
-        onOpenColorPicker = onOpenColorPicker,
-        onOpenNotes = { preferencesRepository?.incrementToolUsage(Tool.NOTES) },
-        onOpenTodoList = { preferencesRepository?.incrementToolUsage(Tool.TODO_LIST) },
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.SEARCH -> SearchScreen(
-        onSelectTool = onSelectTool,
-        onOpenColorPicker = { hex ->
-          if (hex != null && onOpenColorPicker != null) {
-            onOpenColorPicker(hex)
-          } else {
-            onSelectTool?.invoke(Tool.COLOR_PICKER)
-          }
-        },
-        preferencesRepository = preferencesRepository,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.TERMINAL -> TerminalScreen(
-        initialDirectory = initialDirectory,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-      Tool.SETTINGS -> SettingsScreen(
-        preferencesRepository = preferencesRepository ?: rememberNavigationPreferencesRepository(),
-        onSelectTool = onSelectTool,
-        modifier = Modifier.padding(bottom = bottomPadding),
-      )
-    }
-  }
-  }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Preview(showBackground = true, showSystemUi = true)

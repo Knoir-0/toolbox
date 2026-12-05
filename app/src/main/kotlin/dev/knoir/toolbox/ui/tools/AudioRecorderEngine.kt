@@ -598,7 +598,7 @@ object AudioRecorderEngine {
       if ((primaryAudioDir.exists() && primaryAudioDir.canWrite()) || primaryAudioDir.mkdirs()) {
         return primaryAudioDir
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
 
     if (context != null) {
       val fallbackParent = context.getExternalFilesDir(null) ?: context.filesDir
@@ -1002,7 +1002,7 @@ object AudioRecorderEngine {
       if (!targetDir.exists()) {
         targetDir.mkdirs()
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
 
     val initialUri = buildInitialDocumentUriForFolder(folder)
     val baseIntent = if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1403,7 +1403,7 @@ object AudioRecorderEngine {
       if (!targetDir.exists()) {
         targetDir.mkdirs()
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
 
     val docId = "primary:$relativePath"
     val initialUri = try {
@@ -1454,7 +1454,7 @@ object AudioRecorderEngine {
       } finally {
         try {
           retriever.release()
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       }
     } catch (_: Throwable) {
       estimateDurationFromFile(file)
@@ -1759,7 +1759,7 @@ class ActiveAudioRecordingSession(
             } else {
               try {
                 recorder.release()
-              } catch (_: Throwable) {}
+              } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
               return false
             }
           }
@@ -1781,7 +1781,7 @@ class ActiveAudioRecordingSession(
       } catch (_: Throwable) {
         try {
           recorder?.release()
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       }
     }
     mediaRecorder = null
@@ -1809,7 +1809,7 @@ class ActiveAudioRecordingSession(
         } else {
           candidate.release()
         }
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
     }
     return null
   }
@@ -1914,23 +1914,23 @@ class ActiveAudioRecordingSession(
               raf.write(updatedHeader)
             }
           }
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       }.apply { start() }
       true
     } catch (_: Throwable) {
       isRecordingWav = false
       try {
         audioRecord?.stop()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       try {
         audioRecord?.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       try {
         secondaryAudioRecord?.stop()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       try {
         secondaryAudioRecord?.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       audioRecord = null
       secondaryAudioRecord = null
       false
@@ -1963,21 +1963,21 @@ class ActiveAudioRecordingSession(
       // then join wavThread so it finishes flushing & patching the WAV header BEFORE release().
       try {
         audioRecord?.stop()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       try {
         secondaryAudioRecord?.stop()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       try {
         thread?.join(2000L)
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       wavThread = null
       try {
         audioRecord?.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       audioRecord = null
       try {
         secondaryAudioRecord?.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       secondaryAudioRecord = null
     }
 
@@ -1985,10 +1985,10 @@ class ActiveAudioRecordingSession(
     if (mr != null) {
       try {
         mr.stop()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       try {
         mr.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("AudioRecorderEngine", "Suppressed Throwable", e) }
       mediaRecorder = null
     }
 

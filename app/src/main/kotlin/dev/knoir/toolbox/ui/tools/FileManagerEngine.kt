@@ -842,7 +842,7 @@ object FileManagerEngine {
           src.copyTo(dest, overwrite = false)
           count++
         }
-      } catch (_: Exception) {}
+      } catch (e: Exception) { ToolboxLogger.w("FileManagerEngine", "Suppressed Exception", e) }
     }
     return count
   }
@@ -889,7 +889,7 @@ object FileManagerEngine {
             deleteFileOrDirectory(dest)
           }
         }
-      } catch (_: Exception) {}
+      } catch (e: Exception) { ToolboxLogger.w("FileManagerEngine", "Suppressed Exception", e) }
     }
     return count
   }
@@ -1681,7 +1681,7 @@ object FileManagerEngine {
     try {
       val prefs = context.getSharedPreferences(FILES_PREFS_NAME, android.content.Context.MODE_PRIVATE)
       prefs.edit().putString(PREF_KEY_DEFAULT_SORT_GROUP, serializeSortGroupConfig(config)).apply()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
   }
 
   private const val PREF_KEY_GRID_COLUMNS_PER_ROW = "files_grid_columns_per_row"
@@ -1715,7 +1715,7 @@ object FileManagerEngine {
     try {
       val prefs = context.getSharedPreferences(FILES_PREFS_NAME, android.content.Context.MODE_PRIVATE)
       prefs.edit().putInt(PREF_KEY_GRID_COLUMNS_PER_ROW, coerced).apply()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
   }
 
   /**
@@ -1762,7 +1762,7 @@ object FileManagerEngine {
       prefs.edit()
         .putString(PREF_PREFIX_FOLDER_SORT_GROUP + pathKey, serializeSortGroupConfig(config))
         .apply()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
   }
 
   /**
@@ -1778,7 +1778,7 @@ object FileManagerEngine {
     try {
       val prefs = context.getSharedPreferences(FILES_PREFS_NAME, android.content.Context.MODE_PRIVATE)
       prefs.edit().remove(PREF_PREFIX_FOLDER_SORT_GROUP + pathKey).apply()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
   }
 
   /**
@@ -1807,7 +1807,7 @@ object FileManagerEngine {
     try {
       val prefs = context.getSharedPreferences(FILES_PREFS_NAME, android.content.Context.MODE_PRIVATE)
       prefs.edit().clear().apply()
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
   }
 
   /**
@@ -1827,7 +1827,7 @@ object FileManagerEngine {
       java.io.FileOutputStream(targetFile).use { out ->
         bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
     if (!targetFile.exists() || targetFile.length() == 0L) {
       GalleryEngine.writeSolidColorPng(
         outputFile = targetFile,
@@ -1890,7 +1890,7 @@ object FileManagerEngine {
     }
     try {
       DocumentViewerEngine.generateSamplePdfFile(targetFile)
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
     if (!targetFile.exists() || targetFile.length() == 0L) {
       targetFile.writeText(
         """

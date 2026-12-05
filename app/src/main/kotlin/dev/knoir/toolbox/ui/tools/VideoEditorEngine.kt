@@ -1111,11 +1111,10 @@ object VideoEditorEngine {
           year = tags.year.ifBlank { mmrYear },
           location = tags.location.ifBlank { mmrLocation },
         )
-      } catch (_: Throwable) {
-      } finally {
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) } finally {
         try {
           retriever.release()
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
       }
     }
 
@@ -1142,7 +1141,7 @@ object VideoEditorEngine {
           location = tags.location.ifBlank { optTag("location", "com.apple.quicktime.location.ISO6709") },
         )
       }
-    } catch (_: Throwable) {}
+    } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
 
     return tags.sanitized()
   }
@@ -1346,7 +1345,7 @@ object VideoEditorEngine {
     } finally {
       try {
         retriever.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
     }
 
     if (durationMs <= 0L || width <= 0 || height <= 0) {
@@ -1379,7 +1378,7 @@ object VideoEditorEngine {
             }
           }
         }
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
     }
 
     if (width <= 0 || height <= 0) {
@@ -1452,7 +1451,7 @@ object VideoEditorEngine {
     } finally {
       try {
         retriever.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
     }
     frames
   }
@@ -1479,7 +1478,7 @@ object VideoEditorEngine {
     } finally {
       try {
         retriever.release()
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
     } ?: return@withContext null
 
     if (editState == null) return@withContext rawFrame
@@ -1672,7 +1671,7 @@ object VideoEditorEngine {
           try {
             stripVideoTrailerMetadata(outputFile)
             appendVideoTrailerMetadata(outputFile, editState.metadataTags.sanitized())
-          } catch (_: Throwable) {}
+          } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
         }
         onProgress(1f)
         val galleryUri = if (context != null) {
@@ -1761,7 +1760,7 @@ object VideoEditorEngine {
     continuation.invokeOnCancellation {
       try {
         FFmpegKit.cancel(session.sessionId)
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
     }
   }
 
@@ -1797,7 +1796,7 @@ object VideoEditorEngine {
           arrayOf(format.mimeType),
           null,
         )
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
       return Uri.fromFile(file)
     }
 
@@ -1866,7 +1865,7 @@ object VideoEditorEngine {
     if (directWritable) {
       try {
         MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("image/png"), null)
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       try {
         val resolver = context.contentResolver
@@ -1885,7 +1884,7 @@ object VideoEditorEngine {
           values.put(MediaStore.Images.Media.IS_PENDING, 0)
           resolver.update(uri, values, null, null)
         }
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
     }
     outFile
   }
@@ -1926,7 +1925,7 @@ object VideoEditorEngine {
         if (ReturnCode.isSuccess(session.returnCode) && sampleFile.exists() && sampleFile.length() > 1024L) {
           return@withContext sampleFile
         }
-      } catch (_: Throwable) {}
+      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
     }
 
     null
