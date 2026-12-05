@@ -1182,7 +1182,6 @@ object GalleryEngine {
    */
   fun filterFolderPillsForPermission(
     folders: List<GalleryFolder>,
-    @Suppress("UNUSED_PARAMETER") hasFullFilesPermission: Boolean = false,
   ): List<GalleryFolder> {
     val withoutDownloads = folders.filterNot { it.defaultFolder == GalleryDefaultFolder.DOWNLOADS }
     val existingPaths = withoutDownloads.map { it.displayPath.lowercase(Locale.ROOT) }.toSet()
@@ -1270,16 +1269,9 @@ object GalleryEngine {
     directory: File,
     userRoot: File = FileManagerEngine.getUserRootDirectory(),
   ): String {
-    val absPath = directory.absolutePath
-    val rootPath = userRoot.absolutePath.trimEnd('/')
-    if (absPath == rootPath) return "/"
-    if (absPath.startsWith("$rootPath/")) {
-      return absPath.removePrefix(rootPath)
+    return ToolboxFormatters.formatDirectoryDisplayPath(directory, userRoot) { dir ->
+      GalleryDefaultFolder.fromPathOrName(dir.name)?.displayPath
     }
-    GalleryDefaultFolder.fromPathOrName(directory.name)?.let { defaultFolder ->
-      return defaultFolder.displayPath
-    }
-    return absPath
   }
 
   /**
@@ -1619,7 +1611,6 @@ object GalleryEngine {
    */
   fun serializeFolderPills(
     folders: List<GalleryFolder>,
-    @Suppress("UNUSED_PARAMETER") hasFullFilesPermission: Boolean = false,
   ): String {
     val defaultPills = DEFAULT_GALLERY_FOLDERS
     val seenPaths = mutableSetOf<String>()
@@ -1654,7 +1645,6 @@ object GalleryEngine {
    */
   fun parseFolderPills(
     rawString: String?,
-    @Suppress("UNUSED_PARAMETER") hasFullFilesPermission: Boolean = false,
   ): List<GalleryFolder> {
     val defaultPills = DEFAULT_GALLERY_FOLDERS
     if (rawString.isNullOrBlank()) return defaultPills
@@ -1717,7 +1707,6 @@ object GalleryEngine {
     val prefs = context.getSharedPreferences(GALLERY_PREFS_NAME, Context.MODE_PRIVATE)
     return parseFolderPills(
       rawString = prefs.getString(PREF_KEY_GALLERY_FOLDER_PILLS, null),
-      hasFullFilesPermission = hasFullFilesPermission,
     )
   }
 
@@ -1729,7 +1718,7 @@ object GalleryEngine {
     val prefs = context.getSharedPreferences(GALLERY_PREFS_NAME, Context.MODE_PRIVATE)
     prefs.edit().putString(
       PREF_KEY_GALLERY_FOLDER_PILLS,
-      serializeFolderPills(folders, hasFullFilesPermission = hasFullFilesPermission),
+      serializeFolderPills(folders),
     ).apply()
   }
 

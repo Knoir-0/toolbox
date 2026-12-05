@@ -1131,7 +1131,7 @@ fun resolveShortcutBackgroundColor(
     parseHexColor(effectiveThemeColor)?.let { return it }
   }
 
-  return parseHexColor(FALLBACK_THEME_COLOR_HEX) ?: Color(0xFF8E66A6)
+  return parseHexColor(FALLBACK_THEME_COLOR_HEX) ?: dev.knoir.toolbox.ui.theme.ToolboxFallbackPurple
 }
 
 /**

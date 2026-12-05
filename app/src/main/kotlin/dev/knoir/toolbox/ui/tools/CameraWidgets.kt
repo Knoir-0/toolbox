@@ -137,82 +137,16 @@ object CameraWidgets {
     hexagonShape: Boolean = false,
     verticalHexagon: Boolean = true,
   ): Bitmap? {
-    val safeW = widthPx.coerceIn(60, 600)
-    val safeH = heightPx.coerceIn(48, 400)
-    return try {
-      val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
-      val canvas = Canvas(bitmap)
-      val w = safeW.toFloat()
-      val h = safeH.toFloat()
-
-      val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = fillArgb
-      }
-
-      if (hexagonShape) {
-        val inset = max(borderWidthPx, 1f)
-        val path = if (verticalHexagon) {
-          val cx = w * 0.5f
-          val cy = h * 0.5f
-          val halfH = (h - inset * 2f) * 0.5f
-          val halfVerticalEdge = halfH * 0.52f
-          Path().apply {
-            moveTo(cx, inset)
-            lineTo(w - inset, cy - halfVerticalEdge)
-            lineTo(w - inset, cy + halfVerticalEdge)
-            lineTo(cx, h - inset)
-            lineTo(inset, cy + halfVerticalEdge)
-            lineTo(inset, cy - halfVerticalEdge)
-            close()
-          }
-        } else {
-          val taper = min(w * 0.20f, h * 0.36f)
-          Path().apply {
-            moveTo(inset + taper, inset)
-            lineTo(w - inset - taper, inset)
-            lineTo(w - inset, h * 0.5f)
-            lineTo(w - inset - taper, h - inset)
-            lineTo(inset + taper, h - inset)
-            lineTo(inset, h * 0.5f)
-            close()
-          }
-        }
-        canvas.drawPath(path, fillPaint)
-        if (borderWidthPx > 0f) {
-          val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = borderWidthPx
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-            color = borderArgb
-          }
-          canvas.drawPath(path, borderPaint)
-        }
-      } else {
-        val fillRect = RectF(0f, 0f, w, h)
-        val radius = min(cornerRadiusPx, min(w, h) * 0.5f)
-        canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
-        if (borderWidthPx > 0f) {
-          val inset = max(borderWidthPx, 1f)
-          val borderRect = RectF(inset, inset, w - inset, h - inset)
-          val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = borderWidthPx
-            color = borderArgb
-          }
-          canvas.drawRoundRect(
-            borderRect,
-            max(0f, radius - inset * 0.5f),
-            max(0f, radius - inset * 0.5f),
-            borderPaint,
-          )
-        }
-      }
-      bitmap
-    } catch (_: Throwable) {
-      null
-    }
+    return ToolboxWidgetKit.renderWidgetPillBitmap(
+      fillArgb = fillArgb,
+      borderArgb = borderArgb,
+      widthPx = widthPx,
+      heightPx = heightPx,
+      cornerRadiusPx = cornerRadiusPx,
+      borderWidthPx = borderWidthPx,
+      hexagonShape = hexagonShape,
+      verticalHexagon = verticalHexagon,
+    )
   }
 
   fun buildOpenCameraModePendingIntent(

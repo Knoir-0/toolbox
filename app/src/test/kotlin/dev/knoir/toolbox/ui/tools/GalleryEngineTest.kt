@@ -1281,22 +1281,19 @@ class GalleryEngineTest {
     val reordered = GalleryEngine.reorderFolders(withCustom, fromIndex = 2, toIndex = 0)
     assertEquals(listOf("Screenshots", "DCIM", "Pictures"), reordered.map { it.folderName })
 
-    val serializedPills = GalleryEngine.serializeFolderPills(reordered, hasFullFilesPermission = false)
-    val parsedPills = GalleryEngine.parseFolderPills(serializedPills, hasFullFilesPermission = false)
+    val serializedPills = GalleryEngine.serializeFolderPills(reordered)
+    val parsedPills = GalleryEngine.parseFolderPills(serializedPills)
     assertEquals(reordered, parsedPills)
 
     // Download is never shown as a folder navigation pill (it appears as an album in the Albums view when full files permission is granted)
-    val parsedWithFullFiles = GalleryEngine.parseFolderPills(serializedPills, hasFullFilesPermission = true)
-    assertEquals(listOf("Screenshots", "DCIM", "Pictures"), parsedWithFullFiles.map { it.folderName })
     assertEquals(
       listOf("Screenshots", "DCIM", "Pictures"),
-      GalleryEngine.filterFolderPillsForPermission(parsedWithFullFiles, hasFullFilesPermission = false).map { it.folderName },
+      GalleryEngine.filterFolderPillsForPermission(parsedPills).map { it.folderName },
     )
     assertEquals(
       listOf("Screenshots", "DCIM", "Pictures"),
       GalleryEngine.filterFolderPillsForPermission(
         reordered + GalleryDefaultFolder.DOWNLOADS.toGalleryFolder(),
-        hasFullFilesPermission = true,
       ).map { it.folderName },
     )
 

@@ -498,7 +498,7 @@ fun isStarsSignThemeColorSetting(themeColorSetting: String?): Boolean {
 fun resolveStarsSignThemeColor(
     sign: ZodiacSign = StarsEngine.activeSignState,
 ): Color {
-    return parseHexColor(sign.powerColorHex) ?: Color(0xFF8E66A6)
+    return parseHexColor(sign.powerColorHex) ?: ToolboxFallbackPurple
 }
 
 fun colorToHexString(color: Color): String {
@@ -676,7 +676,7 @@ fun createTertiaryTokens(accentSeed: Color, darkTheme: Boolean): TertiaryColorTo
 fun resolveEffectiveAccentColor(
     themeColorHex: String,
     accentColorSetting: String,
-    fallbackPrimary: Color = Color(0xFF8E66A6),
+    fallbackPrimary: Color = ToolboxFallbackPurple,
     musicPalette: AlbumArtPalette = MusicPlayerEngine.activeTrackPalette,
     musicPlayerThemeEnabled: Boolean = false,
     musicPlayerColorOption: String = DEFAULT_MUSIC_PLAYER_COLOR_OPTION,

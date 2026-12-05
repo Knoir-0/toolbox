@@ -3408,40 +3408,14 @@ private fun NotesEmptyState(
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .padding(32.dp)
       .testTag("notes_empty_state"),
     contentAlignment = Alignment.Center,
   ) {
-    Column(
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Box(
-        modifier = Modifier
-          .size(64.dp)
-          .clip(CircleShape)
-          .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(
-          imageVector = icon,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(32.dp),
-        )
-      }
-      Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Text(
-        text = subtitle,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-    }
+    ToolboxEmptyState(
+      icon = icon,
+      title = title,
+      subtitle = subtitle,
+    )
   }
 }
 
@@ -6144,87 +6118,33 @@ private fun EmptyTrashConfirmDialog(
   onConfirmEmpty: () -> Unit,
   onDismiss: () -> Unit,
 ) {
-  AlertDialog(
+  ToolboxAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
+    icon = Icons.Default.DeleteForever,
+    title = "Empty Trash?",
+    subtitle = "This action cannot be undone",
+    isDestructive = true,
+    confirmText = "Delete Forever",
+    confirmIcon = Icons.Default.DeleteForever,
+    confirmTestTag = "confirm_empty_trash_button",
+    onConfirm = onConfirmEmpty,
     modifier = Modifier.testTag("empty_trash_dialog"),
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.errorContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.DeleteForever,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
-          Text(
-            text = "Empty Trash?",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "This action cannot be undone",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        ),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Text(
-          text = "Permanently delete $trashedCount ${if (trashedCount == 1) "note" else "notes"} from Trash?",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-          modifier = Modifier.padding(14.dp),
-        )
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = onConfirmEmpty,
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = MaterialTheme.colorScheme.error,
-          contentColor = MaterialTheme.colorScheme.onError,
-        ),
-        modifier = Modifier.testTag("confirm_empty_trash_button"),
-      ) {
-        Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Delete Forever")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+  ) {
+    Card(
+      shape = RoundedCornerShape(14.dp),
+      colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+      ),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Text(
+        text = "Permanently delete $trashedCount ${if (trashedCount == 1) "note" else "notes"} from Trash?",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(14.dp),
+      )
+    }
+  }
 }
 
 @Composable
@@ -6237,132 +6157,71 @@ private fun DeleteLabelConfirmDialog(
   val noteCount = matchingNotes.size
   val noteWord = if (noteCount == 1) "note" else "notes"
 
-  AlertDialog(
+  ToolboxAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
+    icon = Icons.Default.Delete,
+    title = "Delete Label?",
+    subtitle = "\"$label\" • Used by $noteCount $noteWord",
+    isDestructive = true,
+    confirmText = "Delete",
+    confirmIcon = Icons.Default.Delete,
+    confirmTestTag = "confirm_delete_label_button",
+    dismissTestTag = "cancel_delete_label_button",
+    onConfirm = onConfirmDelete,
     modifier = Modifier.testTag("delete_label_confirm_dialog"),
-    title = {
+  ) {
+    Text(
+      text = "Remove the label \"$label\" from $noteCount $noteWord? Your notes themselves will not be deleted.",
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
+
+    Card(
+      shape = RoundedCornerShape(14.dp),
+      colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+      ),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
       Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Box(
           modifier = Modifier
-            .size(44.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.errorContainer),
           contentAlignment = Alignment.Center,
         ) {
           Icon(
-            imageVector = Icons.Default.Delete,
+            imageVector = Icons.AutoMirrored.Filled.Label,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(18.dp),
           )
         }
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Delete Label?",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "\"$label\" • Used by $noteCount $noteWord",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
+          Text(
+            text = "$noteCount tagged $noteWord",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
       }
-    },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Text(
-          text = "Remove the label \"$label\" from $noteCount $noteWord? Your notes themselves will not be deleted.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.errorContainer),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Filled.Label,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = "$noteCount tagged $noteWord",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-        }
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = onConfirmDelete,
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = MaterialTheme.colorScheme.error,
-          contentColor = MaterialTheme.colorScheme.onError,
-        ),
-        modifier = Modifier.testTag("confirm_delete_label_button"),
-      ) {
-        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Delete")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-        modifier = Modifier.testTag("cancel_delete_label_button"),
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 @Preview(showBackground = true)

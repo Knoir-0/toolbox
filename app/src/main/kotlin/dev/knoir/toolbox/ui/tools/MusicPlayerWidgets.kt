@@ -227,11 +227,7 @@ object MusicPlayerWidgets {
    * Converts a Compose [Color] into a 32-bit `0xAARRGGBB` integer.
    */
   fun colorToArgb(color: Color, alphaOverride: Float? = null): Int {
-    val a = ((alphaOverride ?: color.alpha) * 255f).roundToInt().coerceIn(0, 255)
-    val r = (color.red * 255f).roundToInt().coerceIn(0, 255)
-    val g = (color.green * 255f).roundToInt().coerceIn(0, 255)
-    val b = (color.blue * 255f).roundToInt().coerceIn(0, 255)
-    return (a shl 24) or (r shl 16) or (g shl 8) or b
+    return ToolboxWidgetKit.colorToArgb(color, alphaOverride)
   }
 
   /**
@@ -249,49 +245,16 @@ object MusicPlayerWidgets {
    * persisted navigation [Context.getSharedPreferences] or [NavigationPreferencesBridge.hexagonIconButtons].
    */
   fun resolveHexagonIconButtonsEnabled(context: Context? = null): Boolean {
-    val activeRepo = NavigationPreferencesBridge.activeRepository
-    val useInMemoryRepo = activeRepo is dev.knoir.toolbox.ui.main.InMemoryNavigationPreferencesRepository
-    if (!useInMemoryRepo && context != null) {
-      try {
-        val prefs = context.getSharedPreferences(NAVIGATION_PREFERENCES_NAME, Context.MODE_PRIVATE)
-        if (prefs != null && prefs.contains(PREF_KEY_HEXAGON_ICON_BUTTONS)) {
-          return prefs.getBoolean(PREF_KEY_HEXAGON_ICON_BUTTONS, DEFAULT_HEXAGON_ICON_BUTTONS)
-        }
-      } catch (_: Throwable) {}
-    }
-    return NavigationPreferencesBridge.hexagonIconButtons
+    return ToolboxWidgetKit.resolveHexagonIconButtonsEnabled(context)
   }
 
-  /**
-   * Resolves the active [BackgroundTexture] for Home Screen AppWidgets from persisted navigation
-   * [Context.getSharedPreferences] or [NavigationPreferencesBridge.backgroundTexture].
-   */
   fun resolveBackgroundTexture(context: Context? = null): BackgroundTexture {
-    val activeRepo = NavigationPreferencesBridge.activeRepository
-    val useInMemoryRepo = activeRepo is dev.knoir.toolbox.ui.main.InMemoryNavigationPreferencesRepository
-    if (!useInMemoryRepo && context != null) {
-      try {
-        val prefs = context.getSharedPreferences(NAVIGATION_PREFERENCES_NAME, Context.MODE_PRIVATE)
-        if (prefs != null && prefs.contains(PREF_KEY_BACKGROUND_TEXTURE)) {
-          return BackgroundTexture.fromPrefValue(prefs.getString(PREF_KEY_BACKGROUND_TEXTURE, null))
-        }
-      } catch (_: Throwable) {}
-    }
-    return NavigationPreferencesBridge.backgroundTexture
+    return ToolboxWidgetKit.resolveBackgroundTexture(context)
   }
 
-  /**
-   * Returns the background drawable resource (`R.drawable.bg_music_widget_hexagon` when
-   * [hexagonIconButtons] is `true`, or `R.drawable.bg_music_widget_circle` when `false`) for
-   * circular (`1:1`) widget action icon buttons, header/empty icon badges, transport buttons, and FABs.
-   */
   fun resolveIconButtonBackgroundRes(
     hexagonIconButtons: Boolean = NavigationPreferencesBridge.hexagonIconButtons,
-  ): Int = if (hexagonIconButtons) {
-    R.drawable.bg_music_widget_hexagon
-  } else {
-    R.drawable.bg_music_widget_circle
-  }
+  ): Int = ToolboxWidgetKit.resolveIconButtonBackgroundRes(hexagonIconButtons)
 
   /**
    * Maps an external Android system media [SystemMediaCustomAction] to a vector drawable resource,
@@ -344,25 +307,7 @@ object MusicPlayerWidgets {
     tintArgb: Int,
     targetSizePx: Int = 64,
   ): Bitmap? {
-    val valid = sourceBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 } ?: return null
-    val safeSize = targetSizePx.coerceIn(24, 192)
-    return try {
-      val out = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
-      val canvas = Canvas(out)
-      val scale = min(safeSize / valid.width.toFloat(), safeSize / valid.height.toFloat())
-      val dw = valid.width * scale
-      val dh = valid.height * scale
-      val left = (safeSize - dw) * 0.5f
-      val top = (safeSize - dh) * 0.5f
-      val dst = RectF(left, top, left + dw, top + dh)
-      val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        colorFilter = PorterDuffColorFilter(tintArgb, PorterDuff.Mode.SRC_IN)
-      }
-      canvas.drawBitmap(valid, null, dst, paint)
-      out
-    } catch (_: Throwable) {
-      valid
-    }
+    return ToolboxWidgetKit.renderTintedActionIconBitmap(sourceBitmap, tintArgb, targetSizePx)
   }
 
   private fun loadPersistedFavoriteIds(context: Context?): Set<String> {
@@ -841,45 +786,7 @@ object MusicPlayerWidgets {
     defaultWidthDp: Float,
     defaultHeightDp: Float,
   ): Pair<Float, Float> {
-    if (options == null) return defaultWidthDp to defaultHeightDp
-    val isLandscape = try {
-      context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    } catch (_: Throwable) {
-      false
-    }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      val sizes = try {
-        @Suppress("DEPRECATION")
-        options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
-      } catch (_: Throwable) {
-        null
-      }
-      if (!sizes.isNullOrEmpty()) {
-        val chosen = if (isLandscape) {
-          sizes.maxByOrNull { it.width }
-        } else {
-          sizes.minByOrNull { it.width }
-        }
-        if (chosen != null && chosen.width > 0f && chosen.height > 0f) {
-          return chosen.width to chosen.height
-        }
-      }
-    }
-    val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
-    val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
-    val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
-    val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
-    val widthDp = if (isLandscape) {
-      (if (maxW > 0) maxW else minW).takeIf { it > 0 }?.toFloat() ?: defaultWidthDp
-    } else {
-      (if (minW > 0) minW else maxW).takeIf { it > 0 }?.toFloat() ?: defaultWidthDp
-    }
-    val heightDp = if (isLandscape) {
-      (if (minH > 0) minH else maxH).takeIf { it > 0 }?.toFloat() ?: defaultHeightDp
-    } else {
-      (if (maxH > 0) maxH else minH).takeIf { it > 0 }?.toFloat() ?: defaultHeightDp
-    }
-    return widthDp to heightDp
+    return ToolboxWidgetKit.resolveWidgetSizeDp(context, options, defaultWidthDp, defaultHeightDp)
   }
 
   /**

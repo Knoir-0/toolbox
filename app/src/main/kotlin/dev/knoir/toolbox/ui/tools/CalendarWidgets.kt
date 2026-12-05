@@ -614,10 +614,8 @@ object CalendarWidgets {
     )
   }
 
-  private fun withAlpha(argb: Int, alphaFraction: Float): Int {
-    val a = (alphaFraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-    return (argb and 0x00FFFFFF) or (a shl 24)
-  }
+  private fun withAlpha(argb: Int, alphaFraction: Float): Int =
+    ToolboxWidgetKit.withAlpha(argb, alphaFraction)
 
   private fun drawVerticalHexagon(
     canvas: Canvas,

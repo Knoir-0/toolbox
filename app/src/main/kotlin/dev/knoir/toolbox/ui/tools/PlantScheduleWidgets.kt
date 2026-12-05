@@ -209,25 +209,11 @@ object PlantScheduleWidgets {
     )
   }
 
-  private fun blendArgb(baseArgb: Int, overlayArgb: Int, overlayFraction: Float): Int {
-    val t = overlayFraction.coerceIn(0f, 1f)
-    val inv = 1f - t
-    val baseR = (baseArgb ushr 16) and 0xFF
-    val baseG = (baseArgb ushr 8) and 0xFF
-    val baseB = baseArgb and 0xFF
-    val overR = (overlayArgb ushr 16) and 0xFF
-    val overG = (overlayArgb ushr 8) and 0xFF
-    val overB = overlayArgb and 0xFF
-    val r = (baseR * inv + overR * t).roundToInt().coerceIn(0, 255)
-    val g = (baseG * inv + overG * t).roundToInt().coerceIn(0, 255)
-    val b = (baseB * inv + overB * t).roundToInt().coerceIn(0, 255)
-    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-  }
+  private fun blendArgb(baseArgb: Int, overlayArgb: Int, overlayFraction: Float): Int =
+    ToolboxWidgetKit.blendArgb(baseArgb, overlayArgb, overlayFraction)
 
-  private fun withAlpha(argb: Int, alphaFraction: Float): Int {
-    val a = (alphaFraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-    return (argb and 0x00FFFFFF) or (a shl 24)
-  }
+  private fun withAlpha(argb: Int, alphaFraction: Float): Int =
+    ToolboxWidgetKit.withAlpha(argb, alphaFraction)
 
   /**
    * Renders a `12.dp` rounded inner column card bitmap (used for the theme-colored Planting column

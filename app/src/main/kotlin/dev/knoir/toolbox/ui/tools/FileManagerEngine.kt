@@ -1625,7 +1625,7 @@ object FileManagerEngine {
     }
   }
 
-  private const val FILES_PREFS_NAME = "files_tool_preferences"
+  const val FILES_PREFS_NAME = "files_tool_preferences"
   private const val PREF_KEY_DEFAULT_SORT_GROUP = "default_sort_group"
   private const val PREF_PREFIX_FOLDER_SORT_GROUP = "folder_sort_group_"
 

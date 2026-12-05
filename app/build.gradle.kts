@@ -1,3 +1,4 @@
+import org.gradle.process.CommandLineArgumentProvider
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -16,6 +17,7 @@ android {
     targetSdk = 36
     versionCode = 1
     versionName = "1.0"
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       abiFilters += listOf("arm64-v8a")
     }
@@ -33,7 +35,8 @@ android {
     }
     release {
       isMinifyEnabled = true
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules-release.pro")
     }
   }
   compileOptions {
@@ -191,20 +194,17 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   "fastDebugImplementation"(libs.androidx.compose.ui.test.manifest)
 
-  // Local tests: jUnit, coroutines, Android runner
+  // Local tests: jUnit, coroutines, JSON
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-  testImplementation("org.json:json:20240303")
+  testImplementation(libs.org.json)
 
   // Instrumented tests: jUnit rules and runners
-  androidTestImplementation(libs.androidx.test.core)
   androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.runner)
-  androidTestImplementation(libs.androidx.test.espresso.core)
 
   // Media3, FFmpeg & Whisper Speech-to-Text (File Converter)
   implementation(libs.androidx.media3.transformer)
-  implementation(libs.androidx.media3.effect)
   implementation(libs.androidx.media3.common)
   implementation(libs.ffmpeg.kit.android)
   implementation(libs.whisper.android)
@@ -250,5 +250,8 @@ tasks.register<Exec>("runDebug") {
   dependsOn("assembleFastDebug")
   val apkFile = layout.buildDirectory.file("outputs/apk/fastDebug/app-fastDebug.apk")
   inputs.file(apkFile)
-  commandLine("android", "run", "--apks=${apkFile.get().asFile.absolutePath}")
+  commandLine("android", "run")
+  argumentProviders.add(CommandLineArgumentProvider {
+    listOf("--apks=${apkFile.get().asFile.absolutePath}")
+  })
 }

@@ -330,6 +330,8 @@ internal val LocalMusicSelectionController = compositionLocalOf { MusicSelection
 
 private val ArtworkOverlayButtonBackground = Color.Black.copy(alpha = 0.45f)
 
+private val MusicFavoriteHeartColor = Color(0xFFFF80AB)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MusicPlayerScreen(
@@ -5447,7 +5449,7 @@ private fun ArtistsTabContent(
                   Icon(
                     imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
                     contentDescription = if (isFavorite) "Remove ${artist.name} from favorites" else "Add ${artist.name} to favorites",
-                    tint = if (isFavorite) Color(0xFFFF80AB) else Color.White,
+                    tint = if (isFavorite) MusicFavoriteHeartColor else Color.White,
                     modifier = Modifier.size(16.dp),
                   )
                 }
@@ -5982,7 +5984,7 @@ private fun AlbumsTabContent(
                       Icon(
                         imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
                         contentDescription = if (isFavorite) "Remove ${album.name} from favorites" else "Add ${album.name} to favorites",
-                        tint = if (isFavorite) Color(0xFFFF80AB) else Color.White,
+                        tint = if (isFavorite) MusicFavoriteHeartColor else Color.White,
                         modifier = Modifier.size(16.dp),
                       )
                     }
@@ -6611,7 +6613,7 @@ private fun GenresTabContent(
                   Icon(
                     imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
                     contentDescription = if (isFavorite) "Remove ${genre.name} from favorites" else "Add ${genre.name} to favorites",
-                    tint = if (isFavorite) Color(0xFFFF80AB) else Color.White,
+                    tint = if (isFavorite) MusicFavoriteHeartColor else Color.White,
                     modifier = Modifier.size(16.dp),
                   )
                 }
@@ -8057,7 +8059,7 @@ private fun SongGridItemCard(
           Icon(
             imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
             contentDescription = "Favorite",
-            tint = if (isFavorite) Color(0xFFFF80AB) else Color.White,
+            tint = if (isFavorite) MusicFavoriteHeartColor else Color.White,
             modifier = Modifier.size(16.dp),
           )
         }
@@ -9768,14 +9770,15 @@ private fun ExpandedMusicPlayerOverlay(
         ) {
           if (isSeekBarVisible) {
             Column(modifier = Modifier.fillMaxWidth()) {
-              MusicSlimDotSlider(
+              SlimDotSlider(
                 value = seekFraction,
                 onValueChange = onSeekChange,
                 onValueChangeFinished = onSeekFinished,
                 accentColor = accentColor,
-                inactiveColor = Color.White.copy(alpha = 0.25f),
+                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
                 modifier = Modifier
                   .fillMaxWidth()
+                  .height(28.dp)
                   .testTag("expanded_player_seek_slider"),
               )
               Row(
@@ -11080,13 +11083,15 @@ private fun FullScreenLyricsEditorOverlay(
             )
           }
 
-          MusicSlimDotSlider(
+          SlimDotSlider(
             value = seekFraction,
             onValueChange = onSeekChange,
             onValueChangeFinished = onSeekFinished,
             accentColor = MaterialTheme.colorScheme.primary,
-            inactiveColor = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.weight(1f),
+            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+              .weight(1f)
+              .height(28.dp),
           )
 
           Text(
@@ -11799,47 +11804,6 @@ private fun PlaybackQueueSheetContent(
  * SlimDotSlider adhering to `DESIGN_LANGUAGE.md` Section 5.6:
  * `4.dp` slim track paired with a `16.dp` circular `CircleShape` dot drag handle.
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MusicSlimDotSlider(
-  value: Float,
-  onValueChange: (Float) -> Unit,
-  modifier: Modifier = Modifier,
-  onValueChangeFinished: (() -> Unit)? = null,
-  valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-  accentColor: Color = MaterialTheme.colorScheme.primary,
-  inactiveColor: Color = MaterialTheme.colorScheme.surfaceVariant,
-) {
-  val sliderColors = SliderDefaults.colors(
-    thumbColor = accentColor,
-    activeTrackColor = accentColor,
-    inactiveTrackColor = inactiveColor,
-  )
-  Slider(
-    value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-    onValueChange = onValueChange,
-    onValueChangeFinished = onValueChangeFinished,
-    valueRange = valueRange,
-    colors = sliderColors,
-    modifier = modifier.height(28.dp),
-    thumb = {
-      Box(
-        modifier = Modifier
-          .size(16.dp)
-          .shadow(2.dp, CircleShape)
-          .background(accentColor, CircleShape),
-      )
-    },
-    track = { sliderState ->
-      SliderDefaults.Track(
-        sliderState = sliderState,
-        modifier = Modifier.height(4.dp),
-        colors = sliderColors,
-      )
-    },
-  )
-}
-
 @Composable
 internal fun TrackArtworkThumbnail(
   track: MusicTrack?,

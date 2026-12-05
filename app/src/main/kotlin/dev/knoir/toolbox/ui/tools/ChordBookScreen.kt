@@ -4169,33 +4169,12 @@ private fun ChordTuningCatalogSearchOverlay(
                 }
               }
 
-              val sliderColors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-              )
-              Slider(
+              SlimDotSlider(
                 value = capoFret.toFloat(),
                 onValueChange = { onCapoChange(it.roundToInt().coerceIn(0, 12)) },
                 valueRange = 0f..12f,
                 steps = 11,
-                colors = sliderColors,
                 modifier = Modifier.testTag("capo_fret_slider"),
-                thumb = {
-                  Box(
-                    modifier = Modifier
-                      .size(16.dp)
-                      .shadow(2.dp, CircleShape)
-                      .background(MaterialTheme.colorScheme.primary, CircleShape),
-                  )
-                },
-                track = { sliderState ->
-                  SliderDefaults.Track(
-                    sliderState = sliderState,
-                    modifier = Modifier.height(4.dp),
-                    colors = sliderColors,
-                  )
-                },
               )
 
               AnimatedVisibility(

@@ -423,16 +423,7 @@ object AudioRecorderEngine {
    * Formats a duration in milliseconds as `MM:SS` (or `HH:MM:SS` if >= 1 hour).
    */
   fun formatDurationMs(durationMs: Long): String {
-    val clamped = durationMs.coerceAtLeast(0L)
-    val totalSeconds = clamped / 1000L
-    val hours = totalSeconds / 3600L
-    val minutes = (totalSeconds % 3600L) / 60L
-    val seconds = totalSeconds % 60L
-    return if (hours > 0L) {
-      String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-      String.format(Locale.US, "%02d:%02d", minutes, seconds)
-    }
+    return ToolboxFormatters.formatDurationMs(durationMs)
   }
 
   /**
@@ -499,16 +490,9 @@ object AudioRecorderEngine {
    * Resolves a user-friendly display path for [directory] (e.g. `/Audio` when inside user root).
    */
   fun formatDirectoryDisplayPath(directory: File, userRoot: File = FileManagerEngine.getUserRootDirectory()): String {
-    val absPath = directory.absolutePath
-    val rootPath = userRoot.absolutePath.trimEnd('/')
-    if (absPath == rootPath) return "/"
-    if (absPath.startsWith("$rootPath/")) {
-      return absPath.removePrefix(rootPath)
+    return ToolboxFormatters.formatDirectoryDisplayPath(directory, userRoot) { dir ->
+      AudioRecorderDefaultFolder.fromPathOrName(dir.name)?.displayPath
     }
-    AudioRecorderDefaultFolder.fromPathOrName(directory.name)?.let { defaultFolder ->
-      return defaultFolder.displayPath
-    }
-    return absPath
   }
 
   /**

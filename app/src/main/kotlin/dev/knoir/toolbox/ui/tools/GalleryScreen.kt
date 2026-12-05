@@ -376,10 +376,9 @@ fun GalleryScreen(
       else GalleryEngine.getFolderPills(context, hasFullFilesPermission = false)
     )
   }
-  val folderPills: List<GalleryFolder> = remember(rawFolderPills, hasFullFilesPermission) {
+  val folderPills: List<GalleryFolder> = remember(rawFolderPills) {
     GalleryEngine.filterFolderPillsForPermission(
       folders = rawFolderPills,
-      hasFullFilesPermission = hasFullFilesPermission,
     )
   }
 
@@ -6220,115 +6219,56 @@ private fun GalleryBulkDeleteConfirmDialog(
     albums.map { it.name } + photos.map { it.name }
   }
 
-  AlertDialog(
+  ToolboxAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
+    icon = Icons.Default.Delete,
+    title = "Delete ${info.totalItems} ${if (info.totalItems == 1) "item" else "items"}?",
+    subtitle = "Total: ${info.formattedSize}",
+    isDestructive = true,
+    confirmText = "Delete",
+    confirmIcon = Icons.Default.Delete,
+    confirmTestTag = "gallery_confirm_bulk_delete",
+    onConfirm = onConfirm,
     modifier = Modifier.testTag("gallery_bulk_delete_dialog"),
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.errorContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.Delete,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
-          Text(
-            text = "Delete ${info.totalItems} ${if (info.totalItems == 1) "item" else "items"}?",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Total: ${info.formattedSize}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Text(
-          text = "Are you sure you want to permanently delete the selected albums and photos? This action cannot be undone.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
+  ) {
+    Text(
+      text = "Are you sure you want to permanently delete the selected albums and photos? This action cannot be undone.",
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
 
-        Card(
-          shape = RoundedCornerShape(12.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            itemNames.take(4).forEach { name ->
-              Text(
-                text = "• $name",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            if (itemNames.size > 4) {
-              Text(
-                text = "...and ${itemNames.size - 4} more",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
-              )
-            }
-          }
+    Card(
+      shape = RoundedCornerShape(12.dp),
+      colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+      ),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        itemNames.take(4).forEach { name ->
+          Text(
+            text = "• $name",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        if (itemNames.size > 4) {
+          Text(
+            text = "...and ${itemNames.size - 4} more",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+          )
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = onConfirm,
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = MaterialTheme.colorScheme.error,
-          contentColor = MaterialTheme.colorScheme.onError,
-        ),
-        modifier = Modifier.testTag("gallery_confirm_bulk_delete"),
-      ) {
-        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Delete")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable

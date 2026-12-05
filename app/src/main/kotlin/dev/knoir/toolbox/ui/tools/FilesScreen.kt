@@ -4218,114 +4218,73 @@ internal fun BulkInfoDialog(
 ) {
   val info = remember(items) { FileManagerEngine.getBulkStorageInfo(items) }
 
-  AlertDialog(
+  ToolboxAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    icon = Icons.Default.Info,
+    title = "Selection Info",
+    subtitle = "${items.size} ${if (items.size == 1) "item" else "items"} selected",
+    confirmText = "Close",
+    dismissText = null,
+    onConfirm = onDismiss,
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState()),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        ),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Box(
+        Column(
           modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(
-            imageVector = Icons.Default.Info,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
+          DetailRow("Total Size", info.formattedSize)
+          DetailRow("Exact Bytes", "${info.totalSizeBytes} bytes")
+          DetailRow("Breakdown", "${info.folderCount} folders, ${info.fileCount} files")
         }
-        Column {
+      }
+
+      Text(
+        text = "Selected Items",
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+      )
+
+      items.forEach { item ->
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          FileIconBox(item = item, size = 28.dp)
           Text(
-            text = "Selection Info",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
+            text = item.name,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
           )
           Text(
-            text = "${items.size} ${if (items.size == 1) "item" else "items"} selected",
+            text = if (item.isDirectory) "${item.childCount ?: 0} items" else FileManagerEngine.formatFileSize(item.sizeBytes),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
       }
-    },
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            DetailRow("Total Size", info.formattedSize)
-            DetailRow("Exact Bytes", "${info.totalSizeBytes} bytes")
-            DetailRow("Breakdown", "${info.folderCount} folders, ${info.fileCount} files")
-          }
-        }
-
-        Text(
-          text = "Selected Items",
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.padding(top = 4.dp),
-        )
-
-        items.forEach { item ->
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            FileIconBox(item = item, size = 28.dp)
-            Text(
-              text = item.name,
-              style = MaterialTheme.typography.bodyMedium,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
-            Text(
-              text = if (item.isDirectory) "${item.childCount ?: 0} items" else FileManagerEngine.formatFileSize(item.sizeBytes),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Close")
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable
@@ -4336,113 +4295,54 @@ internal fun BulkDeleteConfirmDialog(
 ) {
   val info = remember(items) { FileManagerEngine.getBulkStorageInfo(items) }
 
-  AlertDialog(
+  ToolboxAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.errorContainer),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.Delete,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(24.dp),
-          )
-        }
-        Column {
-          Text(
-            text = "Delete ${items.size} ${if (items.size == 1) "item" else "items"}?",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Total: ${info.formattedSize}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Text(
-          text = "Are you sure you want to permanently delete these items? This action cannot be undone.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
+    icon = Icons.Default.Delete,
+    title = "Delete ${items.size} ${if (items.size == 1) "item" else "items"}?",
+    subtitle = "Total: ${info.formattedSize}",
+    isDestructive = true,
+    confirmText = "Delete",
+    confirmIcon = Icons.Default.Delete,
+    onConfirm = onConfirm,
+  ) {
+    Text(
+      text = "Are you sure you want to permanently delete these items? This action cannot be undone.",
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
 
-        Card(
-          shape = RoundedCornerShape(12.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            items.take(4).forEach { item ->
-              Text(
-                text = "• ${item.name}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            if (items.size > 4) {
-              Text(
-                text = "...and ${items.size - 4} more",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
-              )
-            }
-          }
+    Card(
+      shape = RoundedCornerShape(12.dp),
+      colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+      ),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        items.take(4).forEach { item ->
+          Text(
+            text = "• ${item.name}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        if (items.size > 4) {
+          Text(
+            text = "...and ${items.size - 4} more",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+          )
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = onConfirm,
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = MaterialTheme.colorScheme.error,
-          contentColor = MaterialTheme.colorScheme.onError,
-        ),
-      ) {
-        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Delete")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable

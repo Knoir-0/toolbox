@@ -1614,52 +1614,30 @@ internal fun GuitarTunerContent(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           item {
-            FilterChip(
+            ToolboxPillNavigationItem(
               selected = !filterFavoritesOnly && selectedCategory == null,
               onClick = {
                 if (filterFavoritesOnly) onToggleFavoritesFilter()
                 onSelectCategory(null)
               },
-              label = { Text("All (${GuitarTuningPreset.entries.size})") },
-              shape = RoundedCornerShape(20.dp),
-              colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-              ),
+              label = "All (${GuitarTuningPreset.entries.size})",
               modifier = Modifier.testTag("tuning_filter_all"),
             )
           }
           item {
-            FilterChip(
+            ToolboxPillNavigationItem(
               selected = filterFavoritesOnly,
               onClick = onToggleFavoritesFilter,
-              label = { Text("Favorites (${favoritePresets.size})") },
-              leadingIcon = {
-                Icon(
-                  imageVector = if (filterFavoritesOnly) Icons.Default.Star else Icons.Default.StarBorder,
-                  contentDescription = null,
-                  modifier = Modifier.size(16.dp),
-                )
-              },
-              shape = RoundedCornerShape(20.dp),
-              colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-              ),
+              label = "Favorites (${favoritePresets.size})",
+              leadingIcon = if (filterFavoritesOnly) Icons.Default.Star else Icons.Default.StarBorder,
               modifier = Modifier.testTag("tuning_filter_favorites"),
             )
           }
           items(GuitarTuningCategory.entries) { category ->
-            FilterChip(
+            ToolboxPillNavigationItem(
               selected = selectedCategory == category,
               onClick = { onSelectCategory(category) },
-              label = { Text(category.displayName) },
-              shape = RoundedCornerShape(20.dp),
-              colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-              ),
+              label = category.displayName,
               modifier = Modifier.testTag("tuning_filter_category_${category.name}"),
             )
           }

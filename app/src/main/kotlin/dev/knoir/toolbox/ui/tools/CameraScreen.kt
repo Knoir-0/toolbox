@@ -3025,7 +3025,7 @@ fun CameraScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.width(64.dp),
                   )
-                  CameraSlimDotSlider(
+                  SlimDotSlider(
                     value = exposureEv,
                     onValueChange = { exposureEv = CameraEngine.coerceExposureEv(it) },
                     valueRange = MIN_CAMERA_EXPOSURE_EV..MAX_CAMERA_EXPOSURE_EV,
@@ -3372,7 +3372,7 @@ fun CameraScreen(
                     .size(18.dp)
                     .graphicsLayer { rotationZ = iconRotationDegrees },
                 )
-                CameraSlimDotSlider(
+                SlimDotSlider(
                   value = zoomSliderFraction,
                   onValueChange = { frac ->
                     applyUserZoomChange(
@@ -3948,76 +3948,6 @@ fun CameraScreen(
  * Slim track slider (`4.dp` height) with a circular dot thumb (`16.dp` `CircleShape`)
  * following `DESIGN_LANGUAGE.md` Section 5.6 (`SlimDotSlider`).
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CameraSlimDotSlider(
-  value: Float,
-  onValueChange: (Float) -> Unit,
-  modifier: Modifier = Modifier,
-  onValueChangeFinished: (() -> Unit)? = null,
-  valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-  steps: Int = 0,
-  stopFractions: List<Float> = emptyList(),
-  enabled: Boolean = true,
-  accentColor: Color = MaterialTheme.colorScheme.primary,
-) {
-  val sliderColors = SliderDefaults.colors(
-    thumbColor = accentColor,
-    activeTrackColor = accentColor,
-    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-  )
-  val inactiveStopColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-  val activeStopColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
-  Slider(
-    value = value,
-    onValueChange = onValueChange,
-    onValueChangeFinished = onValueChangeFinished,
-    modifier = modifier,
-    valueRange = valueRange,
-    steps = steps,
-    enabled = enabled,
-    colors = sliderColors,
-    thumb = {
-      Box(
-        modifier = Modifier
-          .size(16.dp)
-          .shadow(2.dp, CircleShape)
-          .background(accentColor, CircleShape),
-      )
-    },
-    track = { sliderState ->
-      Box(contentAlignment = Alignment.Center) {
-        SliderDefaults.Track(
-          sliderState = sliderState,
-          modifier = Modifier.height(4.dp),
-          colors = sliderColors,
-        )
-        if (stopFractions.isNotEmpty()) {
-          val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
-          val normValue = ((value - valueRange.start) / span).coerceIn(0f, 1f)
-          Canvas(
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(6.dp),
-          ) {
-            val cy = size.height * 0.5f
-            val dotRadius = 2.2.dp.toPx()
-            for (frac in stopFractions) {
-              val clampedFrac = frac.coerceIn(0f, 1f)
-              val cx = clampedFrac * size.width
-              drawCircle(
-                color = if (clampedFrac <= normValue) activeStopColor else inactiveStopColor,
-                radius = dotRadius,
-                center = Offset(cx, cy),
-              )
-            }
-          }
-        }
-      }
-    },
-  )
-}
-
 /**
  * Renders the selected composition grid overlay ([CameraGridOverlay]) over the viewfinder.
  */

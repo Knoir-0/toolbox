@@ -1257,77 +1257,14 @@ fun ToolsPerRowControl(
       Column(
         modifier = Modifier.weight(1f),
       ) {
-        val activeColor = MaterialTheme.colorScheme.primary
-        val inactiveColor = MaterialTheme.colorScheme.surfaceVariant
-        val activeDotColor = MaterialTheme.colorScheme.onPrimary
-        val inactiveDotColor = MaterialTheme.colorScheme.onSurfaceVariant
-
-        Slider(
-          value = coercedValue.toFloat(),
+        dev.knoir.toolbox.ui.tools.SteppedStopSlider(
+          value = coercedValue,
+          minValue = MIN_TOOLS_PER_ROW,
+          maxValue = MAX_TOOLS_PER_ROW,
           onValueChange = { newValue ->
-            onToolsPerRowChange(coerceToolsPerRow(newValue.roundToInt()))
+            onToolsPerRowChange(coerceToolsPerRow(newValue))
           },
-          valueRange = MIN_TOOLS_PER_ROW.toFloat()..MAX_TOOLS_PER_ROW.toFloat(),
-          steps = MAX_TOOLS_PER_ROW - MIN_TOOLS_PER_ROW - 1,
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(32.dp)
-            .testTag("tools_per_row_slider"),
-          thumb = {
-            Surface(
-              modifier = Modifier.size(20.dp),
-              shape = CircleShape,
-              color = MaterialTheme.colorScheme.primary,
-              shadowElevation = 3.dp,
-            ) {}
-          },
-          track = { sliderState ->
-            Canvas(
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(12.dp),
-            ) {
-              val trackStroke = 6.dp.toPx()
-              val dotRadius = 3.5.dp.toPx()
-              val centerY = size.height / 2f
-              val fraction = (sliderState.value - MIN_TOOLS_PER_ROW) /
-                (MAX_TOOLS_PER_ROW - MIN_TOOLS_PER_ROW).toFloat()
-              val activeEndX = size.width * fraction.coerceIn(0f, 1f)
-
-              // Inactive track
-              drawLine(
-                color = inactiveColor,
-                start = Offset(0f, centerY),
-                end = Offset(size.width, centerY),
-                strokeWidth = trackStroke,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-              )
-              // Active track
-              drawLine(
-                color = activeColor,
-                start = Offset(0f, centerY),
-                end = Offset(activeEndX, centerY),
-                strokeWidth = trackStroke,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-              )
-              // Dots for 3, 4, 5, 6
-              stops.forEachIndexed { index, stop ->
-                val stopFraction = index.toFloat() / (stops.size - 1).toFloat()
-                val dotX = size.width * stopFraction
-                val isReached = stop <= coercedValue
-                drawCircle(
-                  color = if (isReached) activeDotColor else inactiveDotColor,
-                  radius = dotRadius,
-                  center = Offset(dotX, centerY),
-                )
-              }
-            }
-          },
-          colors = SliderDefaults.colors(
-            thumbColor = MaterialTheme.colorScheme.primary,
-            activeTrackColor = MaterialTheme.colorScheme.primary,
-            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-          ),
+          modifier = Modifier.testTag("tools_per_row_slider"),
         )
       }
 

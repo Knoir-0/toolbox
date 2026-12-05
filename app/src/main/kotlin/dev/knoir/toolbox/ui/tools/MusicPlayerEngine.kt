@@ -5701,14 +5701,7 @@ object MusicPlayerEngine {
   }
 
   private fun formatSrtTimestamp(ms: Long): String {
-    val safeMs = ms.coerceAtLeast(0L)
-    val millis = safeMs % 1_000L
-    val totalSeconds = safeMs / 1_000L
-    val seconds = totalSeconds % 60L
-    val totalMinutes = totalSeconds / 60L
-    val minutes = totalMinutes % 60L
-    val hours = totalMinutes / 60L
-    return String.format(Locale.US, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+    return ToolboxFormatters.formatSrtTimestamp(ms)
   }
 
   /**

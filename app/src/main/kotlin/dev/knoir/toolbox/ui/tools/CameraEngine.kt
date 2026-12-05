@@ -2828,7 +2828,7 @@ object CameraEngine {
    * Formats a duration in milliseconds as `MM:SS` (or `HH:MM:SS` if >= 1 hour).
    */
   fun formatTimerDurationMs(elapsedMs: Long): String {
-    return AudioRecorderEngine.formatDurationMs(elapsedMs)
+    return ToolboxFormatters.formatDurationMs(elapsedMs)
   }
 
   /**
@@ -2914,16 +2914,13 @@ object CameraEngine {
     directory: File,
     userRoot: File = FileManagerEngine.getUserRootDirectory(),
   ): String {
-    val absPath = directory.absolutePath
-    val rootPath = userRoot.absolutePath.trimEnd('/')
-    if (absPath == rootPath) return "/"
-    if (absPath.startsWith("$rootPath/")) {
-      return absPath.removePrefix(rootPath)
+    return ToolboxFormatters.formatDirectoryDisplayPath(directory, userRoot) { dir ->
+      if (dir.absolutePath.endsWith("/$DEFAULT_CAMERA_FOLDER_SUBPATH", ignoreCase = true)) {
+        DEFAULT_CAMERA_FOLDER_DISPLAY
+      } else {
+        null
+      }
     }
-    if (absPath.endsWith("/$DEFAULT_CAMERA_FOLDER_SUBPATH", ignoreCase = true)) {
-      return DEFAULT_CAMERA_FOLDER_DISPLAY
-    }
-    return absPath
   }
 
   /**

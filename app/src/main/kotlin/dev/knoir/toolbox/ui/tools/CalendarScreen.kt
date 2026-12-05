@@ -4576,147 +4576,88 @@ private fun CalendarDeleteConfirmDialog(
   onConfirmDelete: () -> Unit,
 ) {
   val single = events.singleOrNull()
-  AlertDialog(
+  ToolboxAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
+    icon = Icons.Default.Delete,
+    title = if (single != null) "Delete Event?" else "Delete ${events.size} Events?",
+    subtitle = "This action cannot be undone",
+    isDestructive = true,
+    confirmText = "Delete",
+    confirmIcon = Icons.Default.Delete,
+    confirmTestTag = "calendar_confirm_delete_button",
+    onConfirm = onConfirmDelete,
+  ) {
+    Text(
+      text = if (single != null) {
+        "Are you sure you want to delete \"${single.title}\"? It will be permanently removed from your calendar."
+      } else {
+        "Are you sure you want to permanently delete these ${events.size} events from your calendar?"
+      },
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
+
+    Card(
+      shape = RoundedCornerShape(14.dp),
+      colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+      ),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
       Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Box(
           modifier = Modifier
-            .size(44.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.errorContainer),
           contentAlignment = Alignment.Center,
         ) {
           Icon(
-            imageVector = Icons.Default.Delete,
+            imageVector = Icons.Default.Event,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(18.dp),
           )
         }
-        Column {
-          Text(
-            text = if (single != null) "Delete Event?" else "Delete ${events.size} Events?",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "This action cannot be undone",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Text(
-          text = if (single != null) {
-            "Are you sure you want to delete \"${single.title}\"? It will be permanently removed from your calendar."
+        Column(modifier = Modifier.weight(1f)) {
+          if (single != null) {
+            Text(
+              text = single.title,
+              style = MaterialTheme.typography.bodyLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "${CalendarEngine.formatDayHeader(single.startDay)} • ${
+                CalendarEngine.formatTimeRange(single.startMillis, single.endMillis, single.isAllDay)
+              }",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           } else {
-            "Are you sure you want to permanently delete these ${events.size} events from your calendar?"
-          },
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.errorContainer),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Default.Event,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp),
+            Text(
+              text = events.take(4).joinToString("\n") { "• ${it.title}" },
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (events.size > 4) {
+              Text(
+                text = "...and ${events.size - 4} more",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-              if (single != null) {
-                Text(
-                  text = single.title,
-                  style = MaterialTheme.typography.bodyLarge,
-                  fontWeight = FontWeight.SemiBold,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                  text = "${CalendarEngine.formatDayHeader(single.startDay)} • ${
-                    CalendarEngine.formatTimeRange(single.startMillis, single.endMillis, single.isAllDay)
-                  }",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              } else {
-                Text(
-                  text = events.take(4).joinToString("\n") { "• ${it.title}" },
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (events.size > 4) {
-                  Text(
-                    text = "...and ${events.size - 4} more",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-              }
             }
           }
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = onConfirmDelete,
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = MaterialTheme.colorScheme.error,
-          contentColor = MaterialTheme.colorScheme.onError,
-        ),
-        modifier = Modifier.testTag("calendar_confirm_delete_button"),
-      ) {
-        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Delete")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 /**

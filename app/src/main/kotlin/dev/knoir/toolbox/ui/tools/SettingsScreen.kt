@@ -516,7 +516,7 @@ data class ColorPreset(
 )
 
 val PRESET_COLORS = listOf(
-  ColorPreset("Purple (Default)", FALLBACK_THEME_COLOR_HEX, Color(0xFF8E66A6), isFallbackDefault = true),
+  ColorPreset("Purple (Default)", FALLBACK_THEME_COLOR_HEX, dev.knoir.toolbox.ui.theme.ToolboxFallbackPurple, isFallbackDefault = true),
   ColorPreset("Ocean Blue", "#00668B", Color(0xFF00668B)),
   ColorPreset("Forest Green", "#386A20", Color(0xFF386A20)),
   ColorPreset("Amber Orange", "#E65100", Color(0xFFE65100)),
@@ -533,7 +533,7 @@ val ACCENT_PRESET_COLORS = listOf(
   ColorPreset("Crimson Red", "#B3261E", Color(0xFFB3261E)),
   ColorPreset("Teal", "#006A60", Color(0xFF006A60)),
   ColorPreset("Rose Pink", "#984061", Color(0xFF984061)),
-  ColorPreset("Purple", FALLBACK_THEME_COLOR_HEX, Color(0xFF8E66A6)),
+  ColorPreset("Purple", FALLBACK_THEME_COLOR_HEX, dev.knoir.toolbox.ui.theme.ToolboxFallbackPurple),
   ColorPreset("Indigo", "#3F51B5", Color(0xFF3F51B5)),
   ColorPreset("Coral", "#FF6B57", Color(0xFFFF6B57)),
   ColorPreset("Gold", "#FFA000", Color(0xFFFFA000)),
@@ -2502,76 +2502,14 @@ fun SettingsScreen(
               val coercedToolsPerRow = coerceToolsPerRow(toolsPerRow)
               val stops = (MIN_TOOLS_PER_ROW..MAX_TOOLS_PER_ROW).toList()
               val activeColor = MaterialTheme.colorScheme.primary
-              val inactiveColor = MaterialTheme.colorScheme.surfaceVariant
-              val activeDotColor = MaterialTheme.colorScheme.onPrimary
-              val inactiveDotColor = MaterialTheme.colorScheme.onSurfaceVariant
-
-              Slider(
-                value = coercedToolsPerRow.toFloat(),
+              SteppedStopSlider(
+                value = coercedToolsPerRow,
+                minValue = MIN_TOOLS_PER_ROW,
+                maxValue = MAX_TOOLS_PER_ROW,
                 onValueChange = { newValue ->
-                  preferencesRepository.setToolsPerRow(coerceToolsPerRow(newValue.roundToInt()))
+                  preferencesRepository.setToolsPerRow(coerceToolsPerRow(newValue))
                 },
-                valueRange = MIN_TOOLS_PER_ROW.toFloat()..MAX_TOOLS_PER_ROW.toFloat(),
-                steps = MAX_TOOLS_PER_ROW - MIN_TOOLS_PER_ROW - 1,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(32.dp)
-                  .testTag("settings_tools_per_row_slider"),
-                thumb = {
-                  Surface(
-                    modifier = Modifier.size(20.dp),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    shadowElevation = 3.dp,
-                  ) {}
-                },
-                track = { sliderState ->
-                  Canvas(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .height(12.dp),
-                  ) {
-                    val trackStroke = 6.dp.toPx()
-                    val dotRadius = 3.5.dp.toPx()
-                    val centerY = size.height / 2f
-                    val fraction = (sliderState.value - MIN_TOOLS_PER_ROW) /
-                      (MAX_TOOLS_PER_ROW - MIN_TOOLS_PER_ROW).toFloat()
-                    val activeEndX = size.width * fraction.coerceIn(0f, 1f)
-
-                    // Inactive track
-                    drawLine(
-                      color = inactiveColor,
-                      start = Offset(0f, centerY),
-                      end = Offset(size.width, centerY),
-                      strokeWidth = trackStroke,
-                      cap = StrokeCap.Round,
-                    )
-                    // Active track
-                    drawLine(
-                      color = activeColor,
-                      start = Offset(0f, centerY),
-                      end = Offset(activeEndX, centerY),
-                      strokeWidth = trackStroke,
-                      cap = StrokeCap.Round,
-                    )
-                    // Dots for 3, 4, 5, 6
-                    stops.forEachIndexed { index, stop ->
-                      val stopFraction = index.toFloat() / (stops.size - 1).toFloat()
-                      val dotX = size.width * stopFraction
-                      val isReached = stop <= coercedToolsPerRow
-                      drawCircle(
-                        color = if (isReached) activeDotColor else inactiveDotColor,
-                        radius = dotRadius,
-                        center = Offset(dotX, centerY),
-                      )
-                    }
-                  }
-                },
-                colors = SliderDefaults.colors(
-                  thumbColor = MaterialTheme.colorScheme.primary,
-                  activeTrackColor = MaterialTheme.colorScheme.primary,
-                  inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                ),
+                modifier = Modifier.testTag("settings_tools_per_row_slider"),
               )
             }
           }
@@ -2721,7 +2659,7 @@ fun SettingsScreen(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
           MaterialTheme.colorScheme.primary
         } else {
-          Color(0xFF8E66A6)
+          dev.knoir.toolbox.ui.theme.ToolboxFallbackPurple
         }
       }
       else -> parseHexColor(themeColor) ?: MaterialTheme.colorScheme.primary
@@ -2864,7 +2802,7 @@ fun SettingsScreen(
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                           MaterialTheme.colorScheme.primary
                         } else {
-                          Color(0xFF8E66A6)
+                          dev.knoir.toolbox.ui.theme.ToolboxFallbackPurple
                         }
                       ),
                     contentAlignment = Alignment.Center,

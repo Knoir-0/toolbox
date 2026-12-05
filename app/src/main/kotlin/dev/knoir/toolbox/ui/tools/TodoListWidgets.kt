@@ -69,39 +69,6 @@ data class TodoWidgetState(
 )
 
 /**
- * Resolved ARGB color tokens used to style the To-Do Home Screen AppWidget according to the user's
- * active Material 3 theme and dark/light mode in Settings.
- */
-@Immutable
-data class TodoWidgetPalette(
-  val surfaceArgb: Int,
-  val itemCardArgb: Int,
-  val borderArgb: Int,
-  val primaryArgb: Int,
-  val onPrimaryArgb: Int,
-  val primaryContainerArgb: Int,
-  val onPrimaryContainerArgb: Int,
-  val secondaryContainerArgb: Int,
-  val onSecondaryContainerArgb: Int,
-  val tertiaryContainerArgb: Int,
-  val onTertiaryContainerArgb: Int,
-  val onSurfaceArgb: Int,
-  val onSurfaceVariantArgb: Int,
-  val outlineArgb: Int,
-  val disabledIconArgb: Int = MusicPlayerWidgets.colorToArgb(
-    lerp(Color(surfaceArgb), Color(onSurfaceArgb), 0.38f),
-  ),
-  val hexagonIconButtons: Boolean = false,
-  val iconButtonBackgroundRes: Int = R.drawable.bg_music_widget_circle,
-  val taskCheckUncheckedIconRes: Int = R.drawable.ic_todo_widget_circle_unchecked,
-  val taskCheckCheckedIconRes: Int = R.drawable.ic_todo_widget_circle_checked,
-  val backgroundTexture: BackgroundTexture = BackgroundTexture.NONE,
-  val secondaryArgb: Int = primaryArgb,
-  val tertiaryArgb: Int = primaryArgb,
-  val isDarkTheme: Boolean = true,
-)
-
-/**
  * Central state resolver, RemoteViews builder, and action handler for the To-Do List Home Screen
  * AppWidget ([TodoListWidgetProvider]):
  * - Displays the scrollable To-Do task list (main view tasks within the 24-hour schedule horizon)
@@ -154,173 +121,14 @@ object TodoListWidgets {
    * accent colors, dynamic media colors, Star Sign colors, background textures, or Hexagonify change.
    */
   fun refreshAllToolboxWidgets(context: Context?) {
-    NavigationPreferencesBridge.refreshAllWidgets(context)
+    ToolboxWidgetKit.refreshAllToolboxWidgets(context)
   }
 
   /**
-   * Resolves the current Material 3 [TodoWidgetPalette] matching the user's theme settings
-   * (using [resolveToolboxColorScheme] so widget colors and in-app [dev.knoir.toolbox.ui.theme.ToolboxTheme]
-   * colors stay 100% synchronized).
+   * Resolves the current Material 3 [ToolboxWidgetPalette] matching the user's theme settings.
    */
   fun resolveWidgetPalette(context: Context? = null): TodoWidgetPalette {
-    val isSystemDark = try {
-      val uiMode = context?.resources?.configuration?.uiMode ?: Configuration.UI_MODE_NIGHT_YES
-      (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    } catch (_: Throwable) {
-      true
-    }
-
-    val prefs = try {
-      context?.getSharedPreferences(NAVIGATION_PREFERENCES_NAME, Context.MODE_PRIVATE)
-    } catch (_: Throwable) {
-      null
-    }
-    val activeRepo = NavigationPreferencesBridge.activeRepository
-    val useInMemoryRepo = activeRepo is InMemoryNavigationPreferencesRepository
-
-    val themeMode = if (!useInMemoryRepo && prefs != null && prefs.contains(PREF_KEY_THEME_MODE)) {
-      val themeModeName = prefs.getString(PREF_KEY_THEME_MODE, ThemeMode.SYSTEM.name)
-      ThemeMode.entries.find { it.name.equals(themeModeName, ignoreCase = true) } ?: ThemeMode.SYSTEM
-    } else {
-      NavigationPreferencesBridge.themeMode
-    }
-    val darkTheme = when (themeMode) {
-      ThemeMode.SYSTEM -> isSystemDark
-      ThemeMode.LIGHT -> false
-      ThemeMode.DARK -> true
-    }
-
-    val themeColor = if (!useInMemoryRepo && prefs != null && prefs.contains(PREF_KEY_THEME_COLOR)) {
-      prefs.getString(PREF_KEY_THEME_COLOR, DEFAULT_THEME_COLOR_SYSTEM) ?: DEFAULT_THEME_COLOR_SYSTEM
-    } else {
-      NavigationPreferencesBridge.themeColor
-    }
-    val accentColor = if (!useInMemoryRepo && prefs != null && prefs.contains(PREF_KEY_ACCENT_COLOR)) {
-      prefs.getString(PREF_KEY_ACCENT_COLOR, DEFAULT_ACCENT_COLOR_AUTO) ?: DEFAULT_ACCENT_COLOR_AUTO
-    } else {
-      NavigationPreferencesBridge.accentColor
-    }
-    val musicThemeEnabled = if (
-      !useInMemoryRepo &&
-      prefs != null &&
-      prefs.contains(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED)
-    ) {
-      prefs.getBoolean(PREF_KEY_MUSIC_PLAYER_THEME_ENABLED, DEFAULT_MUSIC_PLAYER_THEME_ENABLED)
-    } else {
-      NavigationPreferencesBridge.musicPlayerThemeEnabled
-    }
-    val musicColorOption = if (
-      !useInMemoryRepo &&
-      prefs != null &&
-      prefs.contains(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION)
-    ) {
-      prefs.getString(PREF_KEY_MUSIC_PLAYER_COLOR_OPTION, DEFAULT_MUSIC_PLAYER_COLOR_OPTION)
-        ?: DEFAULT_MUSIC_PLAYER_COLOR_OPTION
-    } else {
-      NavigationPreferencesBridge.musicPlayerColorOption
-    }
-
-    val usesMusicColors = musicThemeEnabled ||
-      isMusicPlayerThemeColorSetting(themeColor) ||
-      isMusicPlayerAccentColorSetting(accentColor)
-    val session = MusicPlayerEngine.getActivePlaybackSession()?.takeIf { !it.isReleased }
-    val internalActive = session?.let { it.isPlaying && it.currentTrack != null } == true
-    val internalOwnsMedia = session?.isActiveSystemMediaPlayer == true
-    if (context != null && usesMusicColors) {
-      try {
-        MusicPlayerEngine.ensureSystemMediaMonitoring(context)
-      } catch (_: Throwable) {}
-      if (
-        !internalOwnsMedia &&
-        MusicPlayerEngine.externalSystemMediaInfo == null &&
-        MusicPlayerEngine.isMusicPlayingOverride != true
-      ) {
-        try {
-          MusicPlayerEngine.syncExternalSystemMediaSessions(context)
-        } catch (_: Throwable) {}
-      }
-    }
-    val externalMedia = MusicPlayerEngine.externalSystemMediaInfo
-      ?.takeUnless { MusicPlayerEngine.isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
-    val isMusicPlaying = MusicPlayerEngine.isMusicPlayingOverride
-      ?: (internalActive || (externalMedia?.isPlaying == true))
-    val musicPalette = when {
-      !internalActive && externalMedia?.isPlaying == true && MusicPlayerEngine.isMusicPlayingOverride != true ->
-        externalMedia.palette
-      internalOwnsMedia ->
-        session.activePalette
-      externalMedia != null && MusicPlayerEngine.isMusicPlayingOverride != true ->
-        externalMedia.palette
-      session != null && session.currentTrack != null ->
-        session.activePalette
-      else ->
-        MusicPlayerEngine.activeTrackPalette
-    }
-    val activeStarsSign = if (isStarsSignThemeColorSetting(themeColor)) {
-      StarsEngine.resolveCurrentSign(context = context)
-    } else {
-      StarsEngine.activeSignState
-    }
-
-    val colorScheme: ColorScheme = resolveToolboxColorScheme(
-      context = context,
-      darkTheme = darkTheme,
-      themeColor = themeColor,
-      accentColor = accentColor,
-      musicPlayerThemeEnabled = musicThemeEnabled,
-      musicPlayerColorOption = musicColorOption,
-      isMusicPlaying = isMusicPlaying,
-      musicPalette = musicPalette,
-      activeStarsSign = activeStarsSign,
-    )
-
-    val surfaceColor = if (darkTheme) {
-      lerp(colorScheme.surface, colorScheme.primary, 0.08f)
-    } else {
-      colorScheme.surface
-    }
-    val itemCardColor = if (darkTheme) {
-      lerp(surfaceColor, Color.White, 0.07f)
-    } else {
-      lerp(colorScheme.surfaceVariant, Color.White, 0.45f)
-    }
-    val disabledIconColor = lerp(surfaceColor, colorScheme.onSurface, 0.38f)
-    val hexagonIconButtons = MusicPlayerWidgets.resolveHexagonIconButtonsEnabled(context)
-    val backgroundTexture = MusicPlayerWidgets.resolveBackgroundTexture(context)
-
-    return TodoWidgetPalette(
-      surfaceArgb = MusicPlayerWidgets.colorToArgb(surfaceColor),
-      itemCardArgb = MusicPlayerWidgets.colorToArgb(itemCardColor),
-      borderArgb = MusicPlayerWidgets.colorToArgb(colorScheme.outlineVariant, alphaOverride = 0.5f),
-      primaryArgb = MusicPlayerWidgets.colorToArgb(colorScheme.primary),
-      onPrimaryArgb = MusicPlayerWidgets.colorToArgb(colorScheme.onPrimary),
-      primaryContainerArgb = MusicPlayerWidgets.colorToArgb(colorScheme.primaryContainer),
-      onPrimaryContainerArgb = MusicPlayerWidgets.colorToArgb(colorScheme.onPrimaryContainer),
-      secondaryContainerArgb = MusicPlayerWidgets.colorToArgb(colorScheme.secondaryContainer),
-      onSecondaryContainerArgb = MusicPlayerWidgets.colorToArgb(colorScheme.onSecondaryContainer),
-      tertiaryContainerArgb = MusicPlayerWidgets.colorToArgb(colorScheme.tertiaryContainer),
-      onTertiaryContainerArgb = MusicPlayerWidgets.colorToArgb(colorScheme.onTertiaryContainer),
-      onSurfaceArgb = MusicPlayerWidgets.colorToArgb(colorScheme.onSurface),
-      onSurfaceVariantArgb = MusicPlayerWidgets.colorToArgb(colorScheme.onSurfaceVariant),
-      outlineArgb = MusicPlayerWidgets.colorToArgb(colorScheme.outline),
-      disabledIconArgb = MusicPlayerWidgets.colorToArgb(disabledIconColor),
-      hexagonIconButtons = hexagonIconButtons,
-      iconButtonBackgroundRes = MusicPlayerWidgets.resolveIconButtonBackgroundRes(hexagonIconButtons),
-      taskCheckUncheckedIconRes = if (hexagonIconButtons) {
-        R.drawable.ic_todo_widget_hexagon_unchecked
-      } else {
-        R.drawable.ic_todo_widget_circle_unchecked
-      },
-      taskCheckCheckedIconRes = if (hexagonIconButtons) {
-        R.drawable.ic_todo_widget_hexagon_checked
-      } else {
-        R.drawable.ic_todo_widget_circle_checked
-      },
-      backgroundTexture = backgroundTexture,
-      secondaryArgb = MusicPlayerWidgets.colorToArgb(colorScheme.secondary),
-      tertiaryArgb = MusicPlayerWidgets.colorToArgb(colorScheme.tertiary),
-      isDarkTheme = darkTheme,
-    )
+    return ToolboxWidgetKit.resolveWidgetPalette(context)
   }
 
   /**
@@ -554,7 +362,6 @@ object TodoListWidgets {
     taskId: String,
     repository: TodoListRepository? = context?.let { SharedPreferencesTodoListRepository(it) },
     nowMillis: Long = System.currentTimeMillis(),
-    @Suppress("UNUSED_PARAMETER") showSystemToast: Boolean = false,
   ): TodoHistorySnapshot? {
     val repo = repository ?: return null
     val todayKey = getTodayDateKey(nowMillis)
@@ -701,55 +508,13 @@ object TodoListWidgets {
     cornerRadiusPx: Float = 32f,
     borderWidthPx: Float = 2f,
   ): Bitmap? {
-    val safeW = widthPx.coerceIn(120, 1400)
-    val safeH = heightPx.coerceIn(100, 1600)
-    return try {
-      val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
-      val canvas = Canvas(bitmap)
-      val w = safeW.toFloat()
-      val h = safeH.toFloat()
-      val fillRect = RectF(0f, 0f, w, h)
-      val fillRadius = min(cornerRadiusPx, min(fillRect.width(), fillRect.height()) * 0.5f)
-
-      val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = palette.surfaceArgb
-      }
-      canvas.drawRoundRect(fillRect, fillRadius, fillRadius, fillPaint)
-
-      drawWidgetBackgroundTextureOverlay(
-        bitmap = bitmap,
-        cornerRadiusPx = fillRadius,
-        texture = palette.backgroundTexture,
-        primaryColor = Color(palette.primaryArgb),
-        tertiaryColor = Color(palette.tertiaryArgb),
-        secondaryColor = Color(palette.secondaryArgb),
-        onSurfaceColor = Color(palette.onSurfaceArgb),
-        isDarkTheme = palette.isDarkTheme,
-      )
-
-      if (borderWidthPx > 0f) {
-        val strokeInset = max(borderWidthPx * 1.25f, 1.5f)
-        val borderRect = RectF(strokeInset, strokeInset, w - strokeInset, h - strokeInset)
-        // Use a slightly larger corner radius (+borderWidthPx) so that even if fitXY stretches the
-        // bitmap non-uniformly when the launcher's actual padded cell dimensions differ slightly
-        // from AppWidgetManager.getAppWidgetOptions(), the border's corner arc never crosses outside
-        // the root @android:id/background view's 16dp clipToOutline curve.
-        val borderRadius = max(
-          0f,
-          min(cornerRadiusPx + borderWidthPx, min(borderRect.width(), borderRect.height()) * 0.5f),
-        )
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          style = Paint.Style.STROKE
-          strokeWidth = borderWidthPx
-          color = palette.borderArgb
-        }
-        canvas.drawRoundRect(borderRect, borderRadius, borderRadius, borderPaint)
-      }
-      bitmap
-    } catch (_: Throwable) {
-      null
-    }
+    return ToolboxWidgetKit.renderWidgetCardBackgroundBitmap(
+      palette = palette,
+      widthPx = widthPx,
+      heightPx = heightPx,
+      cornerRadiusPx = cornerRadiusPx,
+      borderWidthPx = borderWidthPx,
+    )
   }
 
   fun buildOpenTodoListPendingIntent(

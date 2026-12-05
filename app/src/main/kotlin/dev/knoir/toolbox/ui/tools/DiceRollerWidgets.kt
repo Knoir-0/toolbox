@@ -462,25 +462,11 @@ object DiceRollerWidgets {
     )
   }
 
-  private fun blendArgb(baseArgb: Int, overlayArgb: Int, fraction: Float): Int {
-    val t = fraction.coerceIn(0f, 1f)
-    val inv = 1f - t
-    val baseR = (baseArgb ushr 16) and 0xFF
-    val baseG = (baseArgb ushr 8) and 0xFF
-    val baseB = baseArgb and 0xFF
-    val overR = (overlayArgb ushr 16) and 0xFF
-    val overG = (overlayArgb ushr 8) and 0xFF
-    val overB = overlayArgb and 0xFF
-    val r = (baseR * inv + overR * t).roundToInt().coerceIn(0, 255)
-    val g = (baseG * inv + overG * t).roundToInt().coerceIn(0, 255)
-    val b = (baseB * inv + overB * t).roundToInt().coerceIn(0, 255)
-    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-  }
+  private fun blendArgb(baseArgb: Int, overlayArgb: Int, fraction: Float): Int =
+    ToolboxWidgetKit.blendArgb(baseArgb, overlayArgb, fraction)
 
-  private fun withAlpha(argb: Int, alphaFraction: Float): Int {
-    val a = (alphaFraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-    return (argb and 0x00FFFFFF) or (a shl 24)
-  }
+  private fun withAlpha(argb: Int, alphaFraction: Float): Int =
+    ToolboxWidgetKit.withAlpha(argb, alphaFraction)
 
   /**
    * Renders the `16.dp` rounded hero card background [Bitmap] with radial glow and dynamic border
@@ -493,93 +479,45 @@ object DiceRollerWidgets {
     cornerRadiusPx: Float = 32f,
     borderWidthPx: Float = 2f,
   ): Bitmap? {
-    val safeW = widthPx.coerceIn(140, 1200)
-    val safeH = heightPx.coerceIn(110, 1200)
-    return try {
-      val palette = state.palette
-      val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
-      val canvas = Canvas(bitmap)
-      val w = safeW.toFloat()
-      val h = safeH.toFloat()
-      val fillRect = RectF(0f, 0f, w, h)
-      val fillRadius = min(cornerRadiusPx, min(w, h) * 0.5f)
-
-      val baseContainerArgb = when {
-        state.isNatural20 -> blendArgb(palette.surfaceArgb, palette.primaryContainerArgb, 0.42f)
-        state.isNatural1 -> blendArgb(palette.surfaceArgb, state.errorContainerArgb, 0.48f)
-        else -> palette.surfaceArgb
-      }
-      val accentArgb = when {
-        state.isNatural20 -> palette.primaryArgb
-        state.isNatural1 -> state.errorArgb
-        else -> palette.primaryArgb
-      }
-
-      val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = baseContainerArgb
-      }
-      canvas.drawRoundRect(fillRect, fillRadius, fillRadius, fillPaint)
-
-      // Subtle center radial glow matching RollResultHero
-      val glowAlpha = if (state.isNatural20 || state.isNatural1) 0.24f else 0.11f
-      val glowRadius = max(w, h) * 0.58f
-      val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        shader = RadialGradient(
-          w * 0.5f,
-          h * 0.46f,
-          glowRadius,
-          intArrayOf(
-            withAlpha(accentArgb, glowAlpha),
-            withAlpha(accentArgb, 0.0f),
-          ),
-          floatArrayOf(0f, 1f),
-          Shader.TileMode.CLAMP,
-        )
-      }
-      canvas.drawRoundRect(fillRect, fillRadius, fillRadius, glowPaint)
-
-      drawWidgetBackgroundTextureOverlay(
-        bitmap = bitmap,
-        cornerRadiusPx = fillRadius,
-        texture = palette.backgroundTexture,
-        primaryColor = androidx.compose.ui.graphics.Color(palette.primaryArgb),
-        tertiaryColor = androidx.compose.ui.graphics.Color(palette.tertiaryArgb),
-        secondaryColor = androidx.compose.ui.graphics.Color(palette.secondaryArgb),
-        onSurfaceColor = androidx.compose.ui.graphics.Color(palette.onSurfaceArgb),
-        isDarkTheme = palette.isDarkTheme,
-      )
-
-      val effectiveBorderWidth = if (state.isNatural20 || state.isNatural1) {
-        max(borderWidthPx * 1.6f, 2.5f)
-      } else {
-        borderWidthPx
-      }
-      if (effectiveBorderWidth > 0f) {
-        val strokeInset = max(effectiveBorderWidth * 1.25f, 1.5f)
-        val borderRect = RectF(strokeInset, strokeInset, w - strokeInset, h - strokeInset)
-        val borderRadius = max(
-          0f,
-          min(cornerRadiusPx + effectiveBorderWidth, min(borderRect.width(), borderRect.height()) * 0.5f),
-        )
-        val borderColor = when {
-          state.isNatural20 -> palette.primaryArgb
-          state.isNatural1 -> state.errorArgb
-          else -> palette.borderArgb
-        }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          style = Paint.Style.STROKE
-          strokeWidth = effectiveBorderWidth
-          color = borderColor
-        }
-        canvas.drawRoundRect(borderRect, borderRadius, borderRadius, borderPaint)
-      }
-
-      bitmap
-    } catch (_: Throwable) {
-      null
+    val palette = state.palette
+    val baseContainerArgb = when {
+      state.isNatural20 -> blendArgb(palette.surfaceArgb, palette.primaryContainerArgb, 0.42f)
+      state.isNatural1 -> blendArgb(palette.surfaceArgb, state.errorContainerArgb, 0.48f)
+      else -> palette.surfaceArgb
     }
+    val accentArgb = when {
+      state.isNatural20 -> palette.primaryArgb
+      state.isNatural1 -> state.errorArgb
+      else -> palette.primaryArgb
+    }
+    val glowAlpha = if (state.isNatural20 || state.isNatural1) 0.24f else 0.11f
+    val effectiveBorderWidth = if (state.isNatural20 || state.isNatural1) {
+      max(borderWidthPx * 1.6f, 2.5f)
+    } else {
+      borderWidthPx
+    }
+    val borderColor = when {
+      state.isNatural20 -> palette.primaryArgb
+      state.isNatural1 -> state.errorArgb
+      else -> palette.borderArgb
+    }
+    return ToolboxWidgetKit.renderWidgetCardBackgroundBitmap(
+      palette = palette,
+      widthPx = widthPx,
+      heightPx = heightPx,
+      minWidthPx = 140,
+      maxWidthPx = 1200,
+      minHeightPx = 110,
+      maxHeightPx = 1200,
+      cornerRadiusPx = cornerRadiusPx,
+      borderWidthPx = effectiveBorderWidth,
+      baseFillArgb = baseContainerArgb,
+      borderArgb = borderColor,
+      radialGlowArgb = accentArgb,
+      radialGlowAlpha = glowAlpha,
+      radialGlowCenterYFraction = 0.46f,
+      radialGlowRadiusFraction = 0.58f,
+    )
   }
 
   /**

@@ -3518,12 +3518,7 @@ object FileConverterEngine {
   }
 
   fun formatSrtTimestamp(ms: Long): String {
-    val safeMs = ms.coerceAtLeast(0L)
-    val hours = safeMs / 3_600_000L
-    val minutes = (safeMs % 3_600_000L) / 60_000L
-    val seconds = (safeMs % 60_000L) / 1_000L
-    val millis = safeMs % 1_000L
-    return String.format(Locale.US, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+    return ToolboxFormatters.formatSrtTimestamp(ms)
   }
 
   private fun formatHumanTimestamp(ms: Long): String {

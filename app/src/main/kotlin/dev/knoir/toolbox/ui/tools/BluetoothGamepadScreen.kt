@@ -149,7 +149,7 @@ internal object NoOpGamepadActions : GamepadInputActions {
 // Entry point
 // =================================================================================================
 
-private const val GAMEPAD_PREFS_NAME = "bluetooth_gamepad_prefs"
+internal const val GAMEPAD_PREFS_NAME = "bluetooth_gamepad_prefs"
 private const val PREF_FLIP_ABXY = "flip_abxy"
 
 @Composable

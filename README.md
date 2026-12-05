@@ -94,7 +94,7 @@ See [DESIGN_LANGUAGE.md](DESIGN_LANGUAGE.md) and [AGENTS.md](AGENTS.md) for Mate
 ## 🏗️ Tech Stack
 
 - **Language & UI**: [Kotlin](https://kotlinlang.org/) 2.3 (JVM 17), [Jetpack Compose](https://developer.android.com/jetpack/compose), Material 3
-- **Architecture & Navigation**: MVVM (`StateFlow`, Coroutines), [AndroidX Navigation 3](https://developer.android.com/guide/navigation)
+- **Architecture & Navigation**: MVVM (`StateFlow`, Coroutines), custom Compose tool scaffold & standalone task routing
 - **Build**: Gradle 9.x, AGP 9.x, Version Catalogs (`gradle/libs.versions.toml`)
 - **Media & ML**: AndroidX Media3, `MediaCodec`, `PdfRenderer`/`PdfDocument`, 16KB-aligned FFmpeg (`ffmpeg-kit-16kb`), offline Whisper (`ggml-small-q5_1.bin`), MediaPipe Tasks Vision (`EfficientDet-Lite2` COCO 80-class Object Detection & `EfficientNet-Lite2` ImageNet 1,000-class Image Classification), Google ML Kit Text Recognition v2 (adaptive multi-pass OCR with auto-deskew, contrast/sharpen enhancement & multi-orientation recovery), ZXing
 - **Audio & Hardware**: `AudioTrack` PCM synthesis, autocorrelation pitch/dB DSP, Bluetooth HID Peripheral (Remote & Gamepad), BLE GATT (ELM327 OBD2)
@@ -112,9 +112,6 @@ toolbox/
 │       │   ├── AndroidManifest.xml
 │       │   ├── kotlin/dev/knoir/toolbox/
 │       │   │   ├── MainActivity.kt         # Entry point & standalone shortcut router
-│       │   │   ├── Navigation.kt           # Navigation 3 backstack host
-│       │   │   ├── NavigationKeys.kt       # Navigation destinations
-│       │   │   ├── data/                   # DataRepository & persistence
 │       │   │   └── ui/
 │       │   │       ├── main/               # MainScreen, bottom drawer, shortcuts & preferences
 │       │   │       ├── theme/              # Material 3 theme, dynamic colors & textures

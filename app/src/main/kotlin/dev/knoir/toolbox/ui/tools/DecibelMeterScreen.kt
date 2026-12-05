@@ -804,7 +804,7 @@ fun DecibelMeterScreen(
               }
             }
 
-            DecibelSlimDotSlider(
+            SlimDotSlider(
               value = calibrationOffsetDb,
               onValueChange = { raw ->
                 val nextOffset = ((raw * 2f).roundToInt() / 2f)
@@ -1089,44 +1089,6 @@ private fun DecibelHistoryCanvas(
       }
     }
   }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DecibelSlimDotSlider(
-  value: Float,
-  onValueChange: (Float) -> Unit,
-  modifier: Modifier = Modifier,
-  valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-  accentColor: Color = MaterialTheme.colorScheme.primary,
-) {
-  val sliderColors = SliderDefaults.colors(
-    thumbColor = accentColor,
-    activeTrackColor = accentColor,
-    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-  )
-  Slider(
-    value = value,
-    onValueChange = onValueChange,
-    modifier = modifier,
-    valueRange = valueRange,
-    colors = sliderColors,
-    thumb = {
-      Box(
-        modifier = Modifier
-          .size(16.dp)
-          .shadow(2.dp, CircleShape)
-          .background(accentColor, CircleShape),
-      )
-    },
-    track = { sliderState ->
-      SliderDefaults.Track(
-        sliderState = sliderState,
-        modifier = Modifier.height(4.dp),
-        colors = sliderColors,
-      )
-    },
-  )
 }
 
 @Preview(showBackground = true)

@@ -2567,7 +2567,7 @@ const val DATA_BACKUP_KEY_SHARED_PREFERENCES = "tool_shared_preferences"
 val TOOL_DATA_SHARED_PREFERENCES_NAMES: List<String> = listOf(
   dev.knoir.toolbox.ui.tools.SharedPreferencesNotesRepository.PREFS_NAME,
   dev.knoir.toolbox.ui.tools.SharedPreferencesTodoListRepository.PREFS_NAME,
-  "recipe_book_prefs",
+  dev.knoir.toolbox.ui.tools.SharedPreferencesRecipeBookRepository.PREFS_NAME,
   dev.knoir.toolbox.ui.tools.SharedPreferencesPlantScheduleRepository.PREFS_NAME,
   dev.knoir.toolbox.ui.tools.DiceRollerPreferences.PREFS_NAME,
   dev.knoir.toolbox.ui.tools.CHORD_BOOK_PREFS_NAME,
@@ -2581,9 +2581,10 @@ val TOOL_DATA_SHARED_PREFERENCES_NAMES: List<String> = listOf(
   dev.knoir.toolbox.ui.tools.GOOD_PREFS_NAME,
   dev.knoir.toolbox.ui.tools.STARS_PREFS_NAME,
   dev.knoir.toolbox.ui.tools.CALENDAR_PREFS_NAME,
-  "files_tool_preferences",
+  dev.knoir.toolbox.ui.tools.FileManagerEngine.FILES_PREFS_NAME,
   dev.knoir.toolbox.ui.tools.SCREEN_RECORDER_PREFS_NAME,
   dev.knoir.toolbox.ui.tools.TERMINAL_PREFERENCES_NAME,
+  dev.knoir.toolbox.ui.tools.GAMEPAD_PREFS_NAME,
 )
 
 private val RECOGNIZED_DATA_BACKUP_KEYS = setOf(

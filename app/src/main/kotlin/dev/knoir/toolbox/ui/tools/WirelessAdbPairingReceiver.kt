@@ -16,7 +16,9 @@ import dev.knoir.toolbox.ui.main.createStandaloneToolIntent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /**
  * Interactive system notification helper allowing single-device Android 11+ Wireless Debugging
@@ -259,47 +261,58 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
           try {
-            val client = WirelessAdbClient(context = appContext, repository = repo)
-            val pairRes = client.pairWithCode(host = host, pairPort = pairPort, pairingCode = rawCode)
-            pairRes.fold(
-              onSuccess = { pairMsg ->
-                val connectPort = repo.loadAdbConnectPort()
-                val connRes = client.testConnection(host = host, port = connectPort)
-                connRes.fold(
-                  onSuccess = { idOut ->
-                    repo.saveBackendMode(TerminalBackendMode.WIRELESS_ADB)
-                    WirelessAdbPairingNotificationHelper.showPairingResultNotification(
-                      context = appContext,
-                      success = true,
-                      title = "Wireless ADB Connected (uid=2000)",
-                      message = "Paired & connected on $host:$connectPort ($idOut). Tap to return to Terminal.",
-                      host = host,
-                      pairPort = pairPort,
-                    )
-                  },
-                  onFailure = {
-                    repo.saveBackendMode(TerminalBackendMode.WIRELESS_ADB)
-                    WirelessAdbPairingNotificationHelper.showPairingResultNotification(
-                      context = appContext,
-                      success = true,
-                      title = "Wireless ADB Paired",
-                      message = "$pairMsg. Tap to return to Terminal and connect.",
-                      host = host,
-                      pairPort = pairPort,
-                    )
-                  },
-                )
-              },
-              onFailure = { err ->
-                WirelessAdbPairingNotificationHelper.showPairingResultNotification(
-                  context = appContext,
-                  success = false,
-                  title = "Wireless ADB Pairing Failed",
-                  message = err.message ?: "Verify the 6-digit pairing code and try again.",
-                  host = host,
-                  pairPort = pairPort,
-                )
-              },
+            withTimeout(8_000L) {
+              val client = WirelessAdbClient(context = appContext, repository = repo)
+              val pairRes = client.pairWithCode(host = host, pairPort = pairPort, pairingCode = rawCode)
+              pairRes.fold(
+                onSuccess = { pairMsg ->
+                  val connectPort = repo.loadAdbConnectPort()
+                  val connRes = client.testConnection(host = host, port = connectPort)
+                  connRes.fold(
+                    onSuccess = { idOut ->
+                      repo.saveBackendMode(TerminalBackendMode.WIRELESS_ADB)
+                      WirelessAdbPairingNotificationHelper.showPairingResultNotification(
+                        context = appContext,
+                        success = true,
+                        title = "Wireless ADB Connected (uid=2000)",
+                        message = "Paired & connected on $host:$connectPort ($idOut). Tap to return to Terminal.",
+                        host = host,
+                        pairPort = pairPort,
+                      )
+                    },
+                    onFailure = {
+                      repo.saveBackendMode(TerminalBackendMode.WIRELESS_ADB)
+                      WirelessAdbPairingNotificationHelper.showPairingResultNotification(
+                        context = appContext,
+                        success = true,
+                        title = "Wireless ADB Paired",
+                        message = "$pairMsg. Tap to return to Terminal and connect.",
+                        host = host,
+                        pairPort = pairPort,
+                      )
+                    },
+                  )
+                },
+                onFailure = { err ->
+                  WirelessAdbPairingNotificationHelper.showPairingResultNotification(
+                    context = appContext,
+                    success = false,
+                    title = "Wireless ADB Pairing Failed",
+                    message = err.message ?: "Verify the 6-digit pairing code and try again.",
+                    host = host,
+                    pairPort = pairPort,
+                  )
+                },
+              )
+            }
+          } catch (_: TimeoutCancellationException) {
+            WirelessAdbPairingNotificationHelper.showPairingResultNotification(
+              context = appContext,
+              success = false,
+              title = "Wireless ADB Pairing Timed Out",
+              message = "Pairing with $host:$pairPort timed out. Open Terminal and try again.",
+              host = host,
+              pairPort = pairPort,
             )
           } finally {
             pendingResult.finish()
