@@ -62,7 +62,7 @@ data class CalendarWidgetState(
   val dayNumberText: String,
   val dayOfWeekText: String,
   val agendaSummaryText: String,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
   val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes,
 )
@@ -83,7 +83,7 @@ data class CalendarMonthWidgetState(
   val headerTitle: String,
   val headerSubtitle: String,
   val badgeDayNumberText: String,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
   val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes,
 )
@@ -235,13 +235,12 @@ object CalendarWidgets {
     if (context != null) {
       try {
         val prefs = context.getSharedPreferences(CALENDAR_PREFS_NAME, Context.MODE_PRIVATE)
-        val perWidgetRaw = if (isPerWidget) {
-          prefs.getString(monthWidgetFocusedDateKey(appWidgetId), null)
+        val key = if (isPerWidget) {
+          monthWidgetFocusedDateKey(appWidgetId)
         } else {
-          null
+          KEY_MONTH_WIDGET_FOCUSED_DATE_KEY
         }
-        // Fall back to the legacy global key so existing widgets keep their focused month after upgrade.
-        val raw = perWidgetRaw ?: prefs.getString(KEY_MONTH_WIDGET_FOCUSED_DATE_KEY, null)
+        val raw = prefs.getString(key, null)
         val parsed = CalendarDay.fromDateKeyOrNull(raw)
         if (parsed != null) {
           if (isPerWidget) {
@@ -599,7 +598,7 @@ object CalendarWidgets {
   // ---------------------------------------------------------------------------
 
   fun renderWidgetBackgroundBitmap(
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     widthPx: Int = 520,
     heightPx: Int = 260,
     cornerRadiusPx: Float = 32f,
@@ -848,7 +847,7 @@ object CalendarWidgets {
   fun buildScheduleItemRemoteViews(
     context: Context,
     item: CalendarWidgetScheduleItem,
-    palette: TodoWidgetPalette = TodoListWidgets.resolveWidgetPalette(context),
+    palette: ToolboxWidgetPalette = TodoListWidgets.resolveWidgetPalette(context),
   ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.widget_calendar_schedule_item)
     val day = item.day
@@ -1617,7 +1616,7 @@ internal class CalendarScheduleWidgetRemoteViewsFactory(
 ) : RemoteViewsService.RemoteViewsFactory {
 
   private var scheduleItems: List<CalendarWidgetScheduleItem> = emptyList()
-  private var palette: TodoWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
+  private var palette: ToolboxWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
 
   override fun onCreate() {
     reloadSchedule()

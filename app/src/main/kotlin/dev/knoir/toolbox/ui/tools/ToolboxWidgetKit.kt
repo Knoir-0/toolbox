@@ -80,9 +80,6 @@ data class ToolboxWidgetPalette(
   val isDarkTheme: Boolean = true,
 )
 
-/** Backwards-compatible alias for callers referencing [ToolboxWidgetPalette] as `TodoWidgetPalette`. */
-typealias TodoWidgetPalette = ToolboxWidgetPalette
-
 /**
  * Shared rendering, theming, sizing, and geometry kit for all Toolbox Home Screen AppWidgets
  * (`DESIGN_LANGUAGE.md` Section 5.8).

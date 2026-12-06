@@ -89,7 +89,7 @@ data class BackgroundTextureWidgetState(
   val heightDp: Float,
   val columnWidthDp: Float,
   val rowHeightDp: Float,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = isHexagon,
 )
 
@@ -681,7 +681,7 @@ object BackgroundTextureWidgets {
    */
   fun renderHexagonifyShapeBitmap(
     isHexagon: Boolean,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     widthPx: Int = 180,
     heightPx: Int = 140,
     borderWidthPx: Float = 2f,
@@ -900,7 +900,7 @@ object BackgroundTextureWidgets {
   fun renderTextureOptionCardBitmap(
     texture: BackgroundTexture,
     isSelected: Boolean,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     widthPx: Int = 180,
     heightPx: Int = 140,
     density: Float = 2f,
@@ -1138,7 +1138,7 @@ object BackgroundTextureWidgets {
     columnCount: Int,
     columnWidthDp: Float = DEFAULT_COLUMN_WIDTH_DP,
     rowHeightDp: Float = DEFAULT_ROW_HEIGHT_DP,
-    palette: TodoWidgetPalette = TodoListWidgets.resolveWidgetPalette(context),
+    palette: ToolboxWidgetPalette = TodoListWidgets.resolveWidgetPalette(context),
   ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.widget_background_texture_column_item)
     val coercedColumnCount = columnCount.coerceIn(MIN_WIDGET_COLUMNS, MAX_WIDGET_COLUMNS)

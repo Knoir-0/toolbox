@@ -43,7 +43,7 @@ data class PlantScheduleWidgetState(
   val harvestCountText: String,
   val plantingListText: String,
   val harvestListText: String,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
   val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes,
 )
@@ -426,7 +426,7 @@ object PlantScheduleWidgets {
     position: Int,
     monthNumber: Int,
     isHarvest: Boolean,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
   ): Long {
     var itemHash = plant.id.hashCode()
     itemHash = itemHash * 31 + position
@@ -443,7 +443,7 @@ object PlantScheduleWidgets {
     context: Context,
     plant: PlantItem,
     monthNumber: Int,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     isHarvest: Boolean,
   ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.widget_plant_schedule_list_item)
@@ -482,7 +482,7 @@ object PlantScheduleWidgets {
     emptyViewId: Int,
     plants: List<PlantItem>,
     monthNumber: Int,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     isHarvest: Boolean,
     itemTemplatePendingIntent: PendingIntent,
   ) {
@@ -854,7 +854,7 @@ private object Api31PlantScheduleCollectionAdapter {
     listViewId: Int,
     plants: List<PlantItem>,
     monthNumber: Int,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     isHarvest: Boolean,
   ) {
     val builder = RemoteViews.RemoteCollectionItems.Builder()
@@ -947,7 +947,7 @@ internal class PlantScheduleWidgetRemoteViewsFactory(
 
   private var plants: List<PlantItem> = emptyList()
   private var monthNumber: Int = CalendarMonth.currentMonthNumber()
-  private var palette: TodoWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
+  private var palette: ToolboxWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
 
   override fun onCreate() {
     reloadPlants()

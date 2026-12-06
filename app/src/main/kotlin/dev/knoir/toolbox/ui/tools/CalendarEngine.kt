@@ -1,10 +1,6 @@
 package dev.knoir.toolbox.ui.tools
 
 import android.Manifest
-import android.app.AlarmManager
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ContentUris
 import android.content.ContentValues
@@ -12,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.os.Build
 import android.provider.CalendarContract
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -20,23 +15,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import dev.knoir.toolbox.R
 import dev.knoir.toolbox.ui.main.AppPermission
-import dev.knoir.toolbox.ui.main.EXTRA_CALENDAR_DATE_KEY
 import dev.knoir.toolbox.ui.main.NavigationPreferencesBridge
 import dev.knoir.toolbox.ui.main.Tool
-import dev.knoir.toolbox.ui.main.createStandaloneToolIntent
-import dev.knoir.toolbox.ui.main.createToolShortcutBitmap
-import dev.knoir.toolbox.ui.main.resolveShortcutBackgroundColor
-import dev.knoir.toolbox.ui.main.resolveShortcutForegroundColor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -2132,247 +2118,11 @@ object CalendarEngine {
 }
 
 /**
- * Notification and [AlarmManager] helper retained for cleaning up legacy event alarms and test reminders.
- */
-object CalendarNotificationHelper {
-
-  const val CHANNEL_ID = "calendar_events_channel"
-  const val CHANNEL_NAME = "Calendar Event Reminders"
-  const val ACTION_CALENDAR_EVENT_ALARM = "dev.knoir.toolbox.ACTION_CALENDAR_EVENT_ALARM"
-  const val EXTRA_EVENT_ID = "extra_calendar_event_id"
-  const val EXTRA_EVENT_TITLE = "extra_calendar_event_title"
-  const val EXTRA_EVENT_SUMMARY = "extra_calendar_event_summary"
-  const val EXTRA_TRIGGER_MILLIS = "extra_calendar_trigger_millis"
-  const val MAX_SCHEDULED_EVENT_ALARMS = 100
-
-  private val scheduledAlarmEventIds: MutableSet<String> =
-    Collections.synchronizedSet(mutableSetOf())
-
-  fun ensureNotificationChannel(context: Context) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        ?: return
-      if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-        val channel = NotificationChannel(
-          CHANNEL_ID,
-          CHANNEL_NAME,
-          NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-          description = "Reminders for scheduled Calendar events"
-          enableVibration(true)
-        }
-        manager.createNotificationChannel(channel)
-      }
-    }
-  }
-
-  fun hasNotificationPermission(context: Context): Boolean {
-    if (!NavigationPreferencesBridge.isPermissionGranted(AppPermission.POST_NOTIFICATIONS)) {
-      return false
-    }
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.POST_NOTIFICATIONS,
-      ) == PackageManager.PERMISSION_GRANTED
-    } else {
-      true
-    }
-  }
-
-  fun showEventNotification(context: Context, event: CalendarEvent) {
-    ensureNotificationChannel(context)
-    if (!hasNotificationPermission(context)) return
-
-    val activeTrigger = event.notifiedTriggerMillis ?: event.triggerAlarmAtMillis()
-    val occurrenceDay = if (activeTrigger != null && event.reminderMinutesBefore >= 0) {
-      CalendarDay.fromMillis(activeTrigger + event.reminderMinutesBefore * 60_000L)
-    } else {
-      event.startDay
-    }
-
-    val timeSummary = CalendarEngine.formatTimeRange(event.startMillis, event.endMillis, event.isAllDay)
-    val dateSummary = CalendarEngine.formatDayHeader(occurrenceDay)
-    val bodyParts = mutableListOf("$dateSummary • $timeSummary")
-    if (event.location.isNotBlank()) {
-      bodyParts.add("Location: ${event.location}")
-    }
-    if (event.description.isNotBlank()) {
-      bodyParts.add(event.description)
-    }
-    val contentText = bodyParts.joinToString("\n")
-
-    val launchIntent = createStandaloneToolIntent(context, Tool.CALENDAR).apply {
-      putExtra(EXTRA_CALENDAR_DATE_KEY, occurrenceDay.dateKey)
-    }
-    val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    val contentPendingIntent = PendingIntent.getActivity(
-      context,
-      event.id.hashCode(),
-      launchIntent,
-      pendingIntentFlags,
-    )
-
-    val backgroundColor = resolveShortcutBackgroundColor(context = context)
-    val foregroundColor = resolveShortcutForegroundColor(backgroundColor)
-    val iconBitmap = try {
-      createToolShortcutBitmap(
-        imageVector = Tool.CALENDAR.icon,
-        backgroundColor = backgroundColor,
-        foregroundColor = foregroundColor,
-      )
-    } catch (_: Exception) {
-      null
-    }
-
-    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-      .setSmallIcon(R.drawable.ic_notification_calendar)
-      .setColor(event.color.accentColor.toArgb())
-      .setContentTitle(event.title)
-      .setContentText("$dateSummary • $timeSummary")
-      .setStyle(
-        NotificationCompat.BigTextStyle()
-          .setBigContentTitle(event.title)
-          .bigText(contentText)
-          .setSummaryText(event.calendarSourceLabel)
-      )
-      .setPriority(NotificationCompat.PRIORITY_HIGH)
-      .setCategory(NotificationCompat.CATEGORY_EVENT)
-      .setDefaults(NotificationCompat.DEFAULT_ALL)
-      .setAutoCancel(true)
-      .setContentIntent(contentPendingIntent)
-
-    if (iconBitmap != null) {
-      builder.setLargeIcon(iconBitmap)
-    }
-
-    try {
-      NotificationManagerCompat.from(context).notify(event.id.hashCode(), builder.build())
-      NavigationPreferencesBridge.activeRepository?.recordPermissionUsage(
-        AppPermission.POST_NOTIFICATIONS,
-        Tool.CALENDAR,
-      )
-    } catch (_: SecurityException) {}
-  }
-
-  fun scheduleEventAlarm(context: Context, event: CalendarEvent) {
-    val now = System.currentTimeMillis()
-    val triggerAt = event.triggerAlarmAtMillis(now) ?: return
-    if (event.notifiedTriggerMillis == triggerAt) return
-    if (triggerAt < now - 60_000L) return
-
-    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-    val intent = Intent(context, CalendarAlarmReceiver::class.java).apply {
-      action = ACTION_CALENDAR_EVENT_ALARM
-      putExtra(EXTRA_EVENT_ID, event.id)
-      putExtra(EXTRA_EVENT_TITLE, event.title)
-      putExtra(
-        EXTRA_EVENT_SUMMARY,
-        CalendarEngine.formatTimeRange(event.startMillis, event.endMillis, event.isAllDay),
-      )
-      putExtra(EXTRA_TRIGGER_MILLIS, triggerAt)
-    }
-    val pendingIntent = PendingIntent.getBroadcast(
-      context,
-      event.id.hashCode(),
-      intent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-
-    val safeTrigger = maxOf(now + 500L, triggerAt)
-    var scheduled = false
-    try {
-      val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        alarmManager.canScheduleExactAlarms()
-      } else {
-        true
-      }
-      if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
-      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
-      } else {
-        alarmManager.setExact(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
-      }
-      scheduled = true
-    } catch (_: SecurityException) {
-      try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-          alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
-        } else {
-          alarmManager.set(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
-        }
-        scheduled = true
-      } catch (_: Throwable) {}
-    } catch (_: Throwable) {}
-    if (scheduled) {
-      scheduledAlarmEventIds.add(event.id)
-    }
-  }
-
-  fun cancelEventAlarm(context: Context, eventId: String, dismissActiveNotification: Boolean = true) {
-    scheduledAlarmEventIds.remove(eventId)
-    if (dismissActiveNotification) {
-      try {
-        NotificationManagerCompat.from(context).cancel(eventId.hashCode())
-      } catch (_: Throwable) {}
-    }
-    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-    val intent = Intent(context, CalendarAlarmReceiver::class.java).apply {
-      action = ACTION_CALENDAR_EVENT_ALARM
-    }
-    val pendingIntent = PendingIntent.getBroadcast(
-      context,
-      eventId.hashCode(),
-      intent,
-      PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-    )
-    if (pendingIntent != null) {
-      try {
-        alarmManager.cancel(pendingIntent)
-        pendingIntent.cancel()
-      } catch (_: Throwable) {}
-    }
-  }
-
-  fun syncEventAlarms(context: Context, events: List<CalendarEvent>) {
-    ensureNotificationChannel(context)
-    val activeIds = events.map { it.id }.toSet()
-    val removed = synchronized(scheduledAlarmEventIds) {
-      scheduledAlarmEventIds.toSet() - activeIds
-    }
-    removed.forEach { cancelEventAlarm(context, it, dismissActiveNotification = true) }
-    val now = System.currentTimeMillis()
-    val eligibleTriggers = events
-      .mapNotNull { event ->
-        val trigger = event.triggerAlarmAtMillis(now)
-        if (trigger != null && event.notifiedTriggerMillis != trigger && trigger >= now - 60_000L) {
-          event to trigger
-        } else {
-          null
-        }
-      }
-      .sortedBy { it.second }
-    val selectedEvents = eligibleTriggers.take(MAX_SCHEDULED_EVENT_ALARMS).map { it.first }
-    val selectedIds = selectedEvents.map { it.id }.toSet()
-    events.forEach { event ->
-      if (event.id !in selectedIds) {
-        cancelEventAlarm(context, event.id, dismissActiveNotification = false)
-      }
-    }
-    selectedEvents.forEach { event ->
-      scheduleEventAlarm(context, event)
-    }
-  }
-}
-
-/**
  * BroadcastReceiver that refreshes Calendar widgets on device boot, time/timezone changes, or app updates.
  */
 class CalendarAlarmReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent?) {
     val action = intent?.action ?: return
-    val repo = SharedPreferencesCalendarRepository(context)
 
     if (
       action == Intent.ACTION_BOOT_COMPLETED ||
@@ -2380,30 +2130,12 @@ class CalendarAlarmReceiver : BroadcastReceiver() {
       action == Intent.ACTION_TIMEZONE_CHANGED ||
       action == Intent.ACTION_MY_PACKAGE_REPLACED
     ) {
-      CalendarNotificationHelper.syncEventAlarms(context, repo.loadEvents())
       CalendarWidgets.updateAllWidgets(context)
       if (action == Intent.ACTION_BOOT_COMPLETED) {
         NavigationPreferencesBridge.activeRepository?.recordPermissionUsage(
           AppPermission.RECEIVE_BOOT_COMPLETED,
           Tool.CALENDAR,
         )
-      }
-      return
-    }
-
-    if (action == CalendarNotificationHelper.ACTION_CALENDAR_EVENT_ALARM) {
-      val eventId = intent.getStringExtra(CalendarNotificationHelper.EXTRA_EVENT_ID) ?: return
-      val triggerMillis = intent.getLongExtra(CalendarNotificationHelper.EXTRA_TRIGGER_MILLIS, -1L)
-        .takeIf { it > 0L }
-      val eventToNotify = CalendarEngine.consumeScheduledEventAlarm(
-        repository = repo,
-        eventId = eventId,
-        triggerMillis = triggerMillis,
-      )
-      if (eventToNotify != null) {
-        CalendarNotificationHelper.showEventNotification(context, eventToNotify)
-        CalendarNotificationHelper.syncEventAlarms(context, repo.loadEvents())
-        CalendarWidgets.updateAllWidgets(context)
       }
     }
   }

@@ -73,7 +73,7 @@ data class ElementsWidgetState(
   val suborbitals: List<ElementSuborbital>,
   val valenceSuborbitals: List<ElementSuborbital>,
   val categoryColors: ElementWidgetCategoryColors,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
   val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes,
 )
@@ -466,7 +466,7 @@ object ElementsWidgets {
    */
   fun resolveCategoryColors(
     category: ElementCategory,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
   ): ElementWidgetCategoryColors {
     val errorContainerArgb = if (palette.isDarkTheme) 0xFF93000A.toInt() else 0xFFFFDAD6.toInt()
     val onErrorContainerArgb = if (palette.isDarkTheme) 0xFFFFDAD6.toInt() else 0xFF410002.toInt()
@@ -537,7 +537,7 @@ object ElementsWidgets {
    */
   fun resolveBlockColors(
     block: ElementBlock,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
   ): ElementWidgetCategoryColors {
     val errorContainerArgb = if (palette.isDarkTheme) 0xFF93000A.toInt() else 0xFFFFDAD6.toInt()
     val onErrorContainerArgb = if (palette.isDarkTheme) 0xFFFFDAD6.toInt() else 0xFF410002.toInt()
@@ -639,7 +639,7 @@ object ElementsWidgets {
   }
 
   fun renderWidgetBackgroundBitmap(
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     widthPx: Int = 520,
     heightPx: Int = 260,
     cornerRadiusPx: Float = 32f,

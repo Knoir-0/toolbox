@@ -248,7 +248,7 @@ data class NotesWidgetState(
   val filterPillText: String,
   val emptyStateTitle: String,
   val emptyStateSubtitle: String,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
   val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes,
 )
@@ -695,7 +695,7 @@ object NotesWidgets {
    */
   fun resolveNoteCardArgb(
     noteColor: NoteColor,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
   ): Int {
     if (noteColor == NoteColor.DEFAULT) {
       return palette.itemCardArgb
@@ -720,7 +720,7 @@ object NotesWidgets {
    */
   fun resolveNoteCardBorderArgb(
     noteColor: NoteColor,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
   ): Int {
     val cardFill = Color(resolveNoteCardArgb(noteColor, palette))
     val baseOutline = Color(palette.borderArgb or 0xFF000000.toInt())
@@ -747,7 +747,7 @@ object NotesWidgets {
     note: NoteItem,
     secondNote: NoteItem? = null,
     config: NotesWidgetConfig = NotesWidgetConfig(),
-    palette: TodoWidgetPalette = TodoListWidgets.resolveWidgetPalette(context),
+    palette: ToolboxWidgetPalette = TodoListWidgets.resolveWidgetPalette(context),
     nowMillis: Long = System.currentTimeMillis(),
   ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.widget_notes_item)
@@ -803,7 +803,7 @@ object NotesWidgets {
     views: RemoteViews,
     note: NoteItem,
     config: NotesWidgetConfig,
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     nowMillis: Long,
     rootId: Int,
     bgId: Int,
@@ -1282,7 +1282,7 @@ internal class NotesWidgetRemoteViewsFactory(
 
   private var noteRows: List<List<NoteItem>> = emptyList()
   private var config: NotesWidgetConfig = NotesWidgetConfig()
-  private var palette: TodoWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
+  private var palette: ToolboxWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
 
   override fun onCreate() {
     reloadNotes()

@@ -492,10 +492,6 @@ fun CalendarScreen(
   }
 
   LaunchedEffect(Unit) {
-    if (!isInspection) {
-      // Clear any legacy local event alarms from older builds
-      CalendarNotificationHelper.syncEventAlarms(context, repo.loadEvents())
-    }
     while (true) {
       delay(30_000L)
       nowMillis = System.currentTimeMillis()

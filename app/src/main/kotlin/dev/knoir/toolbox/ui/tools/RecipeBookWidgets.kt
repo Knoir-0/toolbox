@@ -54,7 +54,7 @@ data class RecipeBookWidgetState(
     val isFromFavorites: Boolean,
     val headerTitle: String,
     val headerSubtitle: String,
-    val palette: TodoWidgetPalette,
+    val palette: ToolboxWidgetPalette,
     val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
     val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes
 )
@@ -332,7 +332,7 @@ object RecipeBookWidgets {
         position: Int,
         mealTime: MealTimeOfDay,
         isFavorite: Boolean,
-        palette: TodoWidgetPalette
+        palette: ToolboxWidgetPalette
     ): Long {
         var itemHash = recipe.id.hashCode()
         itemHash = itemHash * 31 + position
@@ -350,7 +350,7 @@ object RecipeBookWidgets {
         recipe: RecipeItem,
         mealTime: MealTimeOfDay,
         isFavorite: Boolean,
-        palette: TodoWidgetPalette
+        palette: ToolboxWidgetPalette
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_recipe_suggestions_item)
         val cardBorderArgb = MusicPlayerWidgets.colorToArgb(

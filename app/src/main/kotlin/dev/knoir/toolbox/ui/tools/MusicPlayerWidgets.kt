@@ -183,9 +183,6 @@ object MusicPlayerWidgets {
    */
   const val SPLIT_DECK_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP = 280f
 
-  /** Legacy alias retained for callers referencing the full vertical album-art height threshold. */
-  const val MEDIUM_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP = SPLIT_DECK_TO_ALBUM_ART_HEIGHT_THRESHOLD_DP
-
   private const val OVERLAY_FAVORITE_BG_ARGB = 0x73000000 // Color.Black.copy(alpha = 0.45f)
   private const val ACTIVE_SUBTITLE_TEXT_ARGB = 0xC7FFFFFF.toInt() // Color.White.copy(alpha = 0.78f)
   private const val INACTIVE_CONTROL_TINT_ARGB = 0xB3FFFFFF.toInt() // Color.White.copy(alpha = 0.7f)

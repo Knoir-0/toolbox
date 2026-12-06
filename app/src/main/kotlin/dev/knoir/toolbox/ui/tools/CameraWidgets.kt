@@ -30,7 +30,7 @@ const val PREF_KEY_CAMERA_CAPTURE_MODE = "camera_selected_capture_mode"
 data class CameraWidgetState(
   val activeMode: CameraCaptureMode,
   val modes: List<CameraCaptureMode>,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
 )
 

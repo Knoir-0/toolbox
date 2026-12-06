@@ -31,7 +31,7 @@ data class ScreenRecorderWidgetState(
   val selectedAppLabel: String?,
   val title: String,
   val subtitle: String,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
   val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes,
 )
@@ -94,7 +94,7 @@ object ScreenRecorderWidgets {
   }
 
   fun renderWidgetBackgroundBitmap(
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     widthPx: Int = 440,
     heightPx: Int = 144,
     cornerRadiusPx: Float = 32f,

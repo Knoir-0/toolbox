@@ -90,7 +90,7 @@ data class GuitarTunerWidgetState(
   val detectedFrequencyHz: Double,
   val isInTune: Boolean,
   val compactSubtitleText: String,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val errorArgb: Int,
   val onErrorArgb: Int,
   val errorContainerArgb: Int,

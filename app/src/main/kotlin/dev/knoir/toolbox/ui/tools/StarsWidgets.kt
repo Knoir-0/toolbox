@@ -33,7 +33,7 @@ data class StarsWidgetState(
   val moonBadgeText: String,
   val subtextLine: String,
   val isMercuryRetrograde: Boolean,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
   val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes,
 )
@@ -174,7 +174,7 @@ object StarsWidgets {
   }
 
   fun renderWidgetBackgroundBitmap(
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     widthPx: Int = 520,
     heightPx: Int = 160,
     cornerRadiusPx: Float = 32f,

@@ -7500,7 +7500,7 @@ object MusicPlayerEngine {
     }
 
   @Volatile
-  internal var lastSyncedMediaWidgetPalette: TodoWidgetPalette? = null
+  internal var lastSyncedMediaWidgetPalette: ToolboxWidgetPalette? = null
 
   @Volatile
   internal var mediaMusicWidgetRefreshCount: Int = 0
@@ -7514,7 +7514,7 @@ object MusicPlayerEngine {
    * - Always refreshes [MusicPlayerWidgets].
    * - Only refreshes the non-music theme-synchronized tool widgets ([TodoListWidgets],
    *   [NotesWidgets], [BackgroundTextureWidgets], etc.) when [forceThemeWidgetsRefresh] is `true`
-   *   (e.g. system configuration/wallpaper change) or when the effective [TodoWidgetPalette] has
+   *   (e.g. system configuration/wallpaper change) or when the effective [ToolboxWidgetPalette] has
    *   actually changed (such as on a track change or playback start/stop when Music Player theme
    *   colors are active).
    */

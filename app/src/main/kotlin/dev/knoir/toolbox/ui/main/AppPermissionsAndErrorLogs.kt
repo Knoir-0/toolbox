@@ -27,7 +27,6 @@ import dev.knoir.toolbox.ui.tools.RecipeBookWidgets
 import dev.knoir.toolbox.ui.tools.ScreenRecorderWidgets
 import dev.knoir.toolbox.ui.tools.StarsWidgets
 import dev.knoir.toolbox.ui.tools.TodoListWidgets
-import dev.knoir.toolbox.ui.tools.TodoWidgetPalette
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

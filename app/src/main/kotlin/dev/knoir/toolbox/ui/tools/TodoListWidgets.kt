@@ -195,7 +195,7 @@ data class TodoWidgetState(
   val canRedo: Boolean,
   val undoStack: List<TodoHistorySnapshot> = emptyList(),
   val redoStack: List<TodoHistorySnapshot> = emptyList(),
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
 )
 
@@ -340,7 +340,7 @@ object TodoListWidgets {
   /**
    * Resolves the current Material 3 [ToolboxWidgetPalette] matching the user's theme settings.
    */
-  fun resolveWidgetPalette(context: Context? = null): TodoWidgetPalette {
+  fun resolveWidgetPalette(context: Context? = null): ToolboxWidgetPalette {
     return ToolboxWidgetKit.resolveWidgetPalette(context)
   }
 
@@ -727,7 +727,7 @@ object TodoListWidgets {
    * with the border inset by `borderWidthPx` so it never appears clipped at the corners).
    */
   fun renderWidgetBackgroundBitmap(
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     widthPx: Int = 520,
     heightPx: Int = 520,
     cornerRadiusPx: Float = 32f,
@@ -802,7 +802,7 @@ object TodoListWidgets {
   fun buildTaskItemRemoteViews(
     context: Context,
     task: TodoItem,
-    palette: TodoWidgetPalette = resolveWidgetPalette(context),
+    palette: ToolboxWidgetPalette = resolveWidgetPalette(context),
     nowMillis: Long = System.currentTimeMillis(),
   ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.widget_todo_list_item)
@@ -1230,7 +1230,7 @@ internal class TodoWidgetRemoteViewsFactory(
 ) : RemoteViewsService.RemoteViewsFactory {
 
   private var tasks: List<TodoItem> = emptyList()
-  private var palette: TodoWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
+  private var palette: ToolboxWidgetPalette = TodoListWidgets.resolveWidgetPalette(context)
 
   override fun onCreate() {
     reloadTasks()

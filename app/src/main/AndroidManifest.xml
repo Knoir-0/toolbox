@@ -778,7 +778,6 @@
             android:name=".ui.tools.CalendarAlarmReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="dev.knoir.toolbox.ACTION_CALENDAR_EVENT_ALARM" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />

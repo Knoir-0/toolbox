@@ -24,7 +24,7 @@ import kotlin.random.Random
 @Immutable
 data class GoodWidgetState(
   val currentMessage: String,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val hexagonIconButtons: Boolean = palette.hexagonIconButtons,
   val iconButtonBackgroundRes: Int = palette.iconButtonBackgroundRes,
 )
@@ -126,7 +126,7 @@ object GoodWidgets {
   }
 
   fun renderWidgetBackgroundBitmap(
-    palette: TodoWidgetPalette,
+    palette: ToolboxWidgetPalette,
     widthPx: Int = 440,
     heightPx: Int = 144,
     cornerRadiusPx: Float = 32f,

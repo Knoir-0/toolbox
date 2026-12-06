@@ -138,12 +138,6 @@ fun flattenTodoSubTasks(
 }
 
 /**
- * Legacy horizon constant retained for compatibility. Scheduled tasks are only shown in the main
- * tasks view once they are due (`nowMillis >= scheduledAtMillis`).
- */
-const val MAIN_TASKS_SCHEDULE_HORIZON_MILLIS = 0L
-
-/**
  * Supported recurrence units for Google Calendar-style recurring tasks and relative schedule presets.
  */
 enum class TodoRecurrenceUnit(
@@ -812,11 +806,6 @@ data class TodoItem(
 
   val isRecurring: Boolean
     get() = recurrenceRule != null
-
-  fun isScheduledBeyondHorizon(
-    nowMillis: Long = System.currentTimeMillis(),
-    horizonMillis: Long = MAIN_TASKS_SCHEDULE_HORIZON_MILLIS,
-  ): Boolean = scheduledAtMillis != null && (scheduledAtMillis - nowMillis) > horizonMillis
 
   fun isVisibleInMainTasksView(
     nowMillis: Long = System.currentTimeMillis(),

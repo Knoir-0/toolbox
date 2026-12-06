@@ -27,7 +27,6 @@ import dev.knoir.toolbox.ui.tools.RecipeBookWidgets
 import dev.knoir.toolbox.ui.tools.ScreenRecorderWidgets
 import dev.knoir.toolbox.ui.tools.StarsWidgets
 import dev.knoir.toolbox.ui.tools.TodoListWidgets
-import dev.knoir.toolbox.ui.tools.TodoWidgetPalette
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -851,10 +850,6 @@ fun importDataFromJson(
       try {
         val tasks = repositories.todoListRepository?.loadTasks().orEmpty()
         dev.knoir.toolbox.ui.tools.TodoNotificationHelper.syncTaskAlarms(ctx, tasks)
-      } catch (_: Throwable) {}
-      try {
-        val calEvents = repositories.calendarRepository?.loadEvents().orEmpty()
-        dev.knoir.toolbox.ui.tools.CalendarNotificationHelper.syncEventAlarms(ctx, calEvents)
       } catch (_: Throwable) {}
       try {
         dev.knoir.toolbox.ui.tools.StarsEngine.resolveCurrentSign(context = ctx)

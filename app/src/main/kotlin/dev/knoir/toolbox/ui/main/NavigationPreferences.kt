@@ -27,7 +27,7 @@ import dev.knoir.toolbox.ui.tools.RecipeBookWidgets
 import dev.knoir.toolbox.ui.tools.ScreenRecorderWidgets
 import dev.knoir.toolbox.ui.tools.StarsWidgets
 import dev.knoir.toolbox.ui.tools.TodoListWidgets
-import dev.knoir.toolbox.ui.tools.TodoWidgetPalette
+import dev.knoir.toolbox.ui.tools.ToolboxWidgetPalette
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -202,13 +202,13 @@ object NavigationPreferencesBridge {
   private var pendingWidgetRefreshJob: Job? = null
 
   @Volatile
-  internal var lastRefreshedWidgetPalette: TodoWidgetPalette? = null
+  internal var lastRefreshedWidgetPalette: ToolboxWidgetPalette? = null
 
   fun isPermissionGranted(permission: AppPermission): Boolean =
     permissionGrantStates[permission] != false
 
   /**
-   * Refreshes all pinned Home Screen AppWidgets only when the resolved [TodoWidgetPalette]
+   * Refreshes all pinned Home Screen AppWidgets only when the resolved [ToolboxWidgetPalette]
    * (colors, background texture, or Hexagonify state) has actually changed since the last refresh,
    * coalescing widget Bitmap rendering and AppWidgetManager IPC onto a background coroutine.
    */

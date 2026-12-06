@@ -48,7 +48,7 @@ data class DiceRollerWidgetState(
   val isNatural20: Boolean,
   val isNatural1: Boolean,
   val isInDiceJail: Boolean = false,
-  val palette: TodoWidgetPalette,
+  val palette: ToolboxWidgetPalette,
   val errorArgb: Int,
   val onErrorArgb: Int,
   val errorContainerArgb: Int,
