@@ -744,51 +744,112 @@ class TodoListTest {
   }
 
   @Test
-  fun engine_getMainViewTasks_hidesScheduledTasksMoreThan24HoursInFuture() {
+  fun engine_getMainViewTasks_hidesScheduledTasksUnlessDue() {
     val now = 1_700_000_000_000L
     val unscheduled = TodoItem(id = "unsched", title = "Unscheduled task")
     val overdue = TodoItem(id = "overdue", title = "Overdue task", scheduledAtMillis = now - 3_600_000L)
+    val dueNow = TodoItem(
+      id = "due_now",
+      title = "Due right now",
+      scheduledAtMillis = now,
+    )
+    val dueIn1Ms = TodoItem(
+      id = "due_in_1ms",
+      title = "In 1 ms",
+      scheduledAtMillis = now + 1L,
+    )
     val within24h = TodoItem(
       id = "within_24h",
       title = "In 12 hours",
       scheduledAtMillis = now + 12L * 3_600_000L,
     )
-    val exact24h = TodoItem(
-      id = "exact_24h",
-      title = "In exactly 24 hours",
-      scheduledAtMillis = now + MAIN_TASKS_SCHEDULE_HORIZON_MILLIS,
-    )
-    val beyond24h = TodoItem(
-      id = "beyond_24h",
-      title = "In 24 hours + 1 ms",
-      scheduledAtMillis = now + MAIN_TASKS_SCHEDULE_HORIZON_MILLIS + 1L,
-    )
     val nextWeek = TodoItem(
       id = "next_week",
       title = "Next week",
-      scheduledAtMillis = now + 7L * MAIN_TASKS_SCHEDULE_HORIZON_MILLIS,
+      scheduledAtMillis = now + 7L * 24L * 3_600_000L,
     )
 
-    val allTasks = listOf(unscheduled, overdue, within24h, exact24h, beyond24h, nextWeek)
+    val allTasks = listOf(unscheduled, overdue, dueNow, dueIn1Ms, within24h, nextWeek)
 
-    // Main tasks view only includes unscheduled and tasks scheduled <= 24 hours in the future
+    // Main tasks view only includes unscheduled tasks and scheduled tasks that are due
     val mainTasks = TodoListEngine.getMainViewTasks(allTasks, nowMillis = now)
     assertEquals(
-      listOf("unsched", "overdue", "within_24h", "exact_24h"),
+      listOf("unsched", "overdue", "due_now"),
       mainTasks.map { it.id },
     )
 
-    assertFalse(exact24h.isScheduledBeyondHorizon(now))
-    assertTrue(exact24h.isVisibleInMainTasksView(now))
-    assertTrue(beyond24h.isScheduledBeyondHorizon(now))
-    assertFalse(beyond24h.isVisibleInMainTasksView(now))
+    assertTrue(unscheduled.isVisibleInMainTasksView(now))
+    assertTrue(overdue.isVisibleInMainTasksView(now))
+    assertTrue(dueNow.isVisibleInMainTasksView(now))
+    assertFalse(dueIn1Ms.isVisibleInMainTasksView(now))
+    assertFalse(within24h.isVisibleInMainTasksView(now))
+    assertFalse(nextWeek.isVisibleInMainTasksView(now))
 
-    // Once time advances so beyond24h is within 24 hours, it becomes visible in main tasks view
+    // Once time advances so dueIn1Ms becomes due, it appears in the main tasks view
     val mainTasksLater = TodoListEngine.getMainViewTasks(allTasks, nowMillis = now + 1_000L)
     assertEquals(
-      listOf("unsched", "overdue", "within_24h", "exact_24h", "beyond_24h"),
+      listOf("unsched", "overdue", "due_now", "due_in_1ms"),
       mainTasksLater.map { it.id },
     )
+  }
+
+  @Test
+  fun recurringTask_deletingReschedulesForNextRecurrenceWithoutCompleting() {
+    val now = 1_700_000_000_000L
+    val dailyRule = TodoRecurrenceRule.DAILY
+    val recurringTask = TodoItem(
+      id = "rec-del-1",
+      title = "Take vitamins",
+      subtasks = listOf(TodoSubTask(id = "sub-1", title = "Vitamin D", isCompleted = true)),
+      scheduledAtMillis = now - 60_000L,
+      scheduledEndMillis = now + 29 * 60_000L,
+      notifiedAtScheduleMillis = now - 60_000L,
+      recurrenceRule = dailyRule,
+    )
+    val finiteRecurringTask = TodoItem(
+      id = "rec-del-2",
+      title = "Final occurrence",
+      scheduledAtMillis = now - 60_000L,
+      recurrenceRule = TodoRecurrenceRule(
+        interval = 1,
+        unit = TodoRecurrenceUnit.DAY,
+        endMode = RecurrenceEndMode.AFTER_OCCURRENCES,
+        maxOccurrences = 1,
+        completedOccurrences = 0,
+      ),
+    )
+    val nonRecurringTask = TodoItem(id = "normal-del", title = "One-off chore")
+
+    val initialSnapshot = TodoHistorySnapshot(
+      tasks = listOf(recurringTask, finiteRecurringTask, nonRecurringTask),
+      completedToday = 2,
+    )
+
+    // Deleting a recurring task reschedules it to its next occurrence without completing it
+    val afterSingleDelete = TodoListEngine.deleteTask(initialSnapshot, "rec-del-1", nowMillis = now)
+    assertEquals(3, afterSingleDelete.tasks.size)
+    val rescheduled = afterSingleDelete.tasks.first { it.id == "rec-del-1" }
+    val expectedNext = dailyRule.nextOccurrenceForTaskCompletion(recurringTask, now)
+    assertEquals(expectedNext, rescheduled.scheduledAtMillis)
+    assertEquals(expectedNext + 30 * 60_000L, rescheduled.scheduledEndMillis)
+    assertNull(rescheduled.notifiedAtScheduleMillis)
+    assertEquals(1, rescheduled.recurrenceRule?.completedOccurrences)
+    assertFalse(rescheduled.subtasks.first().isCompleted)
+    assertEquals(2, afterSingleDelete.completedToday)
+    assertTrue(afterSingleDelete.completedTasks.isEmpty())
+    // Because the next occurrence is in the future, it is hidden from main tasks view until due
+    assertFalse(rescheduled.isVisibleInMainTasksView(now))
+
+    // Bulk deleting reschedules continuing recurring tasks and removes finished/non-recurring ones
+    val afterBulkDelete = TodoListEngine.deleteTasks(
+      afterSingleDelete,
+      setOf("rec-del-1", "rec-del-2", "normal-del"),
+      nowMillis = now,
+    )
+    assertEquals(listOf("rec-del-1"), afterBulkDelete.tasks.map { it.id })
+    assertEquals(2, afterBulkDelete.tasks.first().recurrenceRule?.completedOccurrences)
+    assertEquals(2, afterBulkDelete.completedToday)
+    assertTrue(afterBulkDelete.completedTasks.isEmpty())
   }
 
   @Test
@@ -953,29 +1014,31 @@ class TodoListTest {
     val task2 = TodoItem(
       id = "w-task-2",
       title = "Calibrate oscilloscope probe",
-      scheduledAtMillis = now + 2 * 3_600_000L, // Within 24h horizon -> visible in widget
+      scheduledAtMillis = now + 2 * 3_600_000L,
     )
-    val taskBeyondHorizon = TodoItem(
+    val taskFuture = TodoItem(
       id = "w-task-future",
       title = "Annual lab audit",
-      scheduledAtMillis = now + 5 * MAIN_TASKS_SCHEDULE_HORIZON_MILLIS, // > 24h -> hidden from main widget list
+      scheduledAtMillis = now + 5 * 24L * 3_600_000L,
     )
     val repo = InMemoryTodoListRepository(
-      initialTasks = listOf(task1, task2, taskBeyondHorizon),
+      initialTasks = listOf(task1, task2, taskFuture),
       completedDate = todayKey,
       completedCount = 1,
     )
 
-    // 1. Initial widget state lists visible tasks, formats subtitles & subtask badges, and disables top-right Undo/Redo buttons
+    // 1. Default (All Tasks) widget state lists all active tasks, formats subtitles & subtask badges, and disables top-right Undo/Redo buttons
     val initialState = TodoListWidgets.resolveWidgetState(
       context = null,
       repository = repo,
       nowMillis = now,
     )
-    assertEquals(listOf("w-task-1", "w-task-2"), initialState.visibleTasks.map { it.id })
-    assertEquals(2, initialState.totalVisibleCount)
+    assertEquals(TodoWidgetFilterMode.ALL, initialState.config.filterMode)
+    assertEquals("To Do", initialState.headerTitle)
+    assertEquals(listOf("w-task-1", "w-task-2", "w-task-future"), initialState.visibleTasks.map { it.id })
+    assertEquals(3, initialState.totalVisibleCount)
     assertEquals(1, initialState.completedTodayCount)
-    assertEquals("2 tasks • 1 completed today", initialState.headerSubtitle)
+    assertEquals("3 tasks • 1 completed today", initialState.headerSubtitle)
     assertFalse(initialState.canUndo)
     assertFalse(initialState.canRedo)
     assertTrue(initialState.undoStack.isEmpty())
@@ -983,6 +1046,43 @@ class TodoListTest {
     assertEquals("1/2", TodoListWidgets.formatSubtaskBadgeText(task1))
     assertNull(TodoListWidgets.formatSubtaskBadgeText(task2))
     assertTrue(TodoListWidgets.buildTaskItemSubtitle(task1, now).contains("Banana plug to alligator clip"))
+
+    // 1b. Per-widget filter configuration: Unscheduled vs Scheduled vs All
+    val unscheduledState = TodoListWidgets.resolveWidgetState(
+      context = null,
+      config = TodoWidgetConfig(TodoWidgetFilterMode.UNSCHEDULED),
+      repository = repo,
+      nowMillis = now,
+    )
+    assertEquals("Unscheduled", unscheduledState.headerTitle)
+    assertEquals(listOf("w-task-1"), unscheduledState.visibleTasks.map { it.id })
+    assertEquals("1 task • 1 completed today", unscheduledState.headerSubtitle)
+
+    val scheduledState = TodoListWidgets.resolveWidgetState(
+      context = null,
+      config = TodoWidgetConfig(TodoWidgetFilterMode.SCHEDULED),
+      repository = repo,
+      nowMillis = now,
+    )
+    assertEquals("Scheduled", scheduledState.headerTitle)
+    assertEquals(listOf("w-task-2", "w-task-future"), scheduledState.visibleTasks.map { it.id })
+    assertEquals("2 tasks • 1 completed today", scheduledState.headerSubtitle)
+
+    // Config persistence & JSON round-trip
+    val testWidgetId = 4242
+    val savedCfg = TodoWidgetConfig(TodoWidgetFilterMode.SCHEDULED)
+    assertEquals(savedCfg, TodoWidgetConfig.fromJson(savedCfg.toJson()))
+    TodoListWidgets.saveWidgetConfig(context = null, appWidgetId = testWidgetId, config = savedCfg)
+    assertEquals(savedCfg, TodoListWidgets.loadWidgetConfig(context = null, appWidgetId = testWidgetId))
+    val byIdState = TodoListWidgets.resolveWidgetState(
+      context = null,
+      appWidgetId = testWidgetId,
+      repository = repo,
+      nowMillis = now,
+    )
+    assertEquals(listOf("w-task-2", "w-task-future"), byIdState.visibleTasks.map { it.id })
+    TodoListWidgets.deleteWidgetConfig(context = null, appWidgetId = testWidgetId)
+    assertEquals(TodoWidgetFilterMode.ALL, TodoListWidgets.loadWidgetConfig(context = null, appWidgetId = testWidgetId).filterMode)
 
     // 2. Completing a task via check circle moves it to completed, increments today count, and enables top-right Undo button
     val afterComplete = TodoListWidgets.completeTaskFromWidget(
@@ -997,9 +1097,9 @@ class TodoListTest {
       repository = repo,
       nowMillis = now + 1_000L,
     )
-    assertEquals(listOf("w-task-2"), stateAfterComplete.visibleTasks.map { it.id })
+    assertEquals(listOf("w-task-2", "w-task-future"), stateAfterComplete.visibleTasks.map { it.id })
     assertEquals(2, stateAfterComplete.completedTodayCount)
-    assertEquals("1 task • 2 completed today", stateAfterComplete.headerSubtitle)
+    assertEquals("2 tasks • 2 completed today", stateAfterComplete.headerSubtitle)
     assertTrue(stateAfterComplete.canUndo)
     assertFalse(stateAfterComplete.canRedo)
     assertEquals(1, stateAfterComplete.undoStack.size)
@@ -1022,7 +1122,7 @@ class TodoListTest {
       repository = repo,
       nowMillis = now + 2_500L,
     )
-    assertEquals(listOf("w-task-1", "w-task-2"), stateAfterUndo.visibleTasks.map { it.id })
+    assertEquals(listOf("w-task-1", "w-task-2", "w-task-future"), stateAfterUndo.visibleTasks.map { it.id })
     assertEquals(1, stateAfterUndo.completedTodayCount)
     assertFalse(stateAfterUndo.canUndo)
     assertTrue(stateAfterUndo.canRedo)
@@ -1040,7 +1140,7 @@ class TodoListTest {
       repository = repo,
       nowMillis = now + 3_500L,
     )
-    assertEquals(listOf("w-task-2"), stateAfterRedo.visibleTasks.map { it.id })
+    assertEquals(listOf("w-task-2", "w-task-future"), stateAfterRedo.visibleTasks.map { it.id })
     assertEquals(2, stateAfterRedo.completedTodayCount)
     assertTrue(stateAfterRedo.canUndo)
     assertFalse(stateAfterRedo.canRedo)

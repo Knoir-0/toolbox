@@ -17,10 +17,60 @@ import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import dev.knoir.toolbox.R
 import dev.knoir.toolbox.ui.main.BackgroundTexture
 import dev.knoir.toolbox.ui.main.DEFAULT_ACCENT_COLOR_AUTO
@@ -39,6 +89,11 @@ import dev.knoir.toolbox.ui.main.ThemeMode
 import dev.knoir.toolbox.ui.main.Tool
 import dev.knoir.toolbox.ui.main.createStandaloneToolIntent
 import dev.knoir.toolbox.ui.main.createTodoQuickActionIntent
+import dev.knoir.toolbox.ui.main.rememberNavigationPreferencesRepository
+import dev.knoir.toolbox.ui.theme.Button
+import dev.knoir.toolbox.ui.theme.CircleShape
+import dev.knoir.toolbox.ui.theme.TextButton
+import dev.knoir.toolbox.ui.theme.ToolboxTheme
 import dev.knoir.toolbox.ui.theme.drawWidgetBackgroundTextureOverlay
 import dev.knoir.toolbox.ui.theme.isMusicPlayerAccentColorSetting
 import dev.knoir.toolbox.ui.theme.isMusicPlayerThemeColorSetting
@@ -51,15 +106,91 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Snapshot of the task list, undo/redo availability, and theme palette rendered by the To-Do Home
- * Screen AppWidget ([TodoListWidgetProvider]).
+ * Filter option chosen when placing or reconfiguring a To-Do Home Screen AppWidget:
+ * - [ALL]: Display all active tasks (both unscheduled and scheduled)
+ * - [UNSCHEDULED]: Display only unscheduled tasks
+ * - [SCHEDULED]: Display only scheduled tasks
+ */
+enum class TodoWidgetFilterMode(
+  val storageValue: String,
+  val displayTitle: String,
+) {
+  ALL("all", "All Tasks"),
+  UNSCHEDULED("unscheduled", "Unscheduled Tasks"),
+  SCHEDULED("scheduled", "Scheduled Tasks"),
+  ;
+
+  companion object {
+    fun fromStorageValue(raw: String?): TodoWidgetFilterMode {
+      if (raw.isNullOrBlank()) return ALL
+      return entries.firstOrNull { it.storageValue.equals(raw.trim(), ignoreCase = true) }
+        ?: entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+        ?: ALL
+    }
+  }
+}
+
+/**
+ * Per-widget configuration persisted for a [TodoListWidgetProvider] instance.
+ */
+@Immutable
+data class TodoWidgetConfig(
+  val filterMode: TodoWidgetFilterMode = TodoWidgetFilterMode.ALL,
+) {
+  val headerTitle: String
+    get() = when (filterMode) {
+      TodoWidgetFilterMode.ALL -> "To Do"
+      TodoWidgetFilterMode.UNSCHEDULED -> "Unscheduled"
+      TodoWidgetFilterMode.SCHEDULED -> "Scheduled"
+    }
+
+  val emptyStateTitle: String
+    get() = when (filterMode) {
+      TodoWidgetFilterMode.ALL -> "All caught up!"
+      TodoWidgetFilterMode.UNSCHEDULED -> "No unscheduled tasks"
+      TodoWidgetFilterMode.SCHEDULED -> "No scheduled tasks"
+    }
+
+  val emptyStateSubtitle: String
+    get() = when (filterMode) {
+      TodoWidgetFilterMode.ALL -> "Tap + to add a task or schedule to view reminders"
+      TodoWidgetFilterMode.UNSCHEDULED -> "Tap + to add an unscheduled task"
+      TodoWidgetFilterMode.SCHEDULED -> "Tap schedule to set a reminder"
+    }
+
+  fun filterTasks(tasks: List<TodoItem>): List<TodoItem> = when (filterMode) {
+    TodoWidgetFilterMode.ALL -> tasks
+    TodoWidgetFilterMode.UNSCHEDULED -> tasks.filter { !it.isScheduled }
+    TodoWidgetFilterMode.SCHEDULED -> tasks.filter { it.isScheduled }
+  }
+
+  fun toJson(): JSONObject = JSONObject().apply {
+    put("filterMode", filterMode.storageValue)
+  }
+
+  companion object {
+    fun fromJson(json: JSONObject?): TodoWidgetConfig {
+      if (json == null) return TodoWidgetConfig()
+      val mode = TodoWidgetFilterMode.fromStorageValue(json.optString("filterMode", "all"))
+      return TodoWidgetConfig(filterMode = mode)
+    }
+  }
+}
+
+/**
+ * Snapshot of the task list, undo/redo availability, filter config, and theme palette rendered by
+ * the To-Do Home Screen AppWidget ([TodoListWidgetProvider]).
  */
 @Immutable
 data class TodoWidgetState(
+  val config: TodoWidgetConfig = TodoWidgetConfig(),
   val visibleTasks: List<TodoItem>,
   val totalVisibleCount: Int,
   val completedTodayCount: Int,
+  val headerTitle: String = config.headerTitle,
   val headerSubtitle: String,
+  val emptyStateTitle: String = config.emptyStateTitle,
+  val emptyStateSubtitle: String = config.emptyStateSubtitle,
   val canUndo: Boolean,
   val canRedo: Boolean,
   val undoStack: List<TodoHistorySnapshot> = emptyList(),
@@ -96,6 +227,7 @@ object TodoListWidgets {
   const val ITEM_CLICK_ACTION_COMPLETE = "complete"
   const val ITEM_CLICK_ACTION_OPEN = "open"
 
+  const val KEY_WIDGET_CONFIG_PREFIX = "todo_widget_config_"
   const val KEY_WIDGET_UNDO_STACK_JSON = "todo_widget_undo_stack_json"
   const val KEY_WIDGET_REDO_STACK_JSON = "todo_widget_redo_stack_json"
   const val KEY_WIDGET_LAST_UNDO_JSON = "todo_widget_last_undo_json"
@@ -103,6 +235,8 @@ object TodoListWidgets {
 
   const val WIDGET_CORNER_RADIUS_DP = 16f
 
+  private const val WIDGET_REQUEST_CODE_NAMESPACE = 0x0500_0000
+  private const val SLOT_OPEN_TODO = 0
   private const val REQUEST_CODE_OPEN_TODO = 3100
   private const val REQUEST_CODE_ITEM_TEMPLATE = 3101
   private const val REQUEST_CODE_UNDO = 3102
@@ -110,11 +244,90 @@ object TodoListWidgets {
   private const val REQUEST_CODE_FAB_ADD_TASK = 3104
   private const val REQUEST_CODE_FAB_SCHEDULE = 3105
 
+  internal fun widgetRequestCode(appWidgetId: Int, actionSlot: Int): Int {
+    return WIDGET_REQUEST_CODE_NAMESPACE + appWidgetId * 16 + (actionSlot and 0x0F)
+  }
+
+  private val inMemoryConfigs = mutableMapOf<Int, TodoWidgetConfig>()
+
   @Volatile
   private var inMemoryUndoStack: List<TodoHistorySnapshot> = emptyList()
 
   @Volatile
   private var inMemoryRedoStack: List<TodoHistorySnapshot> = emptyList()
+
+  /**
+   * Saves the [TodoWidgetConfig] for [appWidgetId].
+   */
+  fun saveWidgetConfig(
+    context: Context?,
+    appWidgetId: Int,
+    config: TodoWidgetConfig,
+  ) {
+    synchronized(inMemoryConfigs) {
+      inMemoryConfigs[appWidgetId] = config
+    }
+    if (context == null) return
+    try {
+      val prefs = context.getSharedPreferences(
+        SharedPreferencesTodoListRepository.PREFS_NAME,
+        Context.MODE_PRIVATE,
+      )
+      prefs.edit()
+        .putString("$KEY_WIDGET_CONFIG_PREFIX$appWidgetId", config.toJson().toString())
+        .apply()
+    } catch (_: Throwable) {}
+  }
+
+  /**
+   * Loads the [TodoWidgetConfig] for [appWidgetId], defaulting to [TodoWidgetFilterMode.ALL].
+   */
+  fun loadWidgetConfig(
+    context: Context?,
+    appWidgetId: Int,
+  ): TodoWidgetConfig {
+    if (context != null) {
+      try {
+        val prefs = context.getSharedPreferences(
+          SharedPreferencesTodoListRepository.PREFS_NAME,
+          Context.MODE_PRIVATE,
+        )
+        val raw = prefs.getString("$KEY_WIDGET_CONFIG_PREFIX$appWidgetId", null)
+        if (!raw.isNullOrBlank()) {
+          val parsed = TodoWidgetConfig.fromJson(JSONObject(raw))
+          synchronized(inMemoryConfigs) {
+            inMemoryConfigs[appWidgetId] = parsed
+          }
+          return parsed
+        }
+      } catch (_: Throwable) {}
+    }
+    return synchronized(inMemoryConfigs) {
+      inMemoryConfigs[appWidgetId] ?: TodoWidgetConfig()
+    }
+  }
+
+  /**
+   * Deletes the stored [TodoWidgetConfig] when a widget instance is removed from the home screen.
+   */
+  fun deleteWidgetConfig(
+    context: Context?,
+    appWidgetId: Int,
+  ) {
+    synchronized(inMemoryConfigs) {
+      inMemoryConfigs.remove(appWidgetId)
+    }
+    if (context == null) return
+    try {
+      val prefs = context.getSharedPreferences(
+        SharedPreferencesTodoListRepository.PREFS_NAME,
+        Context.MODE_PRIVATE,
+      )
+      prefs.edit()
+        .remove("$KEY_WIDGET_CONFIG_PREFIX$appWidgetId")
+        .apply()
+    } catch (_: Throwable) {}
+  }
 
   /**
    * Refreshes all pinned Home Screen AppWidgets across every Toolbox tool whenever theme colors,
@@ -280,15 +493,23 @@ object TodoListWidgets {
   }
 
   /**
-   * Resolves the current [TodoWidgetState] from [repository] (or [SharedPreferencesTodoListRepository]).
+   * Resolves the current [TodoWidgetState] from [repository] (or [SharedPreferencesTodoListRepository])
+   * filtered according to [config] (or the persisted config for [appWidgetId]).
    */
   fun resolveWidgetState(
     context: Context? = null,
+    appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
+    config: TodoWidgetConfig? = null,
     repository: TodoListRepository? = context?.let { SharedPreferencesTodoListRepository(it) },
     nowMillis: Long = System.currentTimeMillis(),
   ): TodoWidgetState {
+    val effectiveConfig = config ?: if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+      loadWidgetConfig(context, appWidgetId)
+    } else {
+      TodoWidgetConfig()
+    }
     val allTasks = repository?.loadTasks().orEmpty()
-    val visibleTasks = TodoListEngine.getMainViewTasks(allTasks, nowMillis)
+    val visibleTasks = effectiveConfig.filterTasks(allTasks)
     val todayKey = getTodayDateKey(nowMillis)
     val completedTodayCount = repository?.getCompletedTodayCount(todayKey) ?: 0
     val taskWord = if (visibleTasks.size == 1) "task" else "tasks"
@@ -298,10 +519,14 @@ object TodoListWidgets {
     val redoStack = loadRedoStack(context)
 
     return TodoWidgetState(
+      config = effectiveConfig,
       visibleTasks = visibleTasks,
       totalVisibleCount = visibleTasks.size,
       completedTodayCount = completedTodayCount,
+      headerTitle = effectiveConfig.headerTitle,
       headerSubtitle = headerSubtitle,
+      emptyStateTitle = effectiveConfig.emptyStateTitle,
+      emptyStateSubtitle = effectiveConfig.emptyStateSubtitle,
       canUndo = undoStack.isNotEmpty(),
       canRedo = redoStack.isNotEmpty(),
       undoStack = undoStack,
@@ -533,9 +758,9 @@ object TodoListWidgets {
   fun buildOpenTodoQuickActionPendingIntent(
     context: Context,
     openSchedule: Boolean,
+    requestCode: Int = if (openSchedule) REQUEST_CODE_FAB_SCHEDULE else REQUEST_CODE_FAB_ADD_TASK,
   ): PendingIntent {
     val intent = createTodoQuickActionIntent(context, openSchedule = openSchedule)
-    val requestCode = if (openSchedule) REQUEST_CODE_FAB_SCHEDULE else REQUEST_CODE_FAB_ADD_TASK
     return PendingIntent.getActivity(
       context,
       requestCode,
@@ -659,7 +884,7 @@ object TodoListWidgets {
   fun buildWidgetRemoteViews(
     context: Context,
     appWidgetId: Int,
-    state: TodoWidgetState = resolveWidgetState(context),
+    state: TodoWidgetState = resolveWidgetState(context, appWidgetId = appWidgetId),
     options: Bundle? = null,
   ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.widget_todo_list)
@@ -698,12 +923,23 @@ object TodoListWidgets {
     views.setImageViewResource(R.id.widget_todo_header_badge_bg, palette.iconButtonBackgroundRes)
     views.setInt(R.id.widget_todo_header_badge_bg, "setColorFilter", palette.primaryContainerArgb)
     views.setInt(R.id.widget_todo_header_badge_icon, "setColorFilter", palette.primaryArgb)
-    views.setTextViewText(R.id.widget_todo_title, "To Do")
+    views.setTextViewText(R.id.widget_todo_title, state.headerTitle)
     views.setTextColor(R.id.widget_todo_title, palette.onSurfaceArgb)
     views.setTextViewText(R.id.widget_todo_subtext, state.headerSubtitle)
     views.setTextColor(R.id.widget_todo_subtext, palette.onSurfaceVariantArgb)
 
-    val openTodoIntent = buildOpenTodoListPendingIntent(context)
+    val openTodoIntent = if (state.config.filterMode == TodoWidgetFilterMode.SCHEDULED) {
+      buildOpenTodoQuickActionPendingIntent(
+        context = context,
+        openSchedule = true,
+        requestCode = widgetRequestCode(appWidgetId, SLOT_OPEN_TODO),
+      )
+    } else {
+      buildOpenTodoListPendingIntent(
+        context = context,
+        requestCode = widgetRequestCode(appWidgetId, SLOT_OPEN_TODO),
+      )
+    }
     views.setOnClickPendingIntent(R.id.widget_todo_header_badge, openTodoIntent)
     views.setOnClickPendingIntent(R.id.widget_todo_header_text_container, openTodoIntent)
     views.setOnClickPendingIntent(R.id.widget_todo_empty_view, openTodoIntent)
@@ -736,7 +972,9 @@ object TodoListWidgets {
     views.setInt(R.id.widget_todo_empty_badge_bg, "setColorFilter", palette.primaryContainerArgb)
     views.setImageViewResource(R.id.widget_todo_empty_badge_icon, palette.taskCheckCheckedIconRes)
     views.setInt(R.id.widget_todo_empty_badge_icon, "setColorFilter", palette.primaryArgb)
+    views.setTextViewText(R.id.widget_todo_empty_title, state.emptyStateTitle)
     views.setTextColor(R.id.widget_todo_empty_title, palette.onSurfaceArgb)
+    views.setTextViewText(R.id.widget_todo_empty_subtitle, state.emptyStateSubtitle)
     views.setTextColor(R.id.widget_todo_empty_subtitle, palette.onSurfaceVariantArgb)
 
     // Scrollable ListView adapter & empty view
@@ -896,7 +1134,7 @@ object TodoListWidgets {
     context: Context,
     appWidgetManager: AppWidgetManager,
     appWidgetIds: IntArray,
-    state: TodoWidgetState = resolveWidgetState(context),
+    state: TodoWidgetState? = null,
   ) {
     for (appWidgetId in appWidgetIds) {
       try {
@@ -905,10 +1143,14 @@ object TodoListWidgets {
         } catch (_: Throwable) {
           null
         }
+        val widgetState = state ?: resolveWidgetState(
+          context = context,
+          appWidgetId = appWidgetId,
+        )
         val views = buildWidgetRemoteViews(
           context = context,
           appWidgetId = appWidgetId,
-          state = state,
+          state = widgetState,
           options = options,
         )
         appWidgetManager.updateAppWidget(appWidgetId, views)
@@ -923,6 +1165,8 @@ object TodoListWidgets {
 
 /**
  * To-Do List Home Screen AppWidget:
+ * - Configurable when placed on the home screen (or reconfigured later) to show **All Tasks**,
+ *   **Unscheduled Tasks**, or **Scheduled Tasks** ([TodoListWidgetConfigureActivity]).
  * - Displays the user's scrollable To-Do task list
  * - Resizable horizontally and vertically within reasonable bounds
  * - No drag-handle or reorder controls; keeps check circles to complete tasks directly
@@ -948,6 +1192,16 @@ class TodoListWidgetProvider : AppWidgetProvider() {
     TodoListWidgets.updateTodoWidgets(context, appWidgetManager, intArrayOf(appWidgetId))
   }
 
+  override fun onDeleted(
+    context: Context,
+    appWidgetIds: IntArray,
+  ) {
+    super.onDeleted(context, appWidgetIds)
+    for (appWidgetId in appWidgetIds) {
+      TodoListWidgets.deleteWidgetConfig(context, appWidgetId)
+    }
+  }
+
   override fun onReceive(context: Context, intent: Intent) {
     super.onReceive(context, intent)
     val action = intent.action ?: return
@@ -962,12 +1216,17 @@ class TodoListWidgetProvider : AppWidgetProvider() {
  */
 class TodoWidgetRemoteViewsService : RemoteViewsService() {
   override fun onGetViewFactory(intent: Intent): RemoteViewsFactory {
-    return TodoWidgetRemoteViewsFactory(applicationContext)
+    val appWidgetId = intent.getIntExtra(
+      AppWidgetManager.EXTRA_APPWIDGET_ID,
+      AppWidgetManager.INVALID_APPWIDGET_ID,
+    )
+    return TodoWidgetRemoteViewsFactory(applicationContext, appWidgetId)
   }
 }
 
 internal class TodoWidgetRemoteViewsFactory(
   private val context: Context,
+  private val appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
 ) : RemoteViewsService.RemoteViewsFactory {
 
   private var tasks: List<TodoItem> = emptyList()
@@ -984,9 +1243,15 @@ internal class TodoWidgetRemoteViewsFactory(
   private fun reloadTasks() {
     try {
       val repo = SharedPreferencesTodoListRepository(context)
-      val now = System.currentTimeMillis()
-      tasks = TodoListEngine.getMainViewTasks(repo.loadTasks(), now)
-      palette = TodoListWidgets.resolveWidgetPalette(context)
+      val config = TodoListWidgets.loadWidgetConfig(context, appWidgetId)
+      val state = TodoListWidgets.resolveWidgetState(
+        context = context,
+        appWidgetId = appWidgetId,
+        config = config,
+        repository = repo,
+      )
+      tasks = state.visibleTasks
+      palette = state.palette
     } catch (_: Throwable) {
       tasks = emptyList()
     }
@@ -1017,4 +1282,324 @@ internal class TodoWidgetRemoteViewsFactory(
   }
 
   override fun hasStableIds(): Boolean = true
+}
+
+/**
+ * Configuration Activity launched by the Android Home Screen launcher when placing or reconfiguring
+ * a [TodoListWidgetProvider] widget, allowing the user to choose between:
+ * - **All Tasks**
+ * - **Unscheduled Tasks**
+ * - **Scheduled Tasks**
+ */
+class TodoListWidgetConfigureActivity : ComponentActivity() {
+
+  private var appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+
+    appWidgetId = intent?.extras?.getInt(
+      AppWidgetManager.EXTRA_APPWIDGET_ID,
+      AppWidgetManager.INVALID_APPWIDGET_ID,
+    ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+
+    // Default result is RESULT_CANCELED in case the user backs out before confirming
+    val cancelResult = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+    setResult(RESULT_CANCELED, cancelResult)
+
+    if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+      finish()
+      return
+    }
+
+    val repository = SharedPreferencesTodoListRepository(this)
+    val initialConfig = TodoListWidgets.loadWidgetConfig(this, appWidgetId)
+
+    enableEdgeToEdge()
+    setContent {
+      val preferencesRepository = rememberNavigationPreferencesRepository()
+      val themeSettings by preferencesRepository.themeSettingsFlow.collectAsState()
+
+      ToolboxTheme(themeSettings = themeSettings) {
+        Surface(
+          modifier = Modifier.fillMaxSize(),
+          color = Color.Black.copy(alpha = 0.45f),
+        ) {
+          TodoListWidgetConfigureDialog(
+            initialConfig = initialConfig,
+            repository = repository,
+            onConfirm = { chosenConfig ->
+              TodoListWidgets.saveWidgetConfig(
+                context = this@TodoListWidgetConfigureActivity,
+                appWidgetId = appWidgetId,
+                config = chosenConfig,
+              )
+              val appWidgetManager = AppWidgetManager.getInstance(this@TodoListWidgetConfigureActivity)
+              TodoListWidgets.updateTodoWidgets(
+                context = this@TodoListWidgetConfigureActivity,
+                appWidgetManager = appWidgetManager,
+                appWidgetIds = intArrayOf(appWidgetId),
+              )
+              val resultValue = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+              setResult(RESULT_OK, resultValue)
+              finish()
+            },
+            onDismiss = {
+              finish()
+            },
+          )
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Material 3 configuration dialog (`28.dp` corner radius, `44.dp` `primaryContainer` circular icon
+ * badge, explanatory subtitle, option cards, and `CircleShape` action buttons per
+ * `DESIGN_LANGUAGE.md` Section 5.2) allowing the user to select **All Tasks**,
+ * **Unscheduled Tasks**, or **Scheduled Tasks** when placing the To Do widget on the home screen.
+ */
+@Composable
+fun TodoListWidgetConfigureDialog(
+  initialConfig: TodoWidgetConfig = TodoWidgetConfig(),
+  repository: TodoListRepository,
+  onConfirm: (TodoWidgetConfig) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val haptic = LocalHapticFeedback.current
+  val allTasks = remember(repository) { repository.loadTasks() }
+  var selectedMode by remember { mutableStateOf(initialConfig.filterMode) }
+
+  val allTasksCount = allTasks.size
+  val unscheduledTasksCount = remember(allTasks) { allTasks.count { !it.isScheduled } }
+  val scheduledTasksCount = remember(allTasks) { allTasks.count { it.isScheduled } }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    shape = RoundedCornerShape(28.dp),
+    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    tonalElevation = 6.dp,
+    modifier = Modifier.testTag("todo_widget_configure_dialog"),
+    title = {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Default.Checklist,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+        Column {
+          Text(
+            text = "Configure To Do Widget",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = "Choose which tasks to display on your Home Screen",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        // 1. All Tasks option
+        TodoWidgetFilterOptionCard(
+          title = "All Tasks",
+          subtitle = if (allTasksCount == 1) {
+            "Show all active tasks (1 task)"
+          } else {
+            "Show all active tasks ($allTasksCount tasks)"
+          },
+          icon = Icons.Default.Checklist,
+          selected = selectedMode == TodoWidgetFilterMode.ALL,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            selectedMode = TodoWidgetFilterMode.ALL
+          },
+          testTag = "todo_widget_option_all",
+        )
+
+        // 2. Unscheduled Tasks option
+        TodoWidgetFilterOptionCard(
+          title = "Unscheduled Tasks",
+          subtitle = if (unscheduledTasksCount == 1) {
+            "Show only unscheduled tasks (1 task)"
+          } else {
+            "Show only unscheduled tasks ($unscheduledTasksCount tasks)"
+          },
+          icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+          selected = selectedMode == TodoWidgetFilterMode.UNSCHEDULED,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            selectedMode = TodoWidgetFilterMode.UNSCHEDULED
+          },
+          testTag = "todo_widget_option_unscheduled",
+        )
+
+        // 3. Scheduled Tasks option
+        TodoWidgetFilterOptionCard(
+          title = "Scheduled Tasks",
+          subtitle = if (scheduledTasksCount == 1) {
+            "Show only scheduled tasks (1 task)"
+          } else {
+            "Show only scheduled tasks ($scheduledTasksCount tasks)"
+          },
+          icon = Icons.Default.Schedule,
+          selected = selectedMode == TodoWidgetFilterMode.SCHEDULED,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            selectedMode = TodoWidgetFilterMode.SCHEDULED
+          },
+          testTag = "todo_widget_option_scheduled",
+        )
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          onConfirm(TodoWidgetConfig(filterMode = selectedMode))
+        },
+        shape = CircleShape,
+        modifier = Modifier.testTag("todo_widget_confirm_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Default.Check,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Add Widget")
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        shape = CircleShape,
+        modifier = Modifier.testTag("todo_widget_cancel_button"),
+      ) {
+        Text("Cancel")
+      }
+    },
+  )
+}
+
+@Composable
+private fun TodoWidgetFilterOptionCard(
+  title: String,
+  subtitle: String,
+  icon: ImageVector,
+  selected: Boolean,
+  onClick: () -> Unit,
+  testTag: String,
+) {
+  val containerColor = if (selected) {
+    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+  } else {
+    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+  }
+  val borderColor = if (selected) {
+    MaterialTheme.colorScheme.primary
+  } else {
+    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+  }
+
+  Card(
+    shape = RoundedCornerShape(14.dp),
+    colors = CardDefaults.cardColors(containerColor = containerColor),
+    border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .clickable(onClick = onClick)
+      .testTag(testTag),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 56.dp)
+        .padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(36.dp)
+          .clip(CircleShape)
+          .background(
+            if (selected) {
+              MaterialTheme.colorScheme.primaryContainer
+            } else {
+              MaterialTheme.colorScheme.surfaceVariant
+            },
+          ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = if (selected) {
+            MaterialTheme.colorScheme.primary
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+          },
+          modifier = Modifier.size(18.dp),
+        )
+      }
+
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.bodyLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      Icon(
+        imageVector = if (selected) {
+          Icons.Default.RadioButtonChecked
+        } else {
+          Icons.Default.RadioButtonUnchecked
+        },
+        contentDescription = null,
+        tint = if (selected) {
+          MaterialTheme.colorScheme.primary
+        } else {
+          MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier.size(20.dp),
+      )
+    }
+  }
 }

@@ -827,6 +827,18 @@
                 android:resource="@xml/music_album_art_widget_info" />
         </receiver>
 
+        <activity
+            android:name=".ui.tools.TodoListWidgetConfigureActivity"
+            android:exported="true"
+            android:icon="@mipmap/ic_tool_todo_list"
+            android:roundIcon="@mipmap/ic_tool_todo_list"
+            android:label="@string/todo_widget_configure_label"
+            android:theme="@style/Theme.Toolbox">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".ui.tools.TodoListWidgetProvider"
             android:exported="true"

@@ -775,11 +775,22 @@ fun TodoListScreen(
   }
 
   fun deleteTask(task: TodoItem) {
+    val now = System.currentTimeMillis()
     val currentSnapshot = TodoHistorySnapshot(tasks, completedTodayCount, completedTasks)
-    val nextSnapshot = TodoListEngine.deleteTask(currentSnapshot, task.id)
+    val nextSnapshot = TodoListEngine.deleteTask(currentSnapshot, task.id, now)
     if (nextSnapshot == currentSnapshot) return
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    duePopupTasks = duePopupTasks.filter { it.id != task.id }
     applySnapshot(nextSnapshot)
+    val rescheduledTask = nextSnapshot.tasks.firstOrNull { it.id == task.id }
+    if (task.isRecurring && rescheduledTask?.scheduledAtMillis != null) {
+      val nextLabel = TodoListEngine.formatScheduleLabel(
+        scheduledAtMillis = rescheduledTask.scheduledAtMillis,
+        scheduledEndMillis = rescheduledTask.scheduledEndMillis,
+        nowMillis = now,
+      )
+      Toast.makeText(context, "Rescheduled for $nextLabel", Toast.LENGTH_SHORT).show()
+    }
   }
 
   fun deleteCompletedTask(task: TodoItem) {
@@ -1617,14 +1628,16 @@ fun TodoListScreen(
 
                 IconButton(
                   onClick = {
+                    val now = System.currentTimeMillis()
                     val currentSnapshot = TodoHistorySnapshot(tasks, completedTodayCount, completedTasks)
                     val nextSnapshot = if (isCompletedTab) {
                       TodoListEngine.deleteCompletedTasks(currentSnapshot, selectedTaskIds)
                     } else {
-                      TodoListEngine.deleteTasks(currentSnapshot, selectedTaskIds)
+                      TodoListEngine.deleteTasks(currentSnapshot, selectedTaskIds, now)
                     }
                     if (nextSnapshot != currentSnapshot) {
                       haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                      duePopupTasks = duePopupTasks.filter { it.id !in selectedTaskIds }
                       applySnapshot(nextSnapshot)
                     }
                     selectedTaskIds = emptySet()
@@ -1800,14 +1813,16 @@ fun TodoListScreen(
                       enabled = hasSelection,
                       onClick = {
                         showOverflowMenu = false
+                        val now = System.currentTimeMillis()
                         val currentSnapshot = TodoHistorySnapshot(tasks, completedTodayCount, completedTasks)
                         val nextSnapshot = if (isCompletedTab) {
                           TodoListEngine.deleteCompletedTasks(currentSnapshot, selectedTaskIds)
                         } else {
-                          TodoListEngine.deleteTasks(currentSnapshot, selectedTaskIds)
+                          TodoListEngine.deleteTasks(currentSnapshot, selectedTaskIds, now)
                         }
                         if (nextSnapshot != currentSnapshot) {
                           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                          duePopupTasks = duePopupTasks.filter { it.id !in selectedTaskIds }
                           applySnapshot(nextSnapshot)
                         }
                         selectedTaskIds = emptySet()

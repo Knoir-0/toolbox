@@ -3,7 +3,8 @@
     <string name="music_widget_album_art_label">Music Player</string>
     <string name="music_widget_album_art_description">Responsive music player that automatically adapts between Mini Bar, Medium Player, Split Deck, and Album Art views as you resize it</string>
     <string name="todo_widget_label">To Do List</string>
-    <string name="todo_widget_description">Scrollable To-Do task list with completion check circles, undo toast, and quick Add Task &amp; Schedule FABs</string>
+    <string name="todo_widget_configure_label">Configure To Do Widget</string>
+    <string name="todo_widget_description">Scrollable To-Do task list filtered by All, Unscheduled, or Scheduled tasks, with completion check circles, undo/redo, and quick Add Task &amp; Schedule FABs</string>
     <string name="notes_widget_label">Notes</string>
     <string name="notes_widget_configure_label">Configure Notes Widget</string>
     <string name="notes_widget_description">Scrollable Notes list filtered by All Notes, Pinned Notes, or a Specific Label, with quick Note &amp; Checklist FABs</string>

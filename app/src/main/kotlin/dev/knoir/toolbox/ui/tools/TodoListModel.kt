@@ -138,11 +138,10 @@ fun flattenTodoSubTasks(
 }
 
 /**
- * Maximum future schedule horizon (24 hours in milliseconds) for a scheduled task to remain visible
- * in the main tasks view. Tasks scheduled further than 24 hours in the future are hidden from the
- * main tasks view and only visible in the scheduled view.
+ * Legacy horizon constant retained for compatibility. Scheduled tasks are only shown in the main
+ * tasks view once they are due (`nowMillis >= scheduledAtMillis`).
  */
-const val MAIN_TASKS_SCHEDULE_HORIZON_MILLIS = 24L * 60L * 60L * 1000L
+const val MAIN_TASKS_SCHEDULE_HORIZON_MILLIS = 0L
 
 /**
  * Supported recurrence units for Google Calendar-style recurring tasks and relative schedule presets.
@@ -821,8 +820,7 @@ data class TodoItem(
 
   fun isVisibleInMainTasksView(
     nowMillis: Long = System.currentTimeMillis(),
-    horizonMillis: Long = MAIN_TASKS_SCHEDULE_HORIZON_MILLIS,
-  ): Boolean = !isScheduledBeyondHorizon(nowMillis, horizonMillis)
+  ): Boolean = scheduledAtMillis == null || isDue(nowMillis)
 
   fun isDue(nowMillis: Long = System.currentTimeMillis()): Boolean =
     scheduledAtMillis != null && nowMillis >= scheduledAtMillis
@@ -1500,8 +1498,11 @@ class TodoHistoryManager(
     return currentSnapshot
   }
 
-  fun deleteTask(taskId: String): TodoHistorySnapshot {
-    val next = TodoListEngine.deleteTask(currentSnapshot, taskId)
+  fun deleteTask(
+    taskId: String,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): TodoHistorySnapshot {
+    val next = TodoListEngine.deleteTask(currentSnapshot, taskId, nowMillis)
     applySnapshot(next)
     return currentSnapshot
   }
@@ -2434,15 +2435,14 @@ object TodoListEngine {
   }
 
   /**
-   * Returns active tasks that should be shown in the main tasks view at [nowMillis],
-   * excluding scheduled tasks that are more than [horizonMillis] (default 24 hours) in the future.
+   * Returns active tasks that should be shown in the main tasks view at [nowMillis]:
+   * all unscheduled tasks plus scheduled tasks that are currently due (`nowMillis >= scheduledAtMillis`).
    */
   fun getMainViewTasks(
     tasks: List<TodoItem>,
     nowMillis: Long = System.currentTimeMillis(),
-    horizonMillis: Long = MAIN_TASKS_SCHEDULE_HORIZON_MILLIS,
   ): List<TodoItem> {
-    return tasks.filter { it.isVisibleInMainTasksView(nowMillis, horizonMillis) }
+    return tasks.filter { it.isVisibleInMainTasksView(nowMillis) }
   }
 
   private fun containsSubTaskQueryRecursive(
@@ -2491,6 +2491,39 @@ object TodoListEngine {
   }
 
   /**
+   * If [task] is recurring and has another occurrence according to its [TodoRecurrenceRule],
+   * returns a copy rescheduled to its next occurrence after [nowMillis] with subtasks reset to
+   * uncompleted and [TodoItem.notifiedAtScheduleMillis] cleared; otherwise returns `null`.
+   */
+  private fun rescheduleRecurringTaskForNextOccurrence(
+    task: TodoItem,
+    nowMillis: Long,
+  ): TodoItem? {
+    val rule = task.recurrenceRule ?: return null
+    val nextCompleted = rule.completedOccurrences + 1
+    val nextStart = rule.nextOccurrenceForTaskCompletion(task, nowMillis)
+    if (!rule.shouldContinueRecurring(nextStart, nextCompleted)) {
+      return null
+    }
+    val duration = if (
+      task.scheduledAtMillis != null &&
+      task.scheduledEndMillis != null &&
+      task.scheduledEndMillis > task.scheduledAtMillis
+    ) {
+      task.scheduledEndMillis - task.scheduledAtMillis
+    } else {
+      null
+    }
+    return task.copy(
+      scheduledAtMillis = nextStart,
+      scheduledEndMillis = duration?.let { nextStart + it },
+      notifiedAtScheduleMillis = null,
+      recurrenceRule = rule.copy(completedOccurrences = nextCompleted),
+      subtasks = setAllSubTasksCompletedRecursive(task.subtasks, false),
+    )
+  }
+
+  /**
    * Completes an active task by [taskId].
    * - Non-recurring tasks move from [TodoHistorySnapshot.tasks] to [TodoHistorySnapshot.completedTasks].
    * - Recurring tasks ([TodoItem.recurrenceRule] != null) automatically reschedule themselves for
@@ -2504,38 +2537,18 @@ object TodoListEngine {
     nowMillis: Long = System.currentTimeMillis(),
   ): TodoHistorySnapshot {
     val task = snapshot.tasks.firstOrNull { it.id == taskId } ?: return snapshot
-    val rule = task.recurrenceRule
-    if (rule != null) {
-      val nextCompleted = rule.completedOccurrences + 1
-      val nextStart = rule.nextOccurrenceForTaskCompletion(task, nowMillis)
-      if (rule.shouldContinueRecurring(nextStart, nextCompleted)) {
-        val duration = if (
-          task.scheduledAtMillis != null &&
-          task.scheduledEndMillis != null &&
-          task.scheduledEndMillis > task.scheduledAtMillis
-        ) {
-          task.scheduledEndMillis - task.scheduledAtMillis
-        } else {
-          null
-        }
-        val rescheduledTask = task.copy(
-          scheduledAtMillis = nextStart,
-          scheduledEndMillis = duration?.let { nextStart + it },
-          notifiedAtScheduleMillis = null,
-          recurrenceRule = rule.copy(completedOccurrences = nextCompleted),
-          subtasks = setAllSubTasksCompletedRecursive(task.subtasks, false),
-        )
-        val completedOccurrence = task.copy(
-          id = "${task.id}_completed_$nowMillis",
-          isSubtasksCollapsed = true,
-          subtasks = setAllSubTasksCompletedRecursive(task.subtasks, true),
-        )
-        return snapshot.copy(
-          tasks = snapshot.tasks.map { if (it.id == taskId) rescheduledTask else it },
-          completedToday = snapshot.completedToday + 1,
-          completedTasks = listOf(completedOccurrence) + snapshot.completedTasks,
-        )
-      }
+    val rescheduledTask = rescheduleRecurringTaskForNextOccurrence(task, nowMillis)
+    if (rescheduledTask != null) {
+      val completedOccurrence = task.copy(
+        id = "${task.id}_completed_$nowMillis",
+        isSubtasksCollapsed = true,
+        subtasks = setAllSubTasksCompletedRecursive(task.subtasks, true),
+      )
+      return snapshot.copy(
+        tasks = snapshot.tasks.map { if (it.id == taskId) rescheduledTask else it },
+        completedToday = snapshot.completedToday + 1,
+        completedTasks = listOf(completedOccurrence) + snapshot.completedTasks,
+      )
     }
 
     val updatedTasks = snapshot.tasks.filter { it.id != taskId }
@@ -2567,33 +2580,7 @@ object TodoListEngine {
       if (task.id !in taskIds) {
         task
       } else {
-        val rule = task.recurrenceRule
-        if (rule != null) {
-          val nextCompleted = rule.completedOccurrences + 1
-          val nextStart = rule.nextOccurrenceForTaskCompletion(task, nowMillis)
-          if (rule.shouldContinueRecurring(nextStart, nextCompleted)) {
-            val duration = if (
-              task.scheduledAtMillis != null &&
-              task.scheduledEndMillis != null &&
-              task.scheduledEndMillis > task.scheduledAtMillis
-            ) {
-              task.scheduledEndMillis - task.scheduledAtMillis
-            } else {
-              null
-            }
-            task.copy(
-              scheduledAtMillis = nextStart,
-              scheduledEndMillis = duration?.let { nextStart + it },
-              notifiedAtScheduleMillis = null,
-              recurrenceRule = rule.copy(completedOccurrences = nextCompleted),
-              subtasks = setAllSubTasksCompletedRecursive(task.subtasks, false),
-            )
-          } else {
-            null
-          }
-        } else {
-          null
-        }
+        rescheduleRecurringTaskForNextOccurrence(task, nowMillis)
       }
     }
 
@@ -2618,9 +2605,21 @@ object TodoListEngine {
 
   /**
    * Deletes an active task by [taskId] from [TodoHistorySnapshot.tasks].
+   * If the task is recurring ([TodoItem.recurrenceRule] != null) and has a next occurrence,
+   * it reschedules itself to its next recurrence instead of being removed (without marking it completed).
    */
-  fun deleteTask(snapshot: TodoHistorySnapshot, taskId: String): TodoHistorySnapshot {
-    if (snapshot.tasks.none { it.id == taskId }) return snapshot
+  fun deleteTask(
+    snapshot: TodoHistorySnapshot,
+    taskId: String,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): TodoHistorySnapshot {
+    val task = snapshot.tasks.firstOrNull { it.id == taskId } ?: return snapshot
+    val rescheduledTask = rescheduleRecurringTaskForNextOccurrence(task, nowMillis)
+    if (rescheduledTask != null) {
+      return snapshot.copy(
+        tasks = snapshot.tasks.map { if (it.id == taskId) rescheduledTask else it },
+      )
+    }
     return snapshot.copy(
       tasks = snapshot.tasks.filter { it.id != taskId },
     )
@@ -2628,11 +2627,24 @@ object TodoListEngine {
 
   /**
    * Deletes multiple active tasks by [taskIds].
+   * Recurring tasks automatically reschedule to their next occurrence at [nowMillis] unless their
+   * configured end date or maximum occurrence count has been reached (without marking them completed).
    */
-  fun deleteTasks(snapshot: TodoHistorySnapshot, taskIds: Set<String>): TodoHistorySnapshot {
+  fun deleteTasks(
+    snapshot: TodoHistorySnapshot,
+    taskIds: Set<String>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): TodoHistorySnapshot {
     if (snapshot.tasks.none { it.id in taskIds }) return snapshot
+    val updatedTasks = snapshot.tasks.mapNotNull { task ->
+      if (task.id !in taskIds) {
+        task
+      } else {
+        rescheduleRecurringTaskForNextOccurrence(task, nowMillis)
+      }
+    }
     return snapshot.copy(
-      tasks = snapshot.tasks.filterNot { it.id in taskIds },
+      tasks = updatedTasks,
     )
   }
 
