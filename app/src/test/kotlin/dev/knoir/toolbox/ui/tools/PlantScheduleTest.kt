@@ -4,6 +4,8 @@ import junit.framework.TestCase.assertEquals
 import junit.framework.TestCase.assertFalse
 import junit.framework.TestCase.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 class PlantScheduleTest {
 
@@ -351,5 +353,70 @@ class PlantScheduleTest {
     )
     assertFalse(plantingIdMay == plantingIdJune)
     assertFalse(plantingIdMay == harvestIdMay)
+  }
+
+  @Test
+  fun plantScheduleWidget_autoFocusesCurrentMonthAcrossDayAndMonthRollovers() {
+    PlantScheduleWidgets.clearInMemoryMonthForTesting()
+    val tz = TimeZone.getTimeZone("UTC")
+    fun calendarAt(year: Int, month: Int, day: Int, hour: Int = 9, minute: Int = 0): Calendar =
+      Calendar.getInstance(tz).apply {
+        set(year, month - 1, day, hour, minute, 0)
+        set(Calendar.MILLISECOND, 0)
+      }
+
+    val repo = InMemoryPlantScheduleRepository()
+
+    // 1. On November 30, defaults to November
+    val nov30 = calendarAt(2026, 11, 30, 14, 30)
+    val initialNovState = PlantScheduleWidgets.resolveWidgetState(
+      context = null,
+      repository = repo,
+      calendar = nov30,
+    )
+    assertEquals(CalendarMonth.NOVEMBER, initialNovState.month)
+    assertEquals(11, initialNovState.monthNumber)
+
+    // 2. Manual stepping on Nov 30 preserves the temporary override for the rest of Nov 30
+    assertEquals(10, PlantScheduleWidgets.stepSelectedMonth(null, delta = -1, calendar = nov30))
+    val nov30Evening = calendarAt(2026, 11, 30, 21, 0)
+    assertEquals(
+      10,
+      PlantScheduleWidgets.loadSelectedMonth(context = null, calendar = nov30Evening),
+    )
+
+    // 3. When November rolls over to December 1, stale override expires and widget focuses December
+    val dec1 = calendarAt(2026, 12, 1, 0, 1)
+    val dec1State = PlantScheduleWidgets.resolveWidgetState(
+      context = null,
+      repository = repo,
+      calendar = dec1,
+    )
+    assertEquals(CalendarMonth.DECEMBER, dec1State.month)
+    assertEquals(12, dec1State.monthNumber)
+
+    // 4. Even if the user stepped back to November on Nov 30, Dec 1 still focuses December
+    PlantScheduleWidgets.saveSelectedMonth(null, 10, calendar = nov30)
+    PlantScheduleWidgets.stepSelectedMonth(null, delta = 1, calendar = nov30) // back to Nov (11)
+    assertEquals(12, PlantScheduleWidgets.loadSelectedMonth(context = null, calendar = dec1))
+
+    // 5. Peeking at March on Dec 5 snaps back to December on Dec 6
+    val dec5 = calendarAt(2026, 12, 5, 16, 0)
+    PlantScheduleWidgets.saveSelectedMonth(null, 3, calendar = dec5)
+    assertEquals(3, PlantScheduleWidgets.loadSelectedMonth(context = null, calendar = dec5))
+    val dec6 = calendarAt(2026, 12, 6, 8, 0)
+    assertEquals(12, PlantScheduleWidgets.loadSelectedMonth(context = null, calendar = dec6))
+
+    // 6. Midnight boundary helper advances cleanly across month-end and year-end
+    assertEquals(
+      calendarAt(2026, 12, 1, 0, 0).timeInMillis,
+      CalendarMonth.nextDayMidnightMillis(nov30.timeInMillis, tz),
+    )
+    assertEquals(
+      calendarAt(2027, 1, 1, 0, 0).timeInMillis,
+      CalendarMonth.nextDayMidnightMillis(calendarAt(2026, 12, 31, 23, 59).timeInMillis, tz),
+    )
+
+    PlantScheduleWidgets.clearInMemoryMonthForTesting()
   }
 }

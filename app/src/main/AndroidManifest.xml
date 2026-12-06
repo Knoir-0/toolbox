@@ -936,6 +936,12 @@
                 <action android:name="dev.knoir.toolbox.plants.ACTION_WIDGET_PREV_MONTH" />
                 <action android:name="dev.knoir.toolbox.plants.ACTION_WIDGET_NEXT_MONTH" />
                 <action android:name="dev.knoir.toolbox.plants.ACTION_WIDGET_SET_MONTH" />
+                <action android:name="dev.knoir.toolbox.plants.ACTION_WIDGET_MONTH_BOUNDARY" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

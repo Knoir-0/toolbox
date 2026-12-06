@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.TimeZone
 import java.util.UUID
 
 /**
@@ -42,8 +43,38 @@ enum class CalendarMonth(
       return entries.firstOrNull { it.number == monthNumber } ?: JANUARY
     }
 
-    fun currentMonthNumber(): Int {
-      return Calendar.getInstance().get(Calendar.MONTH) + 1
+    fun currentMonthNumber(calendar: Calendar = Calendar.getInstance()): Int {
+      return calendar.get(Calendar.MONTH) + 1
+    }
+
+    /**
+     * Returns a calendar-day key (`YYYY-M-D`) used to scope temporary widget month browsing so
+     * manual `<` / `>` overrides automatically expire at midnight and on every month rollover.
+     */
+    fun currentDaySlotKey(calendar: Calendar = Calendar.getInstance()): String {
+      val year = calendar.get(Calendar.YEAR)
+      val month = calendar.get(Calendar.MONTH) + 1
+      val day = calendar.get(Calendar.DAY_OF_MONTH)
+      return "$year-$month-$day"
+    }
+
+    /**
+     * Returns the epoch timestamp of the next local midnight (`00:00:00.000` of the following day)
+     * in [timeZone] strictly after [nowMillis].
+     */
+    fun nextDayMidnightMillis(
+      nowMillis: Long = System.currentTimeMillis(),
+      timeZone: TimeZone = TimeZone.getDefault(),
+    ): Long {
+      val cal = Calendar.getInstance(timeZone).apply {
+        timeInMillis = nowMillis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+        add(Calendar.DAY_OF_MONTH, 1)
+      }
+      return cal.timeInMillis
     }
   }
 }

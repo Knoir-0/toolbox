@@ -284,7 +284,7 @@ fun FilesScreen(
     if (isInspection) File("/storage/emulated/0/Samples") else FileManagerEngine.getSamplesDirectory(context)
   }
 
-  // Discovered storage volumes (Primary root + Samples folder + any connected external storage devices,
+  // Discovered storage volumes (Primary root + any connected external storage devices + Samples folder last,
   // or the scoped root folder when opened with a custom rootDirectory such as a home screen folder shortcut)
   val storageVolumes = remember(storageRevision, isInspection, userRoot, samplesRoot, hasCustomRoot) {
     if (hasCustomRoot) {
@@ -307,24 +307,26 @@ fun FilesScreen(
           isRemovable = false,
         ),
         StorageVolumeInfo(
-          id = FileManagerEngine.SAMPLES_VOLUME_ID,
-          name = FileManagerEngine.SAMPLES_FOLDER_NAME,
-          file = samplesRoot,
-          isPrimary = false,
-          isRemovable = false,
-        ),
-        StorageVolumeInfo(
           id = "sdcard_mock",
           name = "SD Card",
           file = File("/storage/1234-5678"),
           isPrimary = false,
           isRemovable = true,
         ),
+        StorageVolumeInfo(
+          id = FileManagerEngine.SAMPLES_VOLUME_ID,
+          name = FileManagerEngine.SAMPLES_FOLDER_NAME,
+          file = samplesRoot,
+          isPrimary = false,
+          isRemovable = false,
+        ),
       )
     } else {
-      FileManagerEngine.getStorageVolumes(context).map { vol ->
-        if (vol.isPrimary) vol.copy(file = userRoot) else vol
-      }
+      FileManagerEngine.orderStorageVolumes(
+        FileManagerEngine.getStorageVolumes(context).map { vol ->
+          if (vol.isPrimary) vol.copy(file = userRoot) else vol
+        }
+      )
     }
   }
 
@@ -4397,13 +4399,19 @@ internal fun MoveDestinationFullScreenView(
   }
 
   val quickFolders = remember(rootDir, storageVolumes) {
+    val (samplesVolumes, deviceVolumes) = storageVolumes.partition {
+      it.id == FileManagerEngine.SAMPLES_VOLUME_ID
+    }
     buildList {
-      for (vol in storageVolumes) {
+      for (vol in deviceVolumes) {
         add(vol.name to vol.file)
       }
       add("Download" to File(rootDir, "Download"))
       add("Documents" to File(rootDir, "Documents"))
       add("Pictures" to File(rootDir, "Pictures"))
+      for (vol in samplesVolumes) {
+        add(vol.name to vol.file)
+      }
     }.distinctBy { it.second.absolutePath }
   }
 

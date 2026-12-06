@@ -273,11 +273,47 @@ class FileManagerEngineTest {
     assertTrue(primary.isPrimary)
     assertFalse(primary.isRemovable)
 
-    val samples = volumes[1]
+    val samples = volumes.last()
     assertEquals(FileManagerEngine.SAMPLES_VOLUME_ID, samples.id)
     assertEquals(FileManagerEngine.SAMPLES_FOLDER_NAME, samples.name)
     assertFalse(samples.isPrimary)
     assertFalse(samples.isRemovable)
+  }
+
+  @Test
+  fun orderStorageVolumes_alwaysPlacesSamplesLastAfterAllStorageDevices() {
+    val primary = StorageVolumeInfo(
+      id = "primary_root",
+      name = "Home",
+      file = File("/storage/emulated/0"),
+      isPrimary = true,
+      isRemovable = false,
+    )
+    val samples = StorageVolumeInfo(
+      id = FileManagerEngine.SAMPLES_VOLUME_ID,
+      name = FileManagerEngine.SAMPLES_FOLDER_NAME,
+      file = File("/data/user/0/dev.knoir.toolbox/files/Samples"),
+      isPrimary = false,
+      isRemovable = false,
+    )
+    val sdCard = StorageVolumeInfo(
+      id = "/storage/1234-5678",
+      name = "SD Card",
+      file = File("/storage/1234-5678"),
+      isPrimary = false,
+      isRemovable = true,
+    )
+    val usbDrive = StorageVolumeInfo(
+      id = "/storage/ABCD-EF01",
+      name = "USB Drive",
+      file = File("/storage/ABCD-EF01"),
+      isPrimary = false,
+      isRemovable = true,
+    )
+
+    val ordered = FileManagerEngine.orderStorageVolumes(listOf(primary, samples, sdCard, usbDrive))
+    assertEquals(listOf(primary, sdCard, usbDrive, samples), ordered)
+    assertEquals(FileManagerEngine.SAMPLES_VOLUME_ID, ordered.last().id)
   }
 
   @Test

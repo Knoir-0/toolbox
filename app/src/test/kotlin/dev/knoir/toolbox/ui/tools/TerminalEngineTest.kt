@@ -1,6 +1,8 @@
 package dev.knoir.toolbox.ui.tools
 
 import dev.knoir.toolbox.ui.main.Tool
+import java.io.File
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -387,5 +389,88 @@ class TerminalEngineTest {
     val conn = client.testConnection("192.168.1.42", 41234)
     assertTrue(conn.isSuccess)
     assertEquals(listOf("192.168.1.42:41234", "127.0.0.1:41234"), attemptedTargets)
+  }
+
+  @Test
+  fun invokesAdbCommand_detectsCommandPositionAndIgnoresLiteralArguments() {
+    // Positive cases: adb in command position or inspected via prefix builtins
+    assertTrue(TerminalController.invokesAdbCommand("adb"))
+    assertTrue(TerminalController.invokesAdbCommand("adb devices"))
+    assertTrue(TerminalController.invokesAdbCommand("adb shell pm list packages"))
+    assertTrue(TerminalController.invokesAdbCommand("adb -s 127.0.0.1:41234 shell id"))
+    assertTrue(TerminalController.invokesAdbCommand("adb devices | grep 127"))
+    assertTrue(TerminalController.invokesAdbCommand("ANDROID_SERIAL=127.0.0.1:41234 adb shell id"))
+    assertTrue(TerminalController.invokesAdbCommand("echo hi && adb version"))
+    assertTrue(TerminalController.invokesAdbCommand("which adb"))
+    assertTrue(TerminalController.invokesAdbCommand("command -v adb"))
+    assertTrue(TerminalController.invokesAdbCommand("type adb"))
+    assertTrue(TerminalController.invokesAdbCommand("echo $(adb version)"))
+    assertTrue(TerminalController.invokesAdbCommand("echo \"v=$(adb version)\""))
+
+    // Negative cases: adb only appears as data/argument or substring
+    assertFalse(TerminalController.invokesAdbCommand("id"))
+    assertFalse(TerminalController.invokesAdbCommand("pm list packages"))
+    assertFalse(TerminalController.invokesAdbCommand("echo adb"))
+    assertFalse(TerminalController.invokesAdbCommand("echo 'adb devices'"))
+    assertFalse(TerminalController.invokesAdbCommand("echo '\$(adb version)'"))
+    assertFalse(TerminalController.invokesAdbCommand("getprop | grep adb"))
+    assertFalse(TerminalController.invokesAdbCommand("settings get global adb_enabled"))
+    assertFalse(TerminalController.invokesAdbCommand("which sh"))
+    assertFalse(TerminalController.invokesAdbCommand("command -v ls && echo adb"))
+    assertFalse(TerminalController.invokesAdbCommand("adb_tool --help"))
+    assertFalse(TerminalController.invokesAdbCommand("myadb devices"))
+  }
+
+  @Test
+  fun terminalController_runsBundledAdbInBothLocalShellAndWirelessAdbModes() = runBlocking {
+    val mockAdb = File.createTempFile("mock_libadb_", ".sh").apply {
+      writeText(
+        """
+        #!/bin/sh
+        printf 'MOCK_ADB port=%s args=%s\n' "${'$'}ANDROID_ADB_SERVER_PORT" "${'$'}*"
+        """.trimIndent(),
+      )
+      setExecutable(true)
+      deleteOnExit()
+    }
+
+    val controller = TerminalController(
+      context = null,
+      adbBinaryResolver = { mockAdb },
+    )
+    try {
+      // 1. Local Shell mode: `adb devices` and `which adb`
+      val localRes = controller.executeLocalShellCommandBlocking("adb devices")
+      assertEquals(0, localRes.exitCode)
+      assertEquals("MOCK_ADB port=${BundledAdbBinary.ADB_SERVER_PORT} args=devices", localRes.stdout)
+
+      val whichRes = controller.executeLocalShellCommandBlocking("which adb")
+      assertEquals(0, whichRes.exitCode)
+      assertEquals(mockAdb.absolutePath, whichRes.stdout)
+
+      // 2. Wireless ADB mode: `adb devices | grep MOCK_ADB` routes to local bundled adb instead of adbd shell
+      controller.selectBackendMode(TerminalBackendMode.WIRELESS_ADB)
+      controller.executeCommand("adb devices | grep MOCK_ADB")
+      val deadline = System.currentTimeMillis() + 5_000L
+      while (System.currentTimeMillis() < deadline) {
+        val hasStdout = controller.outputEntries.value.any {
+          it.kind == TerminalLineKind.STDOUT && it.rawText.contains("MOCK_ADB")
+        }
+        if (hasStdout && !controller.isRunning.value) break
+        delay(25)
+      }
+
+      val stdoutEntry = controller.outputEntries.value.lastOrNull { it.kind == TerminalLineKind.STDOUT }
+      assertNotNull("Expected STDOUT from bundled adb in Wireless ADB mode", stdoutEntry)
+      assertEquals(
+        "MOCK_ADB port=${BundledAdbBinary.ADB_SERVER_PORT} args=devices",
+        stdoutEntry!!.rawText,
+      )
+      assertEquals(TerminalBackendMode.WIRELESS_ADB, stdoutEntry.backendMode)
+      assertEquals(0, stdoutEntry.exitCode)
+    } finally {
+      controller.dispose()
+      mockAdb.delete()
+    }
   }
 }

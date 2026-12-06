@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -79,8 +80,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -88,8 +87,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +103,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -198,7 +196,7 @@ fun TerminalScreen(
   // Full-screen drill-down & dialog states
   var showAdbSetupScreen by rememberSaveable { mutableStateOf(false) }
   var showFontSizeDialog by rememberSaveable { mutableStateOf(false) }
-  var showAddCustomCommandDialog by rememberSaveable { mutableStateOf(false) }
+  var showAddCustomCommandScreen by rememberSaveable { mutableStateOf(false) }
 
   val listState = rememberLazyListState()
   val commandFocusRequester = remember { FocusRequester() }
@@ -224,7 +222,7 @@ fun TerminalScreen(
     keyboardController?.hide()
   }
 
-  BackHandler(enabled = isSearchActive && !showAdbSetupScreen) {
+  BackHandler(enabled = isSearchActive && !showAdbSetupScreen && !showAddCustomCommandScreen) {
     closeSearch()
   }
 
@@ -322,11 +320,28 @@ fun TerminalScreen(
       onDismiss = { showAdbSetupScreen = false },
       modifier = modifier,
     )
+  } else if (showAddCustomCommandScreen) {
+    SaveCustomCommandFullScreenView(
+      initialCommand = commandInput.text.trim(),
+      initialRequiresAdb = backendMode == TerminalBackendMode.WIRELESS_ADB,
+      onConfirm = { title, cmd, desc, requiresAdb ->
+        controller.saveCustomCommand(
+          title = title,
+          command = cmd,
+          description = desc,
+          requiresAdbPrivilege = requiresAdb,
+        )
+        showAddCustomCommandScreen = false
+      },
+      onDismiss = { showAddCustomCommandScreen = false },
+      modifier = modifier,
+    )
   } else {
   Column(
     modifier = modifier
       .fillMaxSize()
       .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
       .testTag("terminal_screen"),
   ) {
     // 1. Fixed 68.dp ToolboxTopBar (DESIGN_LANGUAGE.md Section 5.1 & 5.7)
@@ -443,18 +458,16 @@ fun TerminalScreen(
     ToolboxPillNavigationBar(
       floatingButtonsCount = 1,
       floatingControls = {
-        val hexagonEnabled = currentHexagonIconButtons()
         Surface(
           onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            showAddCustomCommandDialog = true
+            showAddCustomCommandScreen = true
           },
-          shape = if (hexagonEnabled) HorizontalHexagonShape else CircleShape,
-          color = MaterialTheme.colorScheme.primaryContainer,
-          contentColor = MaterialTheme.colorScheme.primary,
+          shape = CircleShape,
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
           tonalElevation = 3.dp,
           shadowElevation = 4.dp,
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
           modifier = Modifier
             .size(34.dp)
             .testTag("action_add_custom_command"),
@@ -463,6 +476,7 @@ fun TerminalScreen(
             Icon(
               imageVector = Icons.Default.Add,
               contentDescription = "Save Custom Command",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.size(18.dp),
             )
           }
@@ -596,10 +610,10 @@ fun TerminalScreen(
         exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(180)) +
           fadeOut(animationSpec = tween(180)),
       ) {
-        Surface(
-          color = MaterialTheme.colorScheme.background.copy(alpha = 0.98f),
+        Box(
           modifier = Modifier
             .fillMaxSize()
+            .toolboxScreenBackground(MaterialTheme.colorScheme.background)
             .testTag("terminal_search_overlay"),
         ) {
           Column(modifier = Modifier.fillMaxSize()) {
@@ -651,33 +665,11 @@ fun TerminalScreen(
               ) {
                 if (pagePresets.isEmpty()) {
                   item {
-                    Card(
-                      shape = RoundedCornerShape(14.dp),
-                      colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                      ),
-                      modifier = Modifier.fillMaxWidth(),
-                    ) {
-                      Column(
-                        modifier = Modifier
-                          .fillMaxWidth()
-                          .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                      ) {
-                        Text(
-                          text = "No matching shell commands",
-                          style = MaterialTheme.typography.bodyLarge,
-                          fontWeight = FontWeight.SemiBold,
-                          color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                          text = "Try searching for logcat, dumpsys, getprop, ip, df, or save a custom command.",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                      }
-                    }
+                    ToolboxEmptyState(
+                      icon = Icons.Default.Terminal,
+                      title = "No matching shell commands",
+                      subtitle = "Try searching for logcat, dumpsys, getprop, ip, df, or save a custom command.",
+                    )
                   }
                 } else {
                   items(
@@ -723,301 +715,299 @@ fun TerminalScreen(
       }
     }
 
-    // 5. Tactile Extra Keys Row + Docked Command Input Bar
-    Surface(
-      color = MaterialTheme.colorScheme.surfaceContainer,
-      tonalElevation = 3.dp,
-      modifier = Modifier.fillMaxWidth(),
+    // 5. Tactile Extra Keys Row + Floating 28.dp Command Pill Bar (matching TodoListScreen / NotesScreen)
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(top = 4.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Column(
+      // Extra Keys Row (CTRL+C, TAB, UP, DOWN, CLS, |, >, &&, /, -, ~, $)
+      Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(top = 6.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = 14.dp)
+          .testTag("terminal_extra_keys_row"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        // Extra Keys Row (CTRL+C, TAB, UP, DOWN, CLS, |, >, &&, /, -, ~, $)
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp)
-            .testTag("terminal_extra_keys_row"),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          val hexagonEnabled = currentHexagonIconButtons()
-          TerminalExtraKey.entries.forEach { key ->
-            val isCtrlC = key == TerminalExtraKey.CTRL_C
-            val isCompactKey = key.label.length <= 2
-            Surface(
-              onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                when (key) {
-                  TerminalExtraKey.CTRL_C -> controller.cancelRunningCommand()
-                  TerminalExtraKey.CLEAR -> controller.clearScrollback()
-                  TerminalExtraKey.TAB -> {
-                    val completed = controller.autocompleteInput(commandInput.text)
-                    commandInput = TextFieldValue(
-                      text = completed,
-                      selection = TextRange(completed.length),
-                    )
+        val hexagonEnabled = currentHexagonIconButtons()
+        TerminalExtraKey.entries.forEach { key ->
+          val isCtrlC = key == TerminalExtraKey.CTRL_C
+          val isCompactKey = key.label.length <= 2
+          Surface(
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              when (key) {
+                TerminalExtraKey.CTRL_C -> controller.cancelRunningCommand()
+                TerminalExtraKey.CLEAR -> controller.clearScrollback()
+                TerminalExtraKey.TAB -> {
+                  val completed = controller.autocompleteInput(commandInput.text)
+                  commandInput = TextFieldValue(
+                    text = completed,
+                    selection = TextRange(completed.length),
+                  )
+                }
+                TerminalExtraKey.UP -> {
+                  if (commandHistory.isNotEmpty()) {
+                    val nextIdx = if (historyCursor < 0) {
+                      commandHistory.lastIndex
+                    } else {
+                      (historyCursor - 1).coerceAtLeast(0)
+                    }
+                    historyCursor = nextIdx
+                    val cmd = commandHistory[nextIdx]
+                    commandInput = TextFieldValue(cmd, TextRange(cmd.length))
                   }
-                  TerminalExtraKey.UP -> {
-                    if (commandHistory.isNotEmpty()) {
-                      val nextIdx = if (historyCursor < 0) {
-                        commandHistory.lastIndex
-                      } else {
-                        (historyCursor - 1).coerceAtLeast(0)
-                      }
+                }
+                TerminalExtraKey.DOWN -> {
+                  if (commandHistory.isNotEmpty() && historyCursor >= 0) {
+                    val nextIdx = historyCursor + 1
+                    if (nextIdx <= commandHistory.lastIndex) {
                       historyCursor = nextIdx
                       val cmd = commandHistory[nextIdx]
                       commandInput = TextFieldValue(cmd, TextRange(cmd.length))
+                    } else {
+                      historyCursor = -1
+                      commandInput = TextFieldValue("")
                     }
-                  }
-                  TerminalExtraKey.DOWN -> {
-                    if (commandHistory.isNotEmpty() && historyCursor >= 0) {
-                      val nextIdx = historyCursor + 1
-                      if (nextIdx <= commandHistory.lastIndex) {
-                        historyCursor = nextIdx
-                        val cmd = commandHistory[nextIdx]
-                        commandInput = TextFieldValue(cmd, TextRange(cmd.length))
-                      } else {
-                        historyCursor = -1
-                        commandInput = TextFieldValue("")
-                      }
-                    }
-                  }
-                  else -> {
-                    val insert = key.insertText ?: ""
-                    val cur = commandInput.text
-                    val selStart = commandInput.selection.min.coerceIn(0, cur.length)
-                    val selEnd = commandInput.selection.max.coerceIn(0, cur.length)
-                    val updated = cur.substring(0, selStart) + insert + cur.substring(selEnd)
-                    val newCursor = selStart + insert.length
-                    commandInput = TextFieldValue(
-                      text = updated,
-                      selection = TextRange(newCursor),
-                    )
                   }
                 }
-              },
-              shape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(20.dp),
-              color = if (isCtrlC && isRunning) {
-                MaterialTheme.colorScheme.errorContainer
-              } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-              },
-              contentColor = if (isCtrlC && isRunning) {
-                MaterialTheme.colorScheme.onErrorContainer
-              } else {
-                MaterialTheme.colorScheme.onSurface
-              },
-              border = BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-              ),
-              modifier = Modifier
-                .height(32.dp)
-                .widthIn(min = if (isCompactKey) 42.dp else 48.dp)
-                .testTag("extra_key_${key.name}"),
-            ) {
-              Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(horizontal = if (isCompactKey) 14.dp else 11.dp),
-              ) {
-                Text(
-                  text = key.label,
-                  style = MaterialTheme.typography.labelSmall,
-                  fontFamily = FontFamily.Monospace,
-                  fontWeight = FontWeight.Bold,
-                )
+                else -> {
+                  val insert = key.insertText ?: ""
+                  val cur = commandInput.text
+                  val selStart = commandInput.selection.min.coerceIn(0, cur.length)
+                  val selEnd = commandInput.selection.max.coerceIn(0, cur.length)
+                  val updated = cur.substring(0, selStart) + insert + cur.substring(selEnd)
+                  val newCursor = selStart + insert.length
+                  commandInput = TextFieldValue(
+                    text = updated,
+                    selection = TextRange(newCursor),
+                  )
+                }
               }
-            }
-          }
-        }
-
-        // Command Input Pill Bar (RoundedCornerShape(28.dp) or HorizontalHexagonShape)
-        val hexagonEnabled = currentHexagonIconButtons()
-        val inputShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(28.dp)
-
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Surface(
-            shape = inputShape,
-            color = MaterialTheme.colorScheme.surface,
+            },
+            shape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(20.dp),
+            color = if (isCtrlC && isRunning) {
+              MaterialTheme.colorScheme.errorContainer
+            } else {
+              MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            },
+            contentColor = if (isCtrlC && isRunning) {
+              MaterialTheme.colorScheme.onErrorContainer
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            },
             border = BorderStroke(
               1.dp,
-              MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+              MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
             ),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+              .height(32.dp)
+              .widthIn(min = if (isCompactKey) 40.dp else 46.dp)
+              .testTag("extra_key_${key.name}"),
           ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(horizontal = if (isCompactKey) 12.dp else 11.dp),
             ) {
-              // Active backend prompt indicator ($ for Local Shell, # for Wireless ADB)
-              Box(
-                modifier = Modifier
-                  .size(26.dp)
-                  .clip(CircleShape)
-                  .background(
-                    if (backendMode == TerminalBackendMode.WIRELESS_ADB) {
-                      MaterialTheme.colorScheme.tertiaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.primaryContainer
-                    },
-                  ),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = backendMode.promptSymbol,
-                  style = MaterialTheme.typography.bodyMedium,
-                  fontFamily = FontFamily.Monospace,
-                  fontWeight = FontWeight.Bold,
-                  color = if (backendMode == TerminalBackendMode.WIRELESS_ADB) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                  } else {
-                    MaterialTheme.colorScheme.primary
-                  },
-                )
-              }
-
-              TextField(
-                value = commandInput,
-                onValueChange = {
-                  commandInput = it
-                  historyCursor = -1
-                },
-                placeholder = {
-                  Text(
-                    text = if (backendMode == TerminalBackendMode.WIRELESS_ADB) {
-                      "Enter ADB shell command (dumpsys, logcat, pm...)"
-                    } else {
-                      "Enter shell command (ls, ps, getprop, ping...)"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                  fontFamily = FontFamily.Monospace,
-                  color = MaterialTheme.colorScheme.onSurface,
-                ),
-                keyboardOptions = KeyboardOptions(
-                  capitalization = KeyboardCapitalization.None,
-                  autoCorrectEnabled = false,
-                  keyboardType = KeyboardType.Ascii,
-                  imeAction = ImeAction.Send,
-                ),
-                keyboardActions = KeyboardActions(
-                  onSend = {
-                    val cmd = commandInput.text.trim()
-                    if (cmd.isNotEmpty()) {
-                      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                      commandInput = TextFieldValue("")
-                      historyCursor = -1
-                      controller.executeCommand(cmd)
-                    }
-                  },
-                ),
-                colors = TextFieldDefaults.colors(
-                  focusedContainerColor = Color.Transparent,
-                  unfocusedContainerColor = Color.Transparent,
-                  disabledContainerColor = Color.Transparent,
-                  focusedIndicatorColor = Color.Transparent,
-                  unfocusedIndicatorColor = Color.Transparent,
-                  disabledIndicatorColor = Color.Transparent,
-                ),
-                trailingIcon = {
-                  if (commandInput.text.isNotEmpty()) {
-                    IconButton(
-                      onClick = { commandInput = TextFieldValue("") },
-                      modifier = Modifier.size(32.dp),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Default.Clear,
-                        contentDescription = "Clear command",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                      )
-                    }
-                  }
-                },
-                modifier = Modifier
-                  .weight(1f)
-                  .focusRequester(commandFocusRequester)
-                  .testTag("terminal_command_input"),
+              Text(
+                text = key.label,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
               )
             }
           }
+        }
+      }
 
-          // Run or Stop action button
-          if (isRunning) {
-            Surface(
-              onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                controller.cancelRunningCommand()
-              },
-              shape = CircleShape,
-              color = MaterialTheme.colorScheme.errorContainer,
-              contentColor = MaterialTheme.colorScheme.error,
+      // Floating 28.dp Command Pill Bar (DESIGN_LANGUAGE.md Section 4: Quick-Capture & Inline Pill Input Bars)
+      val hexagonEnabled = currentHexagonIconButtons()
+      val inputShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(28.dp)
+      val canSend = commandInput.text.isNotBlank()
+
+      fun submitCommand() {
+        val cmd = commandInput.text.trim()
+        if (cmd.isNotEmpty()) {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          commandInput = TextFieldValue("")
+          historyCursor = -1
+          controller.executeCommand(cmd)
+        }
+      }
+
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+      ) {
+        Surface(
+          shape = inputShape,
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          tonalElevation = 6.dp,
+          shadowElevation = 4.dp,
+          border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+          ),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            // Leading 28.dp circular backend prompt badge ($ for Local Shell, # for Wireless ADB)
+            Box(
               modifier = Modifier
-                .size(46.dp)
-                .testTag("action_stop_command"),
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(
+                  if (backendMode == TerminalBackendMode.WIRELESS_ADB) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                  } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                  },
+                ),
+              contentAlignment = Alignment.Center,
             ) {
-              Box(contentAlignment = Alignment.Center) {
-                Icon(
-                  imageVector = Icons.Default.Stop,
-                  contentDescription = "Stop Command",
-                  modifier = Modifier.size(22.dp),
-                )
-              }
+              Text(
+                text = backendMode.promptSymbol,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = if (backendMode == TerminalBackendMode.WIRELESS_ADB) {
+                  MaterialTheme.colorScheme.onTertiaryContainer
+                } else {
+                  MaterialTheme.colorScheme.primary
+                },
+              )
             }
-          } else {
-            val canSend = commandInput.text.isNotBlank()
-            Surface(
-              onClick = {
-                val cmd = commandInput.text.trim()
-                if (cmd.isNotEmpty()) {
-                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                  commandInput = TextFieldValue("")
-                  historyCursor = -1
-                  controller.executeCommand(cmd)
+
+            // Seamless borderless monospace input blending directly into the 28.dp pill bar
+            BasicTextField(
+              value = commandInput,
+              onValueChange = {
+                commandInput = it
+                historyCursor = -1
+              },
+              textStyle = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurface,
+              ),
+              cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Send,
+              ),
+              keyboardActions = KeyboardActions(onSend = { submitCommand() }),
+              decorationBox = { innerTextField ->
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                  contentAlignment = Alignment.CenterStart,
+                ) {
+                  if (commandInput.text.isEmpty()) {
+                    Text(
+                      text = if (backendMode == TerminalBackendMode.WIRELESS_ADB) {
+                        "Run ADB shell command..."
+                      } else {
+                        "Run shell command..."
+                      },
+                      style = MaterialTheme.typography.bodyMedium,
+                      fontFamily = FontFamily.Monospace,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  innerTextField()
                 }
               },
-              enabled = canSend,
-              shape = CircleShape,
-              color = if (canSend) {
-                MaterialTheme.colorScheme.primary
-              } else {
-                MaterialTheme.colorScheme.surfaceVariant
-              },
-              contentColor = if (canSend) {
-                MaterialTheme.colorScheme.onPrimary
-              } else {
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-              },
               modifier = Modifier
-                .size(46.dp)
-                .testTag("action_execute_command"),
+                .weight(1f)
+                .focusRequester(commandFocusRequester)
+                .testTag("terminal_command_input"),
+            )
+
+            // Trailing inline actions inside the pill (Clear when typing + Run/Stop button)
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              Box(contentAlignment = Alignment.Center) {
-                Icon(
-                  imageVector = Icons.AutoMirrored.Filled.Send,
-                  contentDescription = "Execute Command",
-                  modifier = Modifier.size(20.dp),
-                )
+              if (commandInput.text.isNotEmpty()) {
+                Box(
+                  modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable { commandInput = TextFieldValue("") },
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Clear,
+                    contentDescription = "Clear command",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+
+              if (isRunning) {
+                Surface(
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    controller.cancelRunningCommand()
+                  },
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.errorContainer,
+                  contentColor = MaterialTheme.colorScheme.error,
+                  modifier = Modifier
+                    .size(34.dp)
+                    .testTag("action_stop_command"),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.Default.Stop,
+                      contentDescription = "Stop Command",
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+              } else {
+                Surface(
+                  onClick = { submitCommand() },
+                  enabled = canSend,
+                  shape = CircleShape,
+                  color = if (canSend) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                  },
+                  contentColor = if (canSend) {
+                    MaterialTheme.colorScheme.onPrimary
+                  } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.65f)
+                  },
+                  modifier = Modifier
+                    .size(34.dp)
+                    .testTag("action_execute_command"),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Filled.Send,
+                      contentDescription = "Execute Command",
+                      modifier = Modifier.size(17.dp),
+                    )
+                  }
+                }
               }
             }
           }
@@ -1027,7 +1017,7 @@ fun TerminalScreen(
   }
   }
 
-  // Dialog 2: Font Size Adjustment Dialog with SlimDotSlider (DESIGN_LANGUAGE.md Section 5.2 & 5.6)
+  // Font Size Adjustment Dialog with SlimDotSlider (DESIGN_LANGUAGE.md Section 5.2 & 5.6)
   if (showFontSizeDialog) {
     TerminalFontSizeDialog(
       currentSizeSp = fontSizeSp,
@@ -1036,24 +1026,6 @@ fun TerminalScreen(
         showFontSizeDialog = false
       },
       onDismiss = { showFontSizeDialog = false },
-    )
-  }
-
-  // Dialog 3: Save Custom Command Preset Dialog (DESIGN_LANGUAGE.md Section 5.2)
-  if (showAddCustomCommandDialog) {
-    SaveCustomCommandDialog(
-      initialCommand = commandInput.text.trim(),
-      initialRequiresAdb = backendMode == TerminalBackendMode.WIRELESS_ADB,
-      onConfirm = { title, cmd, desc, requiresAdb ->
-        controller.saveCustomCommand(
-          title = title,
-          command = cmd,
-          description = desc,
-          requiresAdbPrivilege = requiresAdb,
-        )
-        showAddCustomCommandDialog = false
-      },
-      onDismiss = { showAddCustomCommandDialog = false },
     )
   }
 }
@@ -1076,9 +1048,9 @@ private fun WirelessAdbStatusBanner(
     shape = RoundedCornerShape(14.dp),
     colors = CardDefaults.cardColors(
       containerColor = if (isConnected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
       } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
       },
     ),
     border = BorderStroke(
@@ -1103,7 +1075,7 @@ private fun WirelessAdbStatusBanner(
     ) {
       Box(
         modifier = Modifier
-          .size(36.dp)
+          .size(40.dp)
           .clip(CircleShape)
           .background(
             if (isConnected) {
@@ -1117,7 +1089,7 @@ private fun WirelessAdbStatusBanner(
         if (isBusy) {
           CircularProgressIndicator(
             strokeWidth = 2.dp,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(20.dp),
           )
         } else {
           Icon(
@@ -1128,7 +1100,7 @@ private fun WirelessAdbStatusBanner(
             } else {
               MaterialTheme.colorScheme.onTertiaryContainer
             },
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(20.dp),
           )
         }
       }
@@ -1739,8 +1711,6 @@ private fun WirelessAdbSetupFullScreenView(
       )
     }
 
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
     ToolboxPillHorizontalPager(
       items = WirelessAdbSetupTab.entries,
       selectedItem = selectedTab,
@@ -2322,15 +2292,21 @@ private fun TerminalFontSizeDialog(
 }
 
 /**
- * Dialog for saving a custom reusable command to the Terminal catalog (`DESIGN_LANGUAGE.md` Section 5.2).
+ * Full-screen creation view for saving a custom reusable command to the Terminal catalog
+ * (`DESIGN_LANGUAGE.md` Section 5.2: multi-field creation forms use a full-screen view with
+ * `ToolboxTopBar`, `onNavigateBack`, `BackHandler`, and a top-bar confirm `IconButton`).
  */
 @Composable
-private fun SaveCustomCommandDialog(
+private fun SaveCustomCommandFullScreenView(
   initialCommand: String,
   initialRequiresAdb: Boolean,
   onConfirm: (title: String, command: String, description: String, requiresAdb: Boolean) -> Unit,
   onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
+  BackHandler(onBack = onDismiss)
+  val haptic = LocalHapticFeedback.current
+
   var titleField by remember { mutableStateOf(TextFieldValue("")) }
   var commandField by remember {
     mutableStateOf(TextFieldValue(initialCommand, TextRange(0, initialCommand.length)))
@@ -2348,158 +2324,141 @@ private fun SaveCustomCommandDialog(
   val isCommandValid = commandField.text.trim().isNotEmpty()
   val canSave = isTitleValid && isCommandValid
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(28.dp),
-    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 6.dp,
-    title = {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Box(
+  fun submit() {
+    if (canSave) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      onConfirm(
+        titleField.text.trim(),
+        commandField.text.trim(),
+        descriptionField.text.trim(),
+        requiresAdb,
+      )
+    }
+  }
+
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .imePadding()
+      .testTag("save_custom_command_screen"),
+  ) {
+    ToolboxTopBar(
+      title = "Save Custom Command",
+      subtext = "Add a reusable shell preset",
+      icon = Icons.Default.Code,
+      onNavigateBack = onDismiss,
+      actions = {
+        IconButton(
+          onClick = { submit() },
+          enabled = canSave,
           modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-          contentAlignment = Alignment.Center,
+            .size(36.dp)
+            .testTag("action_save_custom_command"),
         ) {
           Icon(
-            imageVector = Icons.Default.Code,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
+            imageVector = Icons.Default.Check,
+            contentDescription = "Save Preset",
+            tint = if (canSave) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+            modifier = Modifier.size(20.dp),
           )
         }
-        Column {
-          Text(
-            text = "Save Custom Command",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Add a reusable shell command to your preset catalog",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        OutlinedTextField(
-          value = titleField,
-          onValueChange = { titleField = it },
-          label = { Text("Command Title") },
-          singleLine = true,
-          shape = RoundedCornerShape(14.dp),
-          leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
-          trailingIcon = {
-            if (titleField.text.isNotEmpty()) {
-              IconButton(onClick = { titleField = TextFieldValue("") }) {
-                Icon(Icons.Default.Clear, contentDescription = "Clear title")
-              }
+      },
+    )
+
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      OutlinedTextField(
+        value = titleField,
+        onValueChange = { titleField = it },
+        label = { Text("Command Title") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+        trailingIcon = {
+          if (titleField.text.isNotEmpty()) {
+            IconButton(onClick = { titleField = TextFieldValue("") }) {
+              Icon(Icons.Default.Clear, contentDescription = "Clear title")
             }
-          },
+          }
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .focusRequester(focusRequester),
+      )
+
+      OutlinedTextField(
+        value = commandField,
+        onValueChange = { commandField = it },
+        label = { Text("Shell Command") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        leadingIcon = { Icon(Icons.Default.Code, contentDescription = null) },
+        trailingIcon = {
+          if (commandField.text.isNotEmpty()) {
+            IconButton(onClick = { commandField = TextFieldValue("") }) {
+              Icon(Icons.Default.Clear, contentDescription = "Clear command")
+            }
+          }
+        },
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      OutlinedTextField(
+        value = descriptionField,
+        onValueChange = { descriptionField = it },
+        label = { Text("Description (optional)") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
           modifier = Modifier
             .fillMaxWidth()
-            .focusRequester(focusRequester),
-        )
-
-        OutlinedTextField(
-          value = commandField,
-          onValueChange = { commandField = it },
-          label = { Text("Shell Command") },
-          singleLine = true,
-          shape = RoundedCornerShape(14.dp),
-          leadingIcon = { Icon(Icons.Default.Code, contentDescription = null) },
-          trailingIcon = {
-            if (commandField.text.isNotEmpty()) {
-              IconButton(onClick = { commandField = TextFieldValue("") }) {
-                Icon(Icons.Default.Clear, contentDescription = "Clear command")
-              }
-            }
-          },
-          modifier = Modifier.fillMaxWidth(),
-        )
-
-        OutlinedTextField(
-          value = descriptionField,
-          onValueChange = { descriptionField = it },
-          label = { Text("Description (optional)") },
-          singleLine = true,
-          shape = RoundedCornerShape(14.dp),
-          modifier = Modifier.fillMaxWidth(),
-        )
-
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-          ),
-          modifier = Modifier.fillMaxWidth(),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Requires Wireless ADB (UID 2000)",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Text(
-                text = "Badge command for elevated ADB shell execution",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Switch(
-              checked = requiresAdb,
-              onCheckedChange = { requiresAdb = it },
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Requires Wireless ADB (UID 2000)",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Badge command for elevated ADB shell execution",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
+          Switch(
+            checked = requiresAdb,
+            onCheckedChange = { requiresAdb = it },
+          )
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          onConfirm(
-            titleField.text.trim(),
-            commandField.text.trim(),
-            descriptionField.text.trim(),
-            requiresAdb,
-          )
-        },
-        enabled = canSave,
-        shape = CircleShape,
-      ) {
-        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Save Preset")
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        shape = CircleShape,
-      ) {
-        Text("Cancel")
-      }
-    },
-  )
+    }
+  }
 }
 
 private fun copyToClipboard(context: Context, label: String, text: String) {

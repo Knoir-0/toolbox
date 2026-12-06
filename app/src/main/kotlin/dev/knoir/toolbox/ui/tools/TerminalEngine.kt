@@ -1350,6 +1350,7 @@ class TerminalController(
   val repository: TerminalPreferencesRepository = TerminalPreferencesRepository(context),
   /** Maximum wall-clock time a single local shell command may run before being killed (exit 124). */
   private val localCommandTimeoutMs: Long = DEFAULT_LOCAL_COMMAND_TIMEOUT_MS,
+  private val adbBinaryResolver: () -> File? = { BundledAdbBinary.resolveBinary(context) },
 ) {
   companion object {
     const val DEFAULT_LOCAL_COMMAND_TIMEOUT_MS: Long = 30_000L
@@ -1357,10 +1358,184 @@ class TerminalController(
     private val SHELL_OPERATOR_TOKENS = listOf("&&", "||", ";", "|", "\n", "`", "$(", "&", "<", ">")
     private val ENV_VAR_REFERENCE_REGEX = Regex("""\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)""")
     private val ENV_KEY_REGEX = Regex("[A-Za-z_][A-Za-z0-9_]*")
+    private val ENV_ASSIGNMENT_REGEX = Regex("[A-Za-z_][A-Za-z0-9_]*=.*")
+    private val COMMAND_PREFIX_BUILTINS = setOf("command", "exec", "time", "builtin", "type", "which", "nohup", "!")
 
     /** True when [command] contains shell control/redirection operators and must be run by the shell. */
     internal fun containsShellOperators(command: String): Boolean =
       SHELL_OPERATOR_TOKENS.any { command.contains(it) }
+
+    /**
+     * Returns true when [command] invokes `adb` in command position (including through prefix
+     * builtins such as `which adb`, `type adb`, `command -v adb`, after env assignments, after
+     * shell separators like `&&`/`|`/`;`, or inside `$(adb ...)` / `` `adb ...` ``), while
+     * returning false when `adb` only appears as a literal argument (e.g. `echo adb`, `grep adb`).
+     */
+    internal fun invokesAdbCommand(command: String): Boolean {
+      var i = 0
+      val len = command.length
+      var expectCommand = true
+      var inPrefix = false
+      var inDoubleQuotes = false
+
+      while (i < len) {
+        val c = command[i]
+        if (expectCommand) {
+          when {
+            c == ' ' || c == '\t' || c == '\r' -> {
+              i++
+              continue
+            }
+            c == '\n' || c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '{' || c == '}' -> {
+              inPrefix = false
+              i++
+              continue
+            }
+            c == '#' && !inDoubleQuotes -> {
+              while (i < len && command[i] != '\n') i++
+              inPrefix = false
+              continue
+            }
+          }
+
+          val token = StringBuilder()
+          var hitSubshell = false
+          var tokenInSingle = false
+          var tokenInDouble = false
+          while (i < len) {
+            val ch = command[i]
+            when {
+              tokenInSingle -> {
+                if (ch == '\'') {
+                  tokenInSingle = false
+                } else {
+                  token.append(ch)
+                }
+                i++
+              }
+              tokenInDouble -> {
+                if (ch == '\\' && i + 1 < len) {
+                  token.append(command[i + 1])
+                  i += 2
+                } else if (ch == '"') {
+                  tokenInDouble = false
+                  i++
+                } else if (ch == '$' && i + 1 < len && command[i + 1] == '(') {
+                  inDoubleQuotes = true
+                  hitSubshell = true
+                  i += 2
+                  break
+                } else if (ch == '`') {
+                  inDoubleQuotes = true
+                  hitSubshell = true
+                  i++
+                  break
+                } else {
+                  token.append(ch)
+                  i++
+                }
+              }
+              ch == '\\' && i + 1 < len -> {
+                token.append(command[i + 1])
+                i += 2
+              }
+              ch == '\'' -> {
+                tokenInSingle = true
+                i++
+              }
+              ch == '"' -> {
+                tokenInDouble = true
+                i++
+              }
+              ch == '$' && i + 1 < len && command[i + 1] == '(' -> {
+                hitSubshell = true
+                i += 2
+                break
+              }
+              ch == '`' -> {
+                hitSubshell = true
+                i++
+                break
+              }
+              ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' ||
+                ch == ';' || ch == '|' || ch == '&' || ch == '(' || ch == ')' || ch == '{' || ch == '}' -> {
+                break
+              }
+              else -> {
+                token.append(ch)
+                i++
+              }
+            }
+          }
+
+          val word = token.toString()
+          if (word == "adb") return true
+          if (hitSubshell) {
+            expectCommand = true
+            inPrefix = false
+          } else if (word.isNotEmpty() && ENV_ASSIGNMENT_REGEX.matches(word)) {
+            expectCommand = true
+          } else if (word in COMMAND_PREFIX_BUILTINS) {
+            expectCommand = true
+            inPrefix = true
+          } else if (inPrefix && word.startsWith("-")) {
+            expectCommand = true
+          } else if (word.isNotEmpty()) {
+            expectCommand = false
+            inPrefix = false
+          }
+        } else {
+          when {
+            inDoubleQuotes -> {
+              if (c == '\\' && i + 1 < len) {
+                i += 2
+              } else if (c == '"') {
+                inDoubleQuotes = false
+                i++
+              } else if (c == '$' && i + 1 < len && command[i + 1] == '(') {
+                expectCommand = true
+                inPrefix = false
+                i += 2
+              } else if (c == '`') {
+                expectCommand = true
+                inPrefix = false
+                i++
+              } else {
+                i++
+              }
+            }
+            c == '\'' -> {
+              i++
+              while (i < len && command[i] != '\'') i++
+              if (i < len) i++
+            }
+            c == '"' -> {
+              inDoubleQuotes = true
+              i++
+            }
+            c == '\\' && i + 1 < len -> {
+              i += 2
+            }
+            c == '#' && (i == 0 || command[i - 1].isWhitespace()) -> {
+              while (i < len && command[i] != '\n') i++
+            }
+            c == '$' && i + 1 < len && command[i + 1] == '(' -> {
+              expectCommand = true
+              inPrefix = false
+              i += 2
+            }
+            c == '`' || c == ';' || c == '|' || c == '&' || c == '\n' ||
+              c == '(' || c == ')' || c == '{' || c == '}' -> {
+              expectCommand = true
+              inPrefix = false
+              i++
+            }
+            else -> i++
+          }
+        }
+      }
+      return false
+    }
 
     /** Expands `$VAR` / `${VAR}` references in [value] against [env] (unknown vars → empty). */
     internal fun expandEnvReferences(value: String, env: Map<String, String>): String =
@@ -2076,10 +2251,22 @@ class TerminalController(
               workingDirectory = _workingDirectory.value,
               customEnv = _customEnvVars.value,
             )
-            TerminalBackendMode.WIRELESS_ADB -> executeWirelessAdbOrFallback(
-              command = command,
-              workingDirectory = _workingDirectory.value,
-            )
+            TerminalBackendMode.WIRELESS_ADB -> {
+              if (invokesAdbCommand(command)) {
+                executeLocalShellCommand(
+                  command = command,
+                  workingDirectory = _workingDirectory.value,
+                  customEnv = _customEnvVars.value,
+                  reportedBackendMode = TerminalBackendMode.WIRELESS_ADB,
+                  preserveWorkingDirectoryIfUnreachable = true,
+                )
+              } else {
+                executeWirelessAdbOrFallback(
+                  command = command,
+                  workingDirectory = _workingDirectory.value,
+                )
+              }
+            }
           }
 
           _workingDirectory.value = result.updatedWorkingDirectory
@@ -2176,8 +2363,11 @@ class TerminalController(
       val currentPath = env["PATH"] ?: "/system/bin:/system/xbin"
       env["PATH"] = "$nativeLibDir:$currentPath:/sbin:/vendor/bin"
     }
-    BundledAdbBinary.resolveBinary(context)?.let { adbBin ->
+    adbBinaryResolver()?.let { adbBin ->
+      val adbHome = BundledAdbBinary.ensureAdbHomeDir(context).absolutePath
       env["ADB"] = adbBin.absolutePath
+      env["ANDROID_USER_HOME"] = adbHome
+      env["ANDROID_SDK_HOME"] = adbHome
       env["TMPDIR"] = BundledAdbBinary.ensureTempDir(context).absolutePath
       env["ANDROID_ADB_SERVER_PORT"] = BundledAdbBinary.ADB_SERVER_PORT.toString()
       env["ADB_MDNS"] = "0"
@@ -2200,6 +2390,7 @@ class TerminalController(
           appendLine("\u001B[1;36mToolbox Terminal Commands & Backends\u001B[0m")
           appendLine("• \u001B[1mLocal Shell (Option 1)\u001B[0m: Runs directly in /system/bin/sh (mksh + Toybox).")
           appendLine("• \u001B[1mWireless ADB (Option 3)\u001B[0m: Connects to local adbd (127.0.0.1) as uid=2000(shell).")
+          appendLine("• \u001B[1madb <args>\u001B[0m: Run Toolbox's bundled ADB client in both Local Shell and Wireless ADB modes.")
           appendLine("• \u001B[1mclear\u001B[0m / \u001B[1mcls\u001B[0m: Clear terminal scrollback buffer")
           appendLine("• \u001B[1mexport KEY=VAL\u001B[0m: Set session environment variable")
           appendLine("• \u001B[1munset KEY\u001B[0m: Remove session environment variable")
@@ -2302,23 +2493,27 @@ class TerminalController(
     workingDirectory: String,
     customEnv: Map<String, String>,
     timeoutMs: Long = localCommandTimeoutMs,
+    reportedBackendMode: TerminalBackendMode = TerminalBackendMode.LOCAL_SHELL,
+    preserveWorkingDirectoryIfUnreachable: Boolean = false,
   ): TerminalCommandResult {
     TerminalEasterEggs.tryHandleEasterEggCommand(
       rawCommand = command,
       workingDirectory = workingDirectory,
-      backendMode = TerminalBackendMode.LOCAL_SHELL,
+      backendMode = reportedBackendMode,
     )?.let { return it }
 
     val startMs = System.currentTimeMillis()
     val shellBinary = listOf("/system/bin/sh", "/bin/sh")
       .firstOrNull { File(it).exists() } ?: "sh"
 
+    val canEnterWorkingDir = File(workingDirectory).let { it.exists() && it.isDirectory && it.canExecute() }
+
     // `cd`, `cd ~` and `cd ~/x` are resolved natively by the shell through $HOME (set below),
     // so the user's command is passed through verbatim (compound commands stay intact).
     // If Toolbox's bundled `libadb.so` is present, expose `adb` as a shell function sharing the
-    // same persistent `adb_home` keys and server port as Wireless ADB.
+    // same persistent `adb_home` keys and server port as Wireless ADB, and resolve `which adb`.
     // Sentinel markers use only shell builtins (printf/pwd) so a user-modified PATH can't break them.
-    val bundledAdb = BundledAdbBinary.resolveBinary(context)
+    val bundledAdb = adbBinaryResolver()
     val wrappedScript = buildString {
       if (bundledAdb != null) {
         val adbHome = shellEscapeSingleQuoted(BundledAdbBinary.ensureAdbHomeDir(context).absolutePath)
@@ -2327,6 +2522,7 @@ class TerminalController(
         append("adb() { HOME=$adbHome ANDROID_USER_HOME=$adbHome ANDROID_SDK_HOME=$adbHome TMPDIR=$adbTmp ")
         append("ANDROID_ADB_SERVER_PORT=${BundledAdbBinary.ADB_SERVER_PORT} ADB_MDNS=0 ADB_MDNS_OPENSCREEN=0 ")
         append("$adbPath \"\$@\"; }; ")
+        append("which() { if [ \"\$#\" -eq 1 ] && [ \"\$1\" = \"adb\" ]; then printf '%s\\n' $adbPath; else command which \"\$@\"; fi; }; ")
       }
       append("cd ")
       append(shellEscapeSingleQuoted(workingDirectory))
@@ -2401,7 +2597,7 @@ class TerminalController(
         rawStderr = partialStderr,
         fallbackWorkingDir = workingDirectory,
         durationMs = System.currentTimeMillis() - startMs,
-        backendMode = TerminalBackendMode.LOCAL_SHELL,
+        backendMode = reportedBackendMode,
       )
       val timeoutMessage = "Command timed out after ${timeoutMs / 1000.0}s and was terminated."
       return parsed.copy(
@@ -2415,14 +2611,19 @@ class TerminalController(
     runCatching { stderrThread.join(2000) }
     if (activeProcess === process) activeProcess = null
 
-    return parseWrappedShellOutput(
+    val parsed = parseWrappedShellOutput(
       command = command,
       rawStdout = synchronized(stdoutBuilder) { stdoutBuilder.toString() },
       rawStderr = synchronized(stderrBuilder) { stderrBuilder.toString() },
       fallbackWorkingDir = workingDirectory,
       durationMs = System.currentTimeMillis() - startMs,
-      backendMode = TerminalBackendMode.LOCAL_SHELL,
+      backendMode = reportedBackendMode,
     )
+    return if (preserveWorkingDirectoryIfUnreachable && !canEnterWorkingDir) {
+      parsed.copy(updatedWorkingDirectory = workingDirectory)
+    } else {
+      parsed
+    }
   }
 
   private suspend fun executeWirelessAdbOrFallback(

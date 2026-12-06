@@ -1162,10 +1162,19 @@ object FileManagerEngine {
   }
 
   /**
+   * Orders discovered storage volumes so that the built-in Samples folder always appears last,
+   * after the primary storage and all connected external / removable storage devices.
+   */
+  fun orderStorageVolumes(volumes: List<StorageVolumeInfo>): List<StorageVolumeInfo> {
+    val (samples, storageDevices) = volumes.partition { it.id == SAMPLES_VOLUME_ID }
+    return storageDevices + samples
+  }
+
+  /**
    * Discovers all available storage volumes on the device:
    * 1. Primary root folder (storage/emulated/0)
-   * 2. Samples folder (built-in sample files across all tools)
-   * 3. Connected external / removable storage devices (SD cards, USB OTG drives).
+   * 2. Connected external / removable storage devices (SD cards, USB OTG drives)
+   * 3. Samples folder (built-in sample files across all tools), always placed last.
    */
   fun getStorageVolumes(context: android.content.Context?): List<StorageVolumeInfo> {
     val primaryRoot = getUserRootDirectory()
@@ -1178,16 +1187,20 @@ object FileManagerEngine {
         isPrimary = true,
         isRemovable = false,
       ),
-      StorageVolumeInfo(
-        id = SAMPLES_VOLUME_ID,
-        name = SAMPLES_FOLDER_NAME,
-        file = samplesRoot,
-        isPrimary = false,
-        isRemovable = false,
-      ),
     )
 
-    if (context == null) return volumes
+    if (context == null) {
+      volumes.add(
+        StorageVolumeInfo(
+          id = SAMPLES_VOLUME_ID,
+          name = SAMPLES_FOLDER_NAME,
+          file = samplesRoot,
+          isPrimary = false,
+          isRemovable = false,
+        ),
+      )
+      return orderStorageVolumes(volumes)
+    }
 
     try {
       // 1. Android StorageManager StorageVolumes (API 24+)
@@ -1276,7 +1289,19 @@ object FileManagerEngine {
       // In tests or headless environments, return the primary volume
     }
 
-    return volumes
+    if (volumes.none { it.file.absolutePath == samplesRoot.absolutePath }) {
+      volumes.add(
+        StorageVolumeInfo(
+          id = SAMPLES_VOLUME_ID,
+          name = SAMPLES_FOLDER_NAME,
+          file = samplesRoot,
+          isPrimary = false,
+          isRemovable = false,
+        ),
+      )
+    }
+
+    return orderStorageVolumes(volumes)
   }
 
   /**

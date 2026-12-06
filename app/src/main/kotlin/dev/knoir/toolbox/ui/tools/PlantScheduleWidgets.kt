@@ -1,5 +1,6 @@
 package dev.knoir.toolbox.ui.tools
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Immutable
 import dev.knoir.toolbox.R
 import dev.knoir.toolbox.ui.main.EXTRA_PLANT_SCHEDULE_MONTH
 import dev.knoir.toolbox.ui.main.createPlantScheduleWidgetIntent
+import java.util.Calendar
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -62,6 +64,7 @@ object PlantScheduleWidgets {
   const val ACTION_WIDGET_PREV_MONTH = "dev.knoir.toolbox.plants.ACTION_WIDGET_PREV_MONTH"
   const val ACTION_WIDGET_NEXT_MONTH = "dev.knoir.toolbox.plants.ACTION_WIDGET_NEXT_MONTH"
   const val ACTION_WIDGET_SET_MONTH = "dev.knoir.toolbox.plants.ACTION_WIDGET_SET_MONTH"
+  const val ACTION_WIDGET_MONTH_BOUNDARY = "dev.knoir.toolbox.plants.ACTION_WIDGET_MONTH_BOUNDARY"
 
   const val EXTRA_MONTH_NUMBER = "extra_plant_widget_month_number"
   const val EXTRA_COLUMN_TYPE = "extra_plant_widget_column"
@@ -71,6 +74,7 @@ object PlantScheduleWidgets {
   const val COLUMN_HARVEST = "harvest"
 
   const val KEY_WIDGET_SELECTED_MONTH = "plant_widget_selected_month"
+  const val KEY_WIDGET_OVERRIDE_DAY_KEY = "plant_widget_override_day_key"
   const val WIDGET_CORNER_RADIUS_DP = 16f
   const val COLUMN_CORNER_RADIUS_DP = 12f
 
@@ -79,53 +83,120 @@ object PlantScheduleWidgets {
   private const val REQUEST_CODE_PREV_MONTH_BASE = 6300
   private const val REQUEST_CODE_NEXT_MONTH_BASE = 6400
   private const val REQUEST_CODE_ITEM_TEMPLATE_BASE = 6500
+  private const val REQUEST_CODE_MIDNIGHT_BOUNDARY_ALARM = 6600
 
   @Volatile
   private var inMemorySelectedMonth: Int? = null
 
+  @Volatile
+  private var inMemoryOverrideDayKey: String? = null
+
   /**
-   * Loads the currently focused month (`1..12`) for the Planting Schedule widget, defaulting to
-   * [CalendarMonth.currentMonthNumber].
+   * Clears any temporary `<` / `>` manual month override so the widget immediately snaps back to
+   * the current calendar month.
    */
-  fun loadSelectedMonth(
-    context: Context? = null,
-    defaultMonth: Int = CalendarMonth.currentMonthNumber(),
-  ): Int {
-    val fallback = defaultMonth.coerceIn(1, 12)
+  fun clearManualMonthOverride(context: Context? = null) {
+    inMemorySelectedMonth = null
+    inMemoryOverrideDayKey = null
     if (context != null) {
       try {
         val prefs = context.getSharedPreferences(
           SharedPreferencesPlantScheduleRepository.PREFS_NAME,
           Context.MODE_PRIVATE,
         )
-        if (prefs.contains(KEY_WIDGET_SELECTED_MONTH)) {
-          val saved = prefs.getInt(KEY_WIDGET_SELECTED_MONTH, fallback)
-          if (saved in 1..12) {
-            inMemorySelectedMonth = saved
-            return saved
-          }
-        }
+        prefs.edit()
+          .remove(KEY_WIDGET_SELECTED_MONTH)
+          .remove(KEY_WIDGET_OVERRIDE_DAY_KEY)
+          .apply()
       } catch (_: Throwable) {}
     }
-    return inMemorySelectedMonth?.takeIf { it in 1..12 } ?: fallback
   }
 
   /**
-   * Saves the focused month (`1..12`) for the Planting Schedule widget.
+   * Loads the currently focused month (`1..12`) for the Planting Schedule widget at [calendar]:
+   * - Defaults to [CalendarMonth.currentMonthNumber] for [calendar].
+   * - If the user manually stepped `<` or `>` on the **same** calendar day
+   *   ([CalendarMonth.currentDaySlotKey]), preserves that temporary selection while browsing.
+   * - As soon as the calendar day or month rolls over (or when a legacy persisted month has no
+   *   matching day key), automatically clears the stale override and focuses on the current month.
+   */
+  fun loadSelectedMonth(
+    context: Context? = null,
+    defaultMonth: Int? = null,
+    calendar: Calendar = Calendar.getInstance(),
+  ): Int {
+    val fallback = (defaultMonth ?: CalendarMonth.currentMonthNumber(calendar)).coerceIn(1, 12)
+    val currentDayKey = CalendarMonth.currentDaySlotKey(calendar)
+    if (context != null) {
+      try {
+        val prefs = context.getSharedPreferences(
+          SharedPreferencesPlantScheduleRepository.PREFS_NAME,
+          Context.MODE_PRIVATE,
+        )
+        val savedDayKey = prefs.getString(KEY_WIDGET_OVERRIDE_DAY_KEY, null)
+        if (prefs.contains(KEY_WIDGET_SELECTED_MONTH)) {
+          val saved = prefs.getInt(KEY_WIDGET_SELECTED_MONTH, fallback)
+          if (savedDayKey == currentDayKey && saved in 1..12) {
+            inMemorySelectedMonth = saved
+            inMemoryOverrideDayKey = savedDayKey
+            return saved
+          } else {
+            // Day/month rolled over or legacy override without a day key: snap to current month
+            prefs.edit()
+              .remove(KEY_WIDGET_SELECTED_MONTH)
+              .remove(KEY_WIDGET_OVERRIDE_DAY_KEY)
+              .apply()
+            inMemorySelectedMonth = null
+            inMemoryOverrideDayKey = null
+            return fallback
+          }
+        }
+      } catch (_: Throwable) {}
+    } else {
+      val memDayKey = inMemoryOverrideDayKey
+      val memMonth = inMemorySelectedMonth
+      if (memDayKey != null && memMonth != null) {
+        if (memDayKey == currentDayKey && memMonth in 1..12) {
+          return memMonth
+        } else {
+          inMemorySelectedMonth = null
+          inMemoryOverrideDayKey = null
+          return fallback
+        }
+      }
+    }
+    return fallback
+  }
+
+  /**
+   * Saves a temporary manual [monthNumber] (`1..12`) selection scoped to [calendar]'s current day.
+   * Selecting the current calendar month clears any manual override so the widget tracks rollovers
+   * automatically.
    */
   fun saveSelectedMonth(
     context: Context?,
     monthNumber: Int,
+    calendar: Calendar = Calendar.getInstance(),
   ): Int {
     val coerced = monthNumber.coerceIn(1, 12)
+    val currentMonth = CalendarMonth.currentMonthNumber(calendar)
+    if (coerced == currentMonth) {
+      clearManualMonthOverride(context)
+      return coerced
+    }
+    val dayKey = CalendarMonth.currentDaySlotKey(calendar)
     inMemorySelectedMonth = coerced
+    inMemoryOverrideDayKey = dayKey
     if (context != null) {
       try {
         val prefs = context.getSharedPreferences(
           SharedPreferencesPlantScheduleRepository.PREFS_NAME,
           Context.MODE_PRIVATE,
         )
-        prefs.edit().putInt(KEY_WIDGET_SELECTED_MONTH, coerced).apply()
+        prefs.edit()
+          .putInt(KEY_WIDGET_SELECTED_MONTH, coerced)
+          .putString(KEY_WIDGET_OVERRIDE_DAY_KEY, dayKey)
+          .apply()
       } catch (_: Throwable) {}
     }
     return coerced
@@ -139,15 +210,17 @@ object PlantScheduleWidgets {
     context: Context?,
     delta: Int,
     currentMonthOverride: Int? = null,
+    calendar: Calendar = Calendar.getInstance(),
   ): Int {
-    val current = (currentMonthOverride ?: loadSelectedMonth(context)).coerceIn(1, 12)
+    val current = (currentMonthOverride ?: loadSelectedMonth(context, calendar = calendar)).coerceIn(1, 12)
     val zeroBased = ((current - 1 + delta) % 12 + 12) % 12
     val nextMonth = zeroBased + 1
-    return saveSelectedMonth(context, nextMonth)
+    return saveSelectedMonth(context, nextMonth, calendar = calendar)
   }
 
   fun clearInMemoryMonthForTesting() {
     inMemorySelectedMonth = null
+    inMemoryOverrideDayKey = null
   }
 
   /**
@@ -170,8 +243,9 @@ object PlantScheduleWidgets {
     context: Context? = null,
     repository: PlantScheduleRepository? = context?.let { SharedPreferencesPlantScheduleRepository(it) },
     monthNumberOverride: Int? = null,
+    calendar: Calendar = Calendar.getInstance(),
   ): PlantScheduleWidgetState {
-    val monthNum = (monthNumberOverride ?: loadSelectedMonth(context)).coerceIn(1, 12)
+    val monthNum = (monthNumberOverride ?: loadSelectedMonth(context, calendar = calendar)).coerceIn(1, 12)
     val month = CalendarMonth.fromNumber(monthNum)
     val scheduledPlants = repository?.loadScheduledPlants().orEmpty()
     val plantingThisMonth = PlantScheduleEngine.plantsForPlantingInMonth(scheduledPlants, monthNum)
@@ -613,32 +687,95 @@ object PlantScheduleWidgets {
   }
 
   /**
+   * Schedules a non-wakeup [AlarmManager.RTC] update at the next local midnight so pinned widgets
+   * automatically snap back to the current calendar month on every day and month rollover.
+   */
+  fun scheduleNextMidnightUpdate(
+    context: Context?,
+    nowMillis: Long = System.currentTimeMillis(),
+  ) {
+    val appCtx = context?.applicationContext ?: context ?: return
+    try {
+      val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+      val nextMidnightMillis = CalendarMonth.nextDayMidnightMillis(nowMillis = nowMillis)
+      val intent = Intent(appCtx, PlantScheduleWidgetProvider::class.java).apply {
+        action = ACTION_WIDGET_MONTH_BOUNDARY
+        setPackage(appCtx.packageName)
+      }
+      val pendingIntent = PendingIntent.getBroadcast(
+        appCtx,
+        REQUEST_CODE_MIDNIGHT_BOUNDARY_ALARM,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      alarmManager.setWindow(
+        AlarmManager.RTC,
+        nextMidnightMillis,
+        60_000L,
+        pendingIntent,
+      )
+    } catch (_: Throwable) {}
+  }
+
+  fun cancelMidnightUpdate(context: Context?) {
+    val appCtx = context?.applicationContext ?: context ?: return
+    try {
+      val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+      val intent = Intent(appCtx, PlantScheduleWidgetProvider::class.java).apply {
+        action = ACTION_WIDGET_MONTH_BOUNDARY
+        setPackage(appCtx.packageName)
+      }
+      val pendingIntent = PendingIntent.getBroadcast(
+        appCtx,
+        REQUEST_CODE_MIDNIGHT_BOUNDARY_ALARM,
+        intent,
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+      )
+      if (pendingIntent != null) {
+        alarmManager.cancel(pendingIntent)
+        pendingIntent.cancel()
+      }
+    } catch (_: Throwable) {}
+  }
+
+  /**
    * Handles a widget broadcast action for [PlantScheduleWidgetProvider].
    */
   fun handleWidgetAction(
     context: Context?,
     intent: Intent?,
+    calendar: Calendar = Calendar.getInstance(),
   ): Boolean {
     val action = intent?.action ?: return false
     return when (action) {
-      ACTION_WIDGET_REFRESH -> {
+      ACTION_WIDGET_REFRESH,
+      ACTION_WIDGET_MONTH_BOUNDARY,
+      Intent.ACTION_DATE_CHANGED,
+      Intent.ACTION_BOOT_COMPLETED,
+      Intent.ACTION_MY_PACKAGE_REPLACED -> {
+        if (context != null) updateAllWidgets(context)
+        true
+      }
+      Intent.ACTION_TIME_CHANGED,
+      Intent.ACTION_TIMEZONE_CHANGED -> {
+        clearManualMonthOverride(context)
         if (context != null) updateAllWidgets(context)
         true
       }
       ACTION_WIDGET_PREV_MONTH -> {
-        stepSelectedMonth(context, delta = -1)
+        stepSelectedMonth(context, delta = -1, calendar = calendar)
         if (context != null) updateAllWidgets(context)
         true
       }
       ACTION_WIDGET_NEXT_MONTH -> {
-        stepSelectedMonth(context, delta = 1)
+        stepSelectedMonth(context, delta = 1, calendar = calendar)
         if (context != null) updateAllWidgets(context)
         true
       }
       ACTION_WIDGET_SET_MONTH -> {
         val month = intent.getIntExtra(EXTRA_MONTH_NUMBER, -1)
         if (month in 1..12) {
-          saveSelectedMonth(context, month)
+          saveSelectedMonth(context, month, calendar = calendar)
           if (context != null) updateAllWidgets(context)
           true
         } else {
@@ -688,6 +825,9 @@ object PlantScheduleWidgets {
         )
         appWidgetManager.updateAppWidget(appWidgetId, views)
       } catch (_: Throwable) {}
+    }
+    if (appWidgetIds.isNotEmpty()) {
+      scheduleNextMidnightUpdate(context)
     }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       try {
@@ -762,10 +902,22 @@ class PlantScheduleWidgetProvider : AppWidgetProvider() {
     PlantScheduleWidgets.updatePlantScheduleWidgets(context, appWidgetManager, intArrayOf(appWidgetId))
   }
 
+  override fun onDisabled(context: Context) {
+    super.onDisabled(context)
+    PlantScheduleWidgets.cancelMidnightUpdate(context)
+  }
+
   override fun onReceive(context: Context, intent: Intent) {
     super.onReceive(context, intent)
     val action = intent.action ?: return
-    if (action.startsWith("dev.knoir.toolbox.plants.ACTION_")) {
+    if (
+      action.startsWith("dev.knoir.toolbox.plants.ACTION_") ||
+      action == Intent.ACTION_TIME_CHANGED ||
+      action == Intent.ACTION_TIMEZONE_CHANGED ||
+      action == Intent.ACTION_DATE_CHANGED ||
+      action == Intent.ACTION_BOOT_COMPLETED ||
+      action == Intent.ACTION_MY_PACKAGE_REPLACED
+    ) {
       PlantScheduleWidgets.handleWidgetAction(context, intent)
     }
   }
