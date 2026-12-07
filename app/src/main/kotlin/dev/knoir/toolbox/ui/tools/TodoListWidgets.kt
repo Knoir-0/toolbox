@@ -107,25 +107,27 @@ import kotlin.math.roundToInt
 
 /**
  * Filter option chosen when placing or reconfiguring a To-Do Home Screen AppWidget:
- * - [ALL]: Display all active tasks (both unscheduled and scheduled)
- * - [UNSCHEDULED]: Display only unscheduled tasks
- * - [SCHEDULED]: Display only scheduled tasks
+ * - [TASKS]: Display tasks matching the main To-Do Tasks view (unscheduled + due scheduled tasks)
+ * - [SCHEDULED]: Display all scheduled tasks
+ * - [UNSCHEDULED]: Display all unscheduled tasks
  */
 enum class TodoWidgetFilterMode(
   val storageValue: String,
   val displayTitle: String,
 ) {
-  ALL("all", "All Tasks"),
-  UNSCHEDULED("unscheduled", "Unscheduled Tasks"),
-  SCHEDULED("scheduled", "Scheduled Tasks"),
+  TASKS("tasks", "Tasks"),
+  SCHEDULED("scheduled", "Scheduled"),
+  UNSCHEDULED("unscheduled", "Unscheduled"),
   ;
 
   companion object {
     fun fromStorageValue(raw: String?): TodoWidgetFilterMode {
-      if (raw.isNullOrBlank()) return ALL
-      return entries.firstOrNull { it.storageValue.equals(raw.trim(), ignoreCase = true) }
-        ?: entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
-        ?: ALL
+      if (raw.isNullOrBlank()) return TASKS
+      val normalized = raw.trim()
+      if (normalized.equals("all", ignoreCase = true)) return TASKS
+      return entries.firstOrNull { it.storageValue.equals(normalized, ignoreCase = true) }
+        ?: entries.firstOrNull { it.name.equals(normalized, ignoreCase = true) }
+        ?: TASKS
     }
   }
 }
@@ -135,33 +137,36 @@ enum class TodoWidgetFilterMode(
  */
 @Immutable
 data class TodoWidgetConfig(
-  val filterMode: TodoWidgetFilterMode = TodoWidgetFilterMode.ALL,
+  val filterMode: TodoWidgetFilterMode = TodoWidgetFilterMode.TASKS,
 ) {
   val headerTitle: String
     get() = when (filterMode) {
-      TodoWidgetFilterMode.ALL -> "To Do"
-      TodoWidgetFilterMode.UNSCHEDULED -> "Unscheduled"
+      TodoWidgetFilterMode.TASKS -> "To Do"
       TodoWidgetFilterMode.SCHEDULED -> "Scheduled"
+      TodoWidgetFilterMode.UNSCHEDULED -> "Unscheduled"
     }
 
   val emptyStateTitle: String
     get() = when (filterMode) {
-      TodoWidgetFilterMode.ALL -> "All caught up!"
-      TodoWidgetFilterMode.UNSCHEDULED -> "No unscheduled tasks"
+      TodoWidgetFilterMode.TASKS -> "All caught up!"
       TodoWidgetFilterMode.SCHEDULED -> "No scheduled tasks"
+      TodoWidgetFilterMode.UNSCHEDULED -> "No unscheduled tasks"
     }
 
   val emptyStateSubtitle: String
     get() = when (filterMode) {
-      TodoWidgetFilterMode.ALL -> "Tap + to add a task or schedule to view reminders"
-      TodoWidgetFilterMode.UNSCHEDULED -> "Tap + to add an unscheduled task"
+      TodoWidgetFilterMode.TASKS -> "Tap + to add a task or schedule to view reminders"
       TodoWidgetFilterMode.SCHEDULED -> "Tap schedule to set a reminder"
+      TodoWidgetFilterMode.UNSCHEDULED -> "Tap + to add an unscheduled task"
     }
 
-  fun filterTasks(tasks: List<TodoItem>): List<TodoItem> = when (filterMode) {
-    TodoWidgetFilterMode.ALL -> tasks
-    TodoWidgetFilterMode.UNSCHEDULED -> tasks.filter { !it.isScheduled }
+  fun filterTasks(
+    tasks: List<TodoItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): List<TodoItem> = when (filterMode) {
+    TodoWidgetFilterMode.TASKS -> TodoListEngine.getMainViewTasks(tasks, nowMillis)
     TodoWidgetFilterMode.SCHEDULED -> tasks.filter { it.isScheduled }
+    TodoWidgetFilterMode.UNSCHEDULED -> tasks.filter { !it.isScheduled }
   }
 
   fun toJson(): JSONObject = JSONObject().apply {
@@ -171,7 +176,7 @@ data class TodoWidgetConfig(
   companion object {
     fun fromJson(json: JSONObject?): TodoWidgetConfig {
       if (json == null) return TodoWidgetConfig()
-      val mode = TodoWidgetFilterMode.fromStorageValue(json.optString("filterMode", "all"))
+      val mode = TodoWidgetFilterMode.fromStorageValue(json.optString("filterMode", "tasks"))
       return TodoWidgetConfig(filterMode = mode)
     }
   }
@@ -202,7 +207,7 @@ data class TodoWidgetState(
 /**
  * Central state resolver, RemoteViews builder, and action handler for the To-Do List Home Screen
  * AppWidget ([TodoListWidgetProvider]):
- * - Displays the scrollable To-Do task list (main view tasks within the 24-hour schedule horizon)
+ * - Displays the scrollable To-Do task list (Tasks, Scheduled, or Unscheduled)
  * - Resizable horizontally and vertically within reasonable bounds
  * - No drag handle or reordering controls in the widget
  * - Keeps the check circle on each task item to complete tasks directly from the home screen
@@ -280,7 +285,7 @@ object TodoListWidgets {
   }
 
   /**
-   * Loads the [TodoWidgetConfig] for [appWidgetId], defaulting to [TodoWidgetFilterMode.ALL].
+   * Loads the [TodoWidgetConfig] for [appWidgetId], defaulting to [TodoWidgetFilterMode.TASKS].
    */
   fun loadWidgetConfig(
     context: Context?,
@@ -509,7 +514,7 @@ object TodoListWidgets {
       TodoWidgetConfig()
     }
     val allTasks = repository?.loadTasks().orEmpty()
-    val visibleTasks = effectiveConfig.filterTasks(allTasks)
+    val visibleTasks = effectiveConfig.filterTasks(allTasks, nowMillis)
     val todayKey = getTodayDateKey(nowMillis)
     val completedTodayCount = repository?.getCompletedTodayCount(todayKey) ?: 0
     val taskWord = if (visibleTasks.size == 1) "task" else "tasks"
@@ -1165,8 +1170,8 @@ object TodoListWidgets {
 
 /**
  * To-Do List Home Screen AppWidget:
- * - Configurable when placed on the home screen (or reconfigured later) to show **All Tasks**,
- *   **Unscheduled Tasks**, or **Scheduled Tasks** ([TodoListWidgetConfigureActivity]).
+ * - Configurable when placed on the home screen (or reconfigured later) to show **Tasks**,
+ *   **Scheduled**, or **Unscheduled** ([TodoListWidgetConfigureActivity]).
  * - Displays the user's scrollable To-Do task list
  * - Resizable horizontally and vertically within reasonable bounds
  * - No drag-handle or reorder controls; keeps check circles to complete tasks directly
@@ -1287,9 +1292,9 @@ internal class TodoWidgetRemoteViewsFactory(
 /**
  * Configuration Activity launched by the Android Home Screen launcher when placing or reconfiguring
  * a [TodoListWidgetProvider] widget, allowing the user to choose between:
- * - **All Tasks**
- * - **Unscheduled Tasks**
- * - **Scheduled Tasks**
+ * - **Tasks**
+ * - **Scheduled**
+ * - **Unscheduled**
  */
 class TodoListWidgetConfigureActivity : ComponentActivity() {
 
@@ -1357,8 +1362,8 @@ class TodoListWidgetConfigureActivity : ComponentActivity() {
 /**
  * Material 3 configuration dialog (`28.dp` corner radius, `44.dp` `primaryContainer` circular icon
  * badge, explanatory subtitle, option cards, and `CircleShape` action buttons per
- * `DESIGN_LANGUAGE.md` Section 5.2) allowing the user to select **All Tasks**,
- * **Unscheduled Tasks**, or **Scheduled Tasks** when placing the To Do widget on the home screen.
+ * `DESIGN_LANGUAGE.md` Section 5.2) allowing the user to select **Tasks**,
+ * **Scheduled**, or **Unscheduled** when placing the To Do widget on the home screen.
  */
 @Composable
 fun TodoListWidgetConfigureDialog(
@@ -1368,12 +1373,15 @@ fun TodoListWidgetConfigureDialog(
   onDismiss: () -> Unit,
 ) {
   val haptic = LocalHapticFeedback.current
+  val nowMillis = remember { System.currentTimeMillis() }
   val allTasks = remember(repository) { repository.loadTasks() }
   var selectedMode by remember { mutableStateOf(initialConfig.filterMode) }
 
-  val allTasksCount = allTasks.size
-  val unscheduledTasksCount = remember(allTasks) { allTasks.count { !it.isScheduled } }
+  val tasksCount = remember(allTasks, nowMillis) {
+    TodoListEngine.getMainViewTasks(allTasks, nowMillis).size
+  }
   val scheduledTasksCount = remember(allTasks) { allTasks.count { it.isScheduled } }
+  val unscheduledTasksCount = remember(allTasks) { allTasks.count { !it.isScheduled } }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -1423,47 +1431,30 @@ fun TodoListWidgetConfigureDialog(
           .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        // 1. All Tasks option
+        // 1. Tasks option (matches main To Do Tasks view filtering)
         TodoWidgetFilterOptionCard(
-          title = "All Tasks",
-          subtitle = if (allTasksCount == 1) {
-            "Show all active tasks (1 task)"
+          title = "Tasks",
+          subtitle = if (tasksCount == 1) {
+            "Show unscheduled and due tasks (1 task)"
           } else {
-            "Show all active tasks ($allTasksCount tasks)"
+            "Show unscheduled and due tasks ($tasksCount tasks)"
           },
           icon = Icons.Default.Checklist,
-          selected = selectedMode == TodoWidgetFilterMode.ALL,
+          selected = selectedMode == TodoWidgetFilterMode.TASKS,
           onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            selectedMode = TodoWidgetFilterMode.ALL
+            selectedMode = TodoWidgetFilterMode.TASKS
           },
-          testTag = "todo_widget_option_all",
+          testTag = "todo_widget_option_tasks",
         )
 
-        // 2. Unscheduled Tasks option
+        // 2. Scheduled option
         TodoWidgetFilterOptionCard(
-          title = "Unscheduled Tasks",
-          subtitle = if (unscheduledTasksCount == 1) {
-            "Show only unscheduled tasks (1 task)"
-          } else {
-            "Show only unscheduled tasks ($unscheduledTasksCount tasks)"
-          },
-          icon = Icons.AutoMirrored.Filled.FormatListBulleted,
-          selected = selectedMode == TodoWidgetFilterMode.UNSCHEDULED,
-          onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            selectedMode = TodoWidgetFilterMode.UNSCHEDULED
-          },
-          testTag = "todo_widget_option_unscheduled",
-        )
-
-        // 3. Scheduled Tasks option
-        TodoWidgetFilterOptionCard(
-          title = "Scheduled Tasks",
+          title = "Scheduled",
           subtitle = if (scheduledTasksCount == 1) {
-            "Show only scheduled tasks (1 task)"
+            "Show all scheduled tasks (1 task)"
           } else {
-            "Show only scheduled tasks ($scheduledTasksCount tasks)"
+            "Show all scheduled tasks ($scheduledTasksCount tasks)"
           },
           icon = Icons.Default.Schedule,
           selected = selectedMode == TodoWidgetFilterMode.SCHEDULED,
@@ -1472,6 +1463,23 @@ fun TodoListWidgetConfigureDialog(
             selectedMode = TodoWidgetFilterMode.SCHEDULED
           },
           testTag = "todo_widget_option_scheduled",
+        )
+
+        // 3. Unscheduled option
+        TodoWidgetFilterOptionCard(
+          title = "Unscheduled",
+          subtitle = if (unscheduledTasksCount == 1) {
+            "Show all unscheduled tasks (1 task)"
+          } else {
+            "Show all unscheduled tasks ($unscheduledTasksCount tasks)"
+          },
+          icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+          selected = selectedMode == TodoWidgetFilterMode.UNSCHEDULED,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            selectedMode = TodoWidgetFilterMode.UNSCHEDULED
+          },
+          testTag = "todo_widget_option_unscheduled",
         )
       }
     },

@@ -1011,6 +1011,11 @@ class TodoListTest {
         TodoSubTask(id = "sub-2", title = "Black 1m", isCompleted = false),
       ),
     )
+    val taskDue = TodoItem(
+      id = "w-task-due",
+      title = "Check thermal camera calibration",
+      scheduledAtMillis = now - 60_000L,
+    )
     val task2 = TodoItem(
       id = "w-task-2",
       title = "Calibrate oscilloscope probe",
@@ -1022,23 +1027,23 @@ class TodoListTest {
       scheduledAtMillis = now + 5 * 24L * 3_600_000L,
     )
     val repo = InMemoryTodoListRepository(
-      initialTasks = listOf(task1, task2, taskFuture),
+      initialTasks = listOf(task1, taskDue, task2, taskFuture),
       completedDate = todayKey,
       completedCount = 1,
     )
 
-    // 1. Default (All Tasks) widget state lists all active tasks, formats subtitles & subtask badges, and disables top-right Undo/Redo buttons
+    // 1. Default (Tasks) widget state matches main To-Do Tasks view filtering (unscheduled + due scheduled), formats subtitles & subtask badges, and disables top-right Undo/Redo buttons
     val initialState = TodoListWidgets.resolveWidgetState(
       context = null,
       repository = repo,
       nowMillis = now,
     )
-    assertEquals(TodoWidgetFilterMode.ALL, initialState.config.filterMode)
+    assertEquals(TodoWidgetFilterMode.TASKS, initialState.config.filterMode)
     assertEquals("To Do", initialState.headerTitle)
-    assertEquals(listOf("w-task-1", "w-task-2", "w-task-future"), initialState.visibleTasks.map { it.id })
-    assertEquals(3, initialState.totalVisibleCount)
+    assertEquals(listOf("w-task-1", "w-task-due"), initialState.visibleTasks.map { it.id })
+    assertEquals(2, initialState.totalVisibleCount)
     assertEquals(1, initialState.completedTodayCount)
-    assertEquals("3 tasks • 1 completed today", initialState.headerSubtitle)
+    assertEquals("2 tasks • 1 completed today", initialState.headerSubtitle)
     assertFalse(initialState.canUndo)
     assertFalse(initialState.canRedo)
     assertTrue(initialState.undoStack.isEmpty())
@@ -1047,7 +1052,23 @@ class TodoListTest {
     assertNull(TodoListWidgets.formatSubtaskBadgeText(task2))
     assertTrue(TodoListWidgets.buildTaskItemSubtitle(task1, now).contains("Banana plug to alligator clip"))
 
-    // 1b. Per-widget filter configuration: Unscheduled vs Scheduled vs All
+    // 1b. Per-widget filter configuration: Tasks, Scheduled, Unscheduled (and legacy "all" migration)
+    assertEquals(
+      listOf(TodoWidgetFilterMode.TASKS, TodoWidgetFilterMode.SCHEDULED, TodoWidgetFilterMode.UNSCHEDULED),
+      TodoWidgetFilterMode.entries,
+    )
+    assertEquals(TodoWidgetFilterMode.TASKS, TodoWidgetFilterMode.fromStorageValue("all"))
+
+    val scheduledState = TodoListWidgets.resolveWidgetState(
+      context = null,
+      config = TodoWidgetConfig(TodoWidgetFilterMode.SCHEDULED),
+      repository = repo,
+      nowMillis = now,
+    )
+    assertEquals("Scheduled", scheduledState.headerTitle)
+    assertEquals(listOf("w-task-due", "w-task-2", "w-task-future"), scheduledState.visibleTasks.map { it.id })
+    assertEquals("3 tasks • 1 completed today", scheduledState.headerSubtitle)
+
     val unscheduledState = TodoListWidgets.resolveWidgetState(
       context = null,
       config = TodoWidgetConfig(TodoWidgetFilterMode.UNSCHEDULED),
@@ -1057,16 +1078,6 @@ class TodoListTest {
     assertEquals("Unscheduled", unscheduledState.headerTitle)
     assertEquals(listOf("w-task-1"), unscheduledState.visibleTasks.map { it.id })
     assertEquals("1 task • 1 completed today", unscheduledState.headerSubtitle)
-
-    val scheduledState = TodoListWidgets.resolveWidgetState(
-      context = null,
-      config = TodoWidgetConfig(TodoWidgetFilterMode.SCHEDULED),
-      repository = repo,
-      nowMillis = now,
-    )
-    assertEquals("Scheduled", scheduledState.headerTitle)
-    assertEquals(listOf("w-task-2", "w-task-future"), scheduledState.visibleTasks.map { it.id })
-    assertEquals("2 tasks • 1 completed today", scheduledState.headerSubtitle)
 
     // Config persistence & JSON round-trip
     val testWidgetId = 4242
@@ -1080,9 +1091,9 @@ class TodoListTest {
       repository = repo,
       nowMillis = now,
     )
-    assertEquals(listOf("w-task-2", "w-task-future"), byIdState.visibleTasks.map { it.id })
+    assertEquals(listOf("w-task-due", "w-task-2", "w-task-future"), byIdState.visibleTasks.map { it.id })
     TodoListWidgets.deleteWidgetConfig(context = null, appWidgetId = testWidgetId)
-    assertEquals(TodoWidgetFilterMode.ALL, TodoListWidgets.loadWidgetConfig(context = null, appWidgetId = testWidgetId).filterMode)
+    assertEquals(TodoWidgetFilterMode.TASKS, TodoListWidgets.loadWidgetConfig(context = null, appWidgetId = testWidgetId).filterMode)
 
     // 2. Completing a task via check circle moves it to completed, increments today count, and enables top-right Undo button
     val afterComplete = TodoListWidgets.completeTaskFromWidget(
@@ -1097,9 +1108,9 @@ class TodoListTest {
       repository = repo,
       nowMillis = now + 1_000L,
     )
-    assertEquals(listOf("w-task-2", "w-task-future"), stateAfterComplete.visibleTasks.map { it.id })
+    assertEquals(listOf("w-task-due"), stateAfterComplete.visibleTasks.map { it.id })
     assertEquals(2, stateAfterComplete.completedTodayCount)
-    assertEquals("2 tasks • 2 completed today", stateAfterComplete.headerSubtitle)
+    assertEquals("1 task • 2 completed today", stateAfterComplete.headerSubtitle)
     assertTrue(stateAfterComplete.canUndo)
     assertFalse(stateAfterComplete.canRedo)
     assertEquals(1, stateAfterComplete.undoStack.size)
@@ -1108,7 +1119,7 @@ class TodoListTest {
     val snapshotJson = TodoListWidgets.snapshotToJson(stateAfterComplete.undoStack.first())
     val restoredSnapshot = TodoListWidgets.snapshotFromJson(snapshotJson)
     assertNotNull(restoredSnapshot)
-    assertEquals(3, restoredSnapshot!!.tasks.size)
+    assertEquals(4, restoredSnapshot!!.tasks.size)
 
     // 3. Undoing task completion from the widget's top-right Undo button restores the task, reverts the daily counter, and enables Redo
     val afterUndo = TodoListWidgets.undoFromWidget(
@@ -1122,7 +1133,7 @@ class TodoListTest {
       repository = repo,
       nowMillis = now + 2_500L,
     )
-    assertEquals(listOf("w-task-1", "w-task-2", "w-task-future"), stateAfterUndo.visibleTasks.map { it.id })
+    assertEquals(listOf("w-task-1", "w-task-due"), stateAfterUndo.visibleTasks.map { it.id })
     assertEquals(1, stateAfterUndo.completedTodayCount)
     assertFalse(stateAfterUndo.canUndo)
     assertTrue(stateAfterUndo.canRedo)
@@ -1140,7 +1151,7 @@ class TodoListTest {
       repository = repo,
       nowMillis = now + 3_500L,
     )
-    assertEquals(listOf("w-task-2", "w-task-future"), stateAfterRedo.visibleTasks.map { it.id })
+    assertEquals(listOf("w-task-due"), stateAfterRedo.visibleTasks.map { it.id })
     assertEquals(2, stateAfterRedo.completedTodayCount)
     assertTrue(stateAfterRedo.canUndo)
     assertFalse(stateAfterRedo.canRedo)

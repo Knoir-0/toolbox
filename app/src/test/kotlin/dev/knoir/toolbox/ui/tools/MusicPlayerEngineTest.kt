@@ -1782,6 +1782,35 @@ class MusicPlayerEngineTest {
   }
 
   @Test
+  fun preferredMusicApps_movePreferredMusicApp_reordersAndBoundsChecks() {
+    val session = MusicPlaybackSession(
+      context = null,
+      isInspection = true,
+      initialTracks = emptyList(),
+    )
+    val spotify = MusicPlayerEngine.POPULAR_STREAMING_MUSIC_APPS.first { it.id == "spotify" }
+    val ytMusic = MusicPlayerEngine.POPULAR_STREAMING_MUSIC_APPS.first { it.id == "youtube_music" }
+    val tidal = MusicPlayerEngine.POPULAR_STREAMING_MUSIC_APPS.first { it.id == "tidal" }
+
+    session.addPreferredMusicApp(spotify)
+    session.addPreferredMusicApp(ytMusic)
+    session.addPreferredMusicApp(tidal)
+    assertEquals(listOf("spotify", "youtube_music", "tidal"), session.preferredMusicApps.map { it.id })
+
+    // Cannot move first item left or last item right
+    assertFalse(session.movePreferredMusicApp("spotify", -1))
+    assertFalse(session.movePreferredMusicApp("tidal", 1))
+
+    // Move YouTube Music left -> becomes first
+    assertTrue(session.movePreferredMusicApp("youtube_music", -1))
+    assertEquals(listOf("youtube_music", "spotify", "tidal"), session.preferredMusicApps.map { it.id })
+
+    // Move Spotify right -> becomes last
+    assertTrue(session.movePreferredMusicApp("spotify", 1))
+    assertEquals(listOf("youtube_music", "tidal", "spotify"), session.preferredMusicApps.map { it.id })
+  }
+
+  @Test
   fun scopedStorage_customFolders_andPerSectionSavedSortsWorkCorrectly() = kotlinx.coroutines.runBlocking {
     val tracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS
     val session = MusicPlaybackSession(

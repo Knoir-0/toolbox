@@ -97,6 +97,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -126,7 +127,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.knoir.toolbox.ui.theme.ToolboxTheme
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -140,6 +146,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class GuitarStringSpec(
@@ -991,92 +999,162 @@ fun GuitarTunerScreen(
     GuitarTunerEngine.consumeWidgetNavigation(nav.sequence)
   }
 
-  // Release any reference-tone AudioTrack still playing when the tuner leaves composition,
-  // and yield any active widget mic session while the full Guitar Tuner screen is open.
-  DisposableEffect(Unit) {
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var isLifecycleResumed by remember(lifecycleOwner, isInspectionMode) {
+    mutableStateOf(
+      isInspectionMode ||
+        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+    )
+  }
+  val isCaptureAllowed = remember { AtomicBoolean(false) }
+  val activeAudioRecord = remember { AtomicReference<AudioRecord?>(null) }
+  val audioRecordStateLock = remember { Any() }
+  val audioRecordMutex = remember { Mutex() }
+  val latestPreset by rememberUpdatedState(selectedPreset)
+
+  fun stopActiveMicrophoneImmediately() {
+    isCaptureAllowed.set(false)
+    synchronized(audioRecordStateLock) {
+      val record = activeAudioRecord.get() ?: return
+      try {
+        if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+          record.stop()
+        }
+      } catch (_: Throwable) {}
+    }
+  }
+
+  // Immediately stop microphone capture and reference tones when switching away from the app
+  // (ON_PAUSE / ON_STOP) or leaving composition, and re-check permission & yield any widget mic
+  // session upon resuming.
+  DisposableEffect(lifecycleOwner, context, isInspectionMode) {
     if (!isInspectionMode) {
       GuitarTunerWidgets.stopListeningSession(context)
     }
-    onDispose { SoundSynthesizer.releaseAll() }
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> {
+          if (!isInspectionMode) {
+            hasMicPermission = ContextCompat.checkSelfPermission(
+              context,
+              Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            GuitarTunerWidgets.stopListeningSession(context)
+          }
+          isLifecycleResumed = true
+        }
+        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+          isLifecycleResumed = false
+          isSignalActive = false
+          stopActiveMicrophoneImmediately()
+          SoundSynthesizer.releaseAll()
+        }
+        else -> {}
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      stopActiveMicrophoneImmediately()
+      SoundSynthesizer.releaseAll()
+    }
   }
 
-  // Live microphone pitch detection loop
-  LaunchedEffect(hasMicPermission, selectedPreset, isInspectionMode) {
-    if (!hasMicPermission || isInspectionMode) {
+  // Live microphone pitch detection loop (active only while foregrounded and resumed)
+  LaunchedEffect(hasMicPermission, isLifecycleResumed, isInspectionMode) {
+    if (!hasMicPermission || !isLifecycleResumed || isInspectionMode) {
+      stopActiveMicrophoneImmediately()
       isSignalActive = false
       return@LaunchedEffect
     }
+    isCaptureAllowed.set(true)
     withContext(Dispatchers.Default) {
-      val sampleRate = 22050
-      val windowSize = 2048
-      val minBufSize = AudioRecord.getMinBufferSize(
-        sampleRate,
-        AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT,
-      )
-      if (minBufSize <= 0) return@withContext
+      audioRecordMutex.withLock {
+        if (!isActive || !isCaptureAllowed.get()) return@withLock
 
-      val bufferSizeInBytes = maxOf(minBufSize, windowSize * 2)
-      var audioRecord: AudioRecord? = null
-      try {
-        audioRecord = AudioRecord(
-          MediaRecorder.AudioSource.MIC,
+        val sampleRate = 22050
+        val windowSize = 2048
+        val minBufSize = AudioRecord.getMinBufferSize(
           sampleRate,
           AudioFormat.CHANNEL_IN_MONO,
           AudioFormat.ENCODING_PCM_16BIT,
-          bufferSizeInBytes,
         )
-        if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
-          return@withContext
-        }
-        audioRecord.startRecording()
-        val buffer = ShortArray(windowSize)
-        var smoothedFreq = 0.0
-        var silentFrames = 0
+        if (minBufSize <= 0) return@withLock
 
-        while (isActive) {
-          val read = audioRecord.read(buffer, 0, buffer.size)
-          if (read > 0) {
-            val rawFreq = GuitarPitchDetector.detectFundamentalFrequency(
-              samples = buffer,
-              sampleCount = read,
-              sampleRate = sampleRate,
-            )
-            if (rawFreq != null) {
-              silentFrames = 0
-              smoothedFreq = if (smoothedFreq <= 0.0 || abs(rawFreq - smoothedFreq) / smoothedFreq > 0.08) {
-                rawFreq
-              } else {
-                smoothedFreq * 0.65 + rawFreq * 0.35
-              }
-              val match = GuitarPitchDetector.matchClosestString(
-                frequencyHz = smoothedFreq,
-                strings = selectedPreset.strings,
-              )
-              selectedStringIndex = match.stringIndex
-              centsOffset = match.centsOffset
-              detectedFrequencyHz = match.detectedFrequencyHz
-              isSignalActive = true
-            } else {
-              silentFrames++
-              if (silentFrames > 12) {
-                isSignalActive = false
-                smoothedFreq = 0.0
-              }
+        val bufferSizeInBytes = maxOf(minBufSize, windowSize * 2)
+        var audioRecord: AudioRecord? = null
+        try {
+          audioRecord = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufferSizeInBytes,
+          )
+          if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+            return@withLock
+          }
+          synchronized(audioRecordStateLock) {
+            if (!isActive || !isCaptureAllowed.get()) {
+              return@withLock
             }
-          } else {
-            delay(25)
+            activeAudioRecord.set(audioRecord)
+            audioRecord.startRecording()
+          }
+          val buffer = ShortArray(windowSize)
+          var smoothedFreq = 0.0
+          var silentFrames = 0
+
+          while (isActive && isCaptureAllowed.get()) {
+            val read = audioRecord.read(buffer, 0, buffer.size)
+            if (!isActive || !isCaptureAllowed.get()) break
+            if (read > 0) {
+              val rawFreq = GuitarPitchDetector.detectFundamentalFrequency(
+                samples = buffer,
+                sampleCount = read,
+                sampleRate = sampleRate,
+              )
+              if (rawFreq != null) {
+                silentFrames = 0
+                smoothedFreq = if (smoothedFreq <= 0.0 || abs(rawFreq - smoothedFreq) / smoothedFreq > 0.08) {
+                  rawFreq
+                } else {
+                  smoothedFreq * 0.65 + rawFreq * 0.35
+                }
+                val match = GuitarPitchDetector.matchClosestString(
+                  frequencyHz = smoothedFreq,
+                  strings = latestPreset.strings,
+                )
+                selectedStringIndex = match.stringIndex
+                centsOffset = match.centsOffset
+                detectedFrequencyHz = match.detectedFrequencyHz
+                isSignalActive = true
+              } else {
+                silentFrames++
+                if (silentFrames > 12) {
+                  isSignalActive = false
+                  smoothedFreq = 0.0
+                }
+              }
+            } else {
+              delay(25)
+            }
+          }
+        } catch (_: Throwable) {
+          // Ignore audio hardware errors in test / emulator environments
+        } finally {
+          synchronized(audioRecordStateLock) {
+            activeAudioRecord.compareAndSet(audioRecord, null)
+            try {
+              if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                audioRecord.stop()
+              }
+            } catch (_: Throwable) {}
+            try {
+              audioRecord?.release()
+            } catch (_: Throwable) {}
           }
         }
-      } catch (_: Throwable) {
-        // Ignore audio hardware errors in test / emulator environments
-      } finally {
-        try {
-          audioRecord?.stop()
-        } catch (_: Throwable) {}
-        try {
-          audioRecord?.release()
-        } catch (_: Throwable) {}
       }
     }
   }

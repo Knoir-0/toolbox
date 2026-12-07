@@ -1929,7 +1929,7 @@ fun TodoListScreen(
             }
           },
         )
-        // 2. Pill Filter Row (Tasks, Scheduled, Completed) + Pinned Floating [Saved Tasks] Control
+        // 2. Pill Filter Row (Tasks, Scheduled, Completed)
         TodoFilterPillRow(
           selectedTab = selectedTab,
           tasksCount = mainViewTasks.size,
@@ -1937,14 +1937,6 @@ fun TodoListScreen(
           completedCount = completedTodayCount,
           isTodoFolderGranted = isTodoFolderGranted,
           pendingPermissionFolderPath = pendingPermissionFolderPath,
-          isSavedTasksExpanded = isSavedTasksExpanded,
-          onOpenSavedTasks = {
-            if (!isTodoFolderGranted) {
-              requestTodoFolderPermissionPrompt()
-            } else {
-              toggleSavedTasksPanel()
-            }
-          },
           onRequestTodoFolderPermission = {
             requestTodoFolderPermissionPrompt()
           },
@@ -2301,9 +2293,6 @@ fun TodoListScreen(
                           title = newTaskTitle,
                           onTitleChange = { newTaskTitle = it },
                           onAdd = { addTask() },
-                          onOpenSavedTasks = {
-                            toggleSavedTasksPanel()
-                          },
                           isScheduleOpen = isSchedulePanelOpen,
                           hasPendingSchedule = hasPendingSchedule,
                           onToggleSchedule = {
@@ -2702,7 +2691,6 @@ private fun RoundedQuickAddBar(
   title: String,
   onTitleChange: (String) -> Unit,
   onAdd: () -> Unit,
-  onOpenSavedTasks: () -> Unit,
   isScheduleOpen: Boolean = false,
   hasPendingSchedule: Boolean = false,
   onToggleSchedule: () -> Unit = {},
@@ -2803,7 +2791,7 @@ private fun RoundedQuickAddBar(
       )
     }
 
-    // Trailing action icons inside the input pill (Clear when typing, Schedule task, Saved tasks)
+    // Trailing action icons inside the input pill (Clear when typing, Schedule task)
     Row(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2850,24 +2838,6 @@ private fun RoundedQuickAddBar(
           },
           modifier = Modifier.size(18.dp),
         )
-      }
-
-      if (!isScheduleOpen) {
-        Box(
-          modifier = Modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onOpenSavedTasks)
-            .testTag("todo_saved_tasks_button"),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.Bookmarks,
-            contentDescription = "Saved tasks",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-          )
-        }
       }
     }
   }
@@ -2944,8 +2914,8 @@ private fun SavedTaskSuggestionsList(
 }
 
 /**
- * Pill buttons row for switching between Tasks, Scheduled, and Completed views,
- * with a pinned floating [Saved Tasks] control on the right edge (Section 5.4 of DESIGN_LANGUAGE.md).
+ * Pill buttons row for switching between Tasks, Scheduled, and Completed views
+ * (Section 5.4 of DESIGN_LANGUAGE.md).
  */
 @Composable
 private fun TodoFilterPillRow(
@@ -2955,14 +2925,11 @@ private fun TodoFilterPillRow(
   completedCount: Int,
   isTodoFolderGranted: Boolean = true,
   pendingPermissionFolderPath: String? = null,
-  isSavedTasksExpanded: Boolean = false,
-  onOpenSavedTasks: () -> Unit = {},
   onRequestTodoFolderPermission: () -> Unit = {},
   onSelectTab: (TodoFilterTab) -> Unit,
 ) {
   ToolboxPillNavigationBar(
     rowTestTag = "todo_pill_bar",
-    floatingButtonsCount = 1,
     pills = {
       ToolboxPillNavigationItem(
         selected = if (!isTodoFolderGranted) {
@@ -3071,43 +3038,6 @@ private fun TodoFilterPillRow(
           alpha = if (!isTodoFolderGranted) 0.72f else 1f
         },
       )
-    },
-    floatingControls = {
-      Surface(
-        onClick = onOpenSavedTasks,
-        shape = CircleShape,
-        color = if (isSavedTasksExpanded) {
-          MaterialTheme.colorScheme.primaryContainer
-        } else {
-          MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        tonalElevation = 3.dp,
-        shadowElevation = 4.dp,
-        border = BorderStroke(
-          width = 1.dp,
-          color = if (isSavedTasksExpanded) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-          } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-          },
-        ),
-        modifier = Modifier
-          .size(34.dp)
-          .testTag("todo_pill_saved_tasks_button"),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(
-            imageVector = Icons.Default.Bookmarks,
-            contentDescription = "Saved task templates",
-            tint = if (isSavedTasksExpanded) {
-              MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-              MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.size(18.dp),
-          )
-        }
-      }
     },
   )
 }

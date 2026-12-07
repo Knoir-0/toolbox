@@ -69,6 +69,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -92,6 +93,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -107,6 +110,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -192,6 +196,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -216,6 +221,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -267,9 +274,11 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal data class MusicItemActionDispatcher(
   val onPlayTracks: (List<MusicTrack>) -> Unit = {},
@@ -2055,12 +2064,17 @@ fun MusicPlayerScreen(
                   isPlaying = isPlaying,
                   refreshGeneration = homeRefreshGeneration,
                   preferredMusicApps = session.preferredMusicApps,
+                  activeExternalMedia = externalSystemMedia,
                   onOpenPreferredAppPicker = {
                     showAddMusicAppDialog = true
                   },
                   onLaunchPreferredApp = { app ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     MusicPlayerEngine.launchPreferredMusicApp(context, app)
+                  },
+                  onMovePreferredApp = { appId, delta ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    session.movePreferredMusicApp(appId, delta)
                   },
                   onRemovePreferredApp = { appId ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -4062,8 +4076,10 @@ internal fun HomeTabContent(
   isPlaying: Boolean,
   refreshGeneration: Int = 0,
   preferredMusicApps: List<PreferredMusicAppLink> = emptyList(),
+  activeExternalMedia: SystemMediaPlayingInfo? = null,
   onOpenPreferredAppPicker: () -> Unit = {},
   onLaunchPreferredApp: (PreferredMusicAppLink) -> Unit = {},
+  onMovePreferredApp: (String, Int) -> Unit = { _, _ -> },
   onRemovePreferredApp: (String) -> Unit = {},
   onRefresh: () -> Unit,
   onPlayAll: () -> Unit,
@@ -4502,16 +4518,16 @@ internal fun HomeTabContent(
     }
     }
 
-    // Floating 28.dp Preferred Music Apps Bar fixed to the bottom of the Home view
-    // above the navigation panel, matching the exact positioning and dimensions of Notes and To-Do
+    // Compact floating Preferred Music Apps icon dock fixed to the bottom-center of the Home view
     HomePreferredMusicAppsFloatingBar(
       preferredApps = preferredMusicApps,
+      activeExternalMedia = activeExternalMedia,
       onOpenAddAppDialog = onOpenPreferredAppPicker,
       onLaunchApp = onLaunchPreferredApp,
+      onMoveApp = onMovePreferredApp,
       onRemoveApp = onRemovePreferredApp,
       modifier = Modifier
         .align(Alignment.BottomCenter)
-        .fillMaxWidth()
         .padding(horizontal = 14.dp, vertical = 12.dp),
     )
   }
@@ -4555,140 +4571,392 @@ internal fun Modifier.fadingHorizontalScrollEdges(
     }
   }
 
+@Composable
+internal fun PreferredMusicAppIconBadge(
+  app: PreferredMusicAppLink,
+  size: Dp,
+  modifier: Modifier = Modifier,
+  shape: Shape = CircleShape,
+) {
+  val context = LocalContext.current
+  val isInspection = LocalInspectionMode.current
+  val density = LocalDensity.current
+  val iconSizePx = remember(size, density) {
+    with(density) { (size * 2f).roundToPx().coerceIn(48, 192) }
+  }
+  val cachedBitmap = remember(app.packageName, isInspection) {
+    if (isInspection || app.packageName.isBlank()) {
+      null
+    } else {
+      MusicPlayerEngine.getCachedPreferredMusicAppIconBitmap(app.packageName)?.asImageBitmap()
+    }
+  }
+  val loadedIcon by produceState<ImageBitmap?>(
+    initialValue = cachedBitmap,
+    key1 = app.packageName,
+    key2 = isInspection,
+  ) {
+    if (isInspection || app.packageName.isBlank()) {
+      value = null
+      return@produceState
+    }
+    if (value != null) return@produceState
+    value = withContext(Dispatchers.IO) {
+      MusicPlayerEngine.loadPreferredMusicAppIconBitmap(
+        context = context,
+        packageName = app.packageName,
+        sizePx = iconSizePx,
+      )?.asImageBitmap()
+    }
+  }
+
+  val appAccent = Color(0xFF000000 or (app.accentRgb.toLong() and 0xFFFFFFL))
+  val onSurfaceLuminance =
+    MaterialTheme.colorScheme.onSurface.red * 0.299f +
+      MaterialTheme.colorScheme.onSurface.green * 0.587f +
+      MaterialTheme.colorScheme.onSurface.blue * 0.114f
+  val darkBadgeText = if (onSurfaceLuminance < 0.5f) {
+    MaterialTheme.colorScheme.onSurface
+  } else {
+    MaterialTheme.colorScheme.inverseOnSurface
+  }
+  val lightBadgeText = if (onSurfaceLuminance >= 0.5f) {
+    MaterialTheme.colorScheme.onSurface
+  } else {
+    MaterialTheme.colorScheme.inverseOnSurface
+  }
+  val isBrightAccent =
+    appAccent.red * 0.299f + appAccent.green * 0.587f + appAccent.blue * 0.114f > 0.6f
+
+  Box(
+    modifier = modifier
+      .size(size)
+      .clip(shape)
+      .background(if (loadedIcon != null) Color.Transparent else appAccent),
+    contentAlignment = Alignment.Center,
+  ) {
+    val bitmap = loadedIcon
+    if (bitmap != null) {
+      Image(
+        bitmap = bitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+      )
+    } else {
+      Text(
+        text = app.label.trim().take(1).uppercase(),
+        style = if (size >= 36.dp) {
+          MaterialTheme.typography.titleSmall
+        } else {
+          MaterialTheme.typography.labelLarge
+        },
+        fontWeight = FontWeight.Bold,
+        color = if (isBrightAccent) darkBadgeText else lightBadgeText,
+      )
+    }
+  }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun HomePreferredMusicAppsFloatingBar(
   preferredApps: List<PreferredMusicAppLink>,
+  activeExternalMedia: SystemMediaPlayingInfo? = null,
   onOpenAddAppDialog: () -> Unit,
   onLaunchApp: (PreferredMusicAppLink) -> Unit,
+  onMoveApp: (String, Int) -> Unit = { _, _ -> },
   onRemoveApp: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val scrollState = rememberScrollState()
   val hexagonEnabled = currentHexagonIconButtons()
+  val haptic = LocalHapticFeedback.current
+  var menuAppId by remember { mutableStateOf<String?>(null) }
 
-  Box(modifier = modifier) {
+  Box(modifier = modifier, contentAlignment = Alignment.Center) {
     Surface(
       shape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(28.dp),
       color = MaterialTheme.colorScheme.surfaceContainerHigh,
       tonalElevation = 6.dp,
-      shadowElevation = 4.dp,
       border = BorderStroke(
         width = 1.dp,
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
       ),
       modifier = Modifier
-        .fillMaxWidth()
+        .wrapContentWidth()
         .testTag("music_home_floating_app_bar"),
     ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        // Small 28.dp circular plus icon button on the left, styled similar to the Notes app
-        Box(
+      if (preferredApps.isEmpty()) {
+        Row(
           modifier = Modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer)
             .clickable(onClick = onOpenAddAppDialog)
-            .testTag("music_home_add_app_button"),
-          contentAlignment = Alignment.Center,
+            .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)
+            .testTag("music_home_empty_apps_prompt"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Icon(
-            imageVector = Icons.Default.Add,
-            contentDescription = "Add preferred music app",
-            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.size(18.dp),
-          )
-        }
-
-        if (preferredApps.isEmpty()) {
-          Row(
+          Box(
             modifier = Modifier
-              .weight(1f)
-              .clip(if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(20.dp))
+              .size(34.dp)
+              .clip(CircleShape)
+              .background(MaterialTheme.colorScheme.primaryContainer)
               .clickable(onClick = onOpenAddAppDialog)
-              .padding(vertical = 10.dp)
-              .testTag("music_home_empty_apps_prompt"),
-            verticalAlignment = Alignment.CenterVertically,
+              .testTag("music_home_add_app_button"),
+            contentAlignment = Alignment.Center,
           ) {
-            Text(
-              text = "Add preferred music app...",
-              style = MaterialTheme.typography.bodyLarge,
-              fontWeight = FontWeight.Medium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
+            Icon(
+              imageVector = Icons.Default.Add,
+              contentDescription = "Add preferred music app",
+              tint = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.size(18.dp),
             )
           }
-        } else {
+          Text(
+            text = "Add music apps",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      } else {
+        Row(
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
           Row(
             modifier = Modifier
-              .weight(1f)
-              .padding(vertical = 4.dp)
+              .weight(1f, fill = false)
               .fadingHorizontalScrollEdges(
                 scrollState = scrollState,
-                fadeWidth = 28.dp,
+                fadeWidth = 20.dp,
               )
               .horizontalScroll(scrollState)
               .testTag("music_home_apps_scroll_row"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            preferredApps.forEach { app ->
-              val appAccent = Color(0xFF000000 or (app.accentRgb.toLong() and 0xFFFFFFL))
-              val chipShape = if (hexagonEnabled) HorizontalHexagonShape else CircleShape
-              Surface(
-                shape = chipShape,
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                border = BorderStroke(
-                  width = 1.dp,
-                  color = appAccent.copy(alpha = 0.45f),
-                ),
-                modifier = Modifier
-                  .clip(chipShape)
-                  .combinedClickable(
-                    onClick = { onLaunchApp(app) },
-                    onLongClick = { onRemoveApp(app.id) },
-                  )
-                  .testTag("music_home_app_chip_${app.id}"),
-              ) {
-                Row(
-                  modifier = Modifier.padding(start = 8.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+            preferredApps.forEachIndexed { index, app ->
+              val isActiveApp = activeExternalMedia != null && (
+                (app.packageName.isNotBlank() &&
+                  activeExternalMedia.sourcePackage.equals(app.packageName, ignoreCase = true)) ||
+                  (app.label.isNotBlank() &&
+                    activeExternalMedia.sourceAppName.equals(app.label, ignoreCase = true))
+                )
+              val isActivelyPlaying = isActiveApp && activeExternalMedia.isPlaying
+              val ringColor by animateColorAsState(
+                targetValue = when {
+                  isActivelyPlaying -> MaterialTheme.colorScheme.primary
+                  isActiveApp -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                  else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                },
+                label = "preferred_app_ring_color",
+              )
+
+              Box(contentAlignment = Alignment.Center) {
+                Box(
+                  modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                      onClick = { onLaunchApp(app) },
+                      onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuAppId = app.id
+                      },
+                    )
+                    .semantics {
+                      contentDescription = when {
+                        isActivelyPlaying -> "${app.label}, playing"
+                        isActiveApp -> "${app.label}, paused"
+                        else -> app.label
+                      }
+                    }
+                    .testTag("music_home_app_chip_${app.id}"),
+                  contentAlignment = Alignment.Center,
                 ) {
                   Box(
                     modifier = Modifier
-                      .size(18.dp)
-                      .clip(CircleShape)
-                      .background(appAccent),
+                      .size(if (isActiveApp) 42.dp else 38.dp)
+                      .border(
+                        width = if (isActiveApp) 2.dp else 1.dp,
+                        color = ringColor,
+                        shape = CircleShape,
+                      ),
                     contentAlignment = Alignment.Center,
                   ) {
-                    Text(
-                      text = app.label.trim().take(1).uppercase(),
-                      style = MaterialTheme.typography.labelSmall,
-                      fontWeight = FontWeight.Bold,
-                      color = if (appAccent.red * 0.299f + appAccent.green * 0.587f + appAccent.blue * 0.114f > 0.6f) {
-                        Color(0xFF101018)
-                      } else {
-                        Color.White
-                      },
+                    PreferredMusicAppIconBadge(
+                      app = app,
+                      size = if (isActiveApp) 36.dp else 38.dp,
+                      shape = CircleShape,
                     )
                   }
-                  Text(
-                    text = app.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 1,
+
+                  if (isActiveApp) {
+                    Box(
+                      modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(1.5.dp)
+                        .clip(CircleShape)
+                        .background(
+                          if (isActivelyPlaying) {
+                            MaterialTheme.colorScheme.primary
+                          } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                          },
+                        )
+                        .testTag("music_home_app_playing_indicator_${app.id}"),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Icon(
+                        imageVector = if (isActivelyPlaying) Icons.Default.GraphicEq else Icons.Default.Pause,
+                        contentDescription = if (isActivelyPlaying) "Playing" else "Paused",
+                        tint = if (isActivelyPlaying) {
+                          MaterialTheme.colorScheme.onPrimary
+                        } else {
+                          MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.size(10.dp),
+                      )
+                    }
+                  }
+                }
+
+                DropdownMenu(
+                  expanded = menuAppId == app.id,
+                  onDismissRequest = { menuAppId = null },
+                  shape = RoundedCornerShape(16.dp),
+                  containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                  modifier = Modifier.testTag("music_home_app_menu_${app.id}"),
+                ) {
+                  DropdownMenuItem(
+                    text = {
+                      Text(
+                        text = "Open ${app.label}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                      )
+                    },
+                    leadingIcon = {
+                      Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    },
+                    onClick = {
+                      menuAppId = null
+                      onLaunchApp(app)
+                    },
+                    modifier = Modifier.testTag("music_home_app_open_${app.id}"),
+                  )
+                  if (index > 0) {
+                    DropdownMenuItem(
+                      text = {
+                        Text(
+                          text = "Move left",
+                          style = MaterialTheme.typography.bodyMedium,
+                        )
+                      },
+                      leadingIcon = {
+                        Icon(
+                          imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                          contentDescription = null,
+                          modifier = Modifier.size(18.dp),
+                        )
+                      },
+                      onClick = {
+                        menuAppId = null
+                        onMoveApp(app.id, -1)
+                      },
+                      modifier = Modifier.testTag("music_home_app_move_left_${app.id}"),
+                    )
+                  }
+                  if (index < preferredApps.lastIndex) {
+                    DropdownMenuItem(
+                      text = {
+                        Text(
+                          text = "Move right",
+                          style = MaterialTheme.typography.bodyMedium,
+                        )
+                      },
+                      leadingIcon = {
+                        Icon(
+                          imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                          contentDescription = null,
+                          modifier = Modifier.size(18.dp),
+                        )
+                      },
+                      onClick = {
+                        menuAppId = null
+                        onMoveApp(app.id, 1)
+                      },
+                      modifier = Modifier.testTag("music_home_app_move_right_${app.id}"),
+                    )
+                  }
+                  HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                  )
+                  DropdownMenuItem(
+                    text = {
+                      Text(
+                        text = "Remove",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                      )
+                    },
+                    leadingIcon = {
+                      Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    },
+                    onClick = {
+                      menuAppId = null
+                      onRemoveApp(app.id)
+                    },
+                    modifier = Modifier.testTag("music_home_app_remove_${app.id}"),
                   )
                 }
               }
+            }
+          }
+
+          VerticalDivider(
+            modifier = Modifier.height(22.dp),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+          )
+
+          Box(
+            modifier = Modifier
+              .size(44.dp)
+              .clip(CircleShape)
+              .clickable(onClick = onOpenAddAppDialog)
+              .testTag("music_home_add_app_button"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Box(
+              modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = "Add preferred music app",
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(18.dp),
+              )
             }
           }
         }
@@ -4751,21 +5019,6 @@ internal fun PreferredMusicAppPickerFullScreenView(
         context = if (isInspection) null else context,
       )
     }
-  }
-
-  val onSurfaceLuminance =
-    MaterialTheme.colorScheme.onSurface.red * 0.299f +
-      MaterialTheme.colorScheme.onSurface.green * 0.587f +
-      MaterialTheme.colorScheme.onSurface.blue * 0.114f
-  val darkBadgeText = if (onSurfaceLuminance < 0.5f) {
-    MaterialTheme.colorScheme.onSurface
-  } else {
-    MaterialTheme.colorScheme.inverseOnSurface
-  }
-  val lightBadgeText = if (onSurfaceLuminance >= 0.5f) {
-    MaterialTheme.colorScheme.onSurface
-  } else {
-    MaterialTheme.colorScheme.inverseOnSurface
   }
 
   Surface(
@@ -4884,7 +5137,6 @@ internal fun PreferredMusicAppPickerFullScreenView(
             val isAdded = selectedApps.any {
               it.id == app.id || (app.packageName.isNotBlank() && it.packageName == app.packageName)
             }
-            val appAccent = Color(0xFF000000 or (app.accentRgb.toLong() and 0xFFFFFFL))
             Surface(
               shape = RoundedCornerShape(14.dp),
               color = if (isAdded) {
@@ -4913,24 +5165,11 @@ internal fun PreferredMusicAppPickerFullScreenView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Box(
-                  modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(appAccent),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text(
-                    text = app.label.trim().take(1).uppercase(),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = if (appAccent.red * 0.299f + appAccent.green * 0.587f + appAccent.blue * 0.114f > 0.6f) {
-                      darkBadgeText
-                    } else {
-                      lightBadgeText
-                    },
-                  )
-                }
+                PreferredMusicAppIconBadge(
+                  app = app,
+                  size = 36.dp,
+                  shape = CircleShape,
+                )
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
                     text = app.label,
@@ -5033,7 +5272,6 @@ internal fun PreferredMusicAppPickerFullScreenView(
             val isAdded = selectedApps.any {
               it.id == app.id || (app.packageName.isNotBlank() && it.packageName == app.packageName)
             }
-            val appAccent = Color(0xFF000000 or (app.accentRgb.toLong() and 0xFFFFFFL))
             Surface(
               shape = RoundedCornerShape(14.dp),
               color = if (isAdded) {
@@ -5064,24 +5302,11 @@ internal fun PreferredMusicAppPickerFullScreenView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Box(
-                  modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(appAccent),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text(
-                    text = app.label.trim().take(1).uppercase(),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = if (appAccent.red * 0.299f + appAccent.green * 0.587f + appAccent.blue * 0.114f > 0.6f) {
-                      darkBadgeText
-                    } else {
-                      lightBadgeText
-                    },
-                  )
-                }
+                PreferredMusicAppIconBadge(
+                  app = app,
+                  size = 36.dp,
+                  shape = CircleShape,
+                )
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
                     text = app.label,

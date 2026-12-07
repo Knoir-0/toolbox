@@ -1025,6 +1025,8 @@ class NotesScreenTest {
     composeTestRule.onNodeWithTag("todo_saved_tasks_drag_handle", useUnmergedTree = true).assertExists()
     composeTestRule.onNodeWithText("2 saved tasks", useUnmergedTree = true).assertIsDisplayed()
     composeTestRule.onNodeWithTag("todo_saved_tasks_sheet").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("todo_pill_saved_tasks_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_button").assertDoesNotExist()
 
     // Tap grab handle bar to expand Saved Tasks pull-up panel
     toggleBar.performClick()

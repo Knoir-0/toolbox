@@ -961,6 +961,25 @@ class MusicPlaybackSession(
     }
   }
 
+  fun movePreferredMusicApp(appIdOrPackage: String, delta: Int): Boolean {
+    if (delta == 0 || preferredMusicApps.size < 2) return false
+    val currentIndex = preferredMusicApps.indexOfFirst {
+      it.id == appIdOrPackage || (it.packageName.isNotBlank() && it.packageName == appIdOrPackage)
+    }
+    if (currentIndex < 0) return false
+    val targetIndex = (currentIndex + delta).coerceIn(0, preferredMusicApps.lastIndex)
+    if (targetIndex == currentIndex) return false
+    val updated = preferredMusicApps.toMutableList()
+    val moved = updated.removeAt(currentIndex)
+    updated.add(targetIndex, moved)
+    preferredMusicApps = updated
+    persistStringPrefInBackground(
+      PREF_KEY_MUSIC_PREFERRED_APPS,
+      MusicPlayerEngine.serializePreferredMusicApps(updated),
+    )
+    return true
+  }
+
   var showFavoritesOnly: Boolean
     get() = isFavoritesOnlyEnabled(selectedTab)
     set(value) = setFavoritesOnly(selectedTab, value)

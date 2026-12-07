@@ -44,6 +44,7 @@ import dev.knoir.toolbox.ui.main.Tool
 import dev.knoir.toolbox.ui.main.createGuitarTunerWidgetIntent
 import dev.knoir.toolbox.ui.theme.drawWidgetBackgroundTextureOverlay
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -1563,7 +1564,20 @@ class GuitarTunerWidgetService : Service() {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private var captureJob: Job? = null
+  private val activeAudioRecord = AtomicReference<AudioRecord?>(null)
+  private val audioRecordStateLock = Any()
   private var screenOffReceiverRegistered = false
+
+  private fun stopActiveAudioRecordImmediately() {
+    synchronized(audioRecordStateLock) {
+      val record = activeAudioRecord.get() ?: return
+      try {
+        if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+          record.stop()
+        }
+      } catch (_: Throwable) {}
+    }
+  }
 
   private val screenOffReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
@@ -1624,6 +1638,7 @@ class GuitarTunerWidgetService : Service() {
 
   @SuppressLint("MissingPermission")
   private fun startMicrophonePitchLoop() {
+    stopActiveAudioRecordImmediately()
     captureJob?.cancel()
     captureJob = serviceScope.launch {
       val sampleRate = 22050
@@ -1656,7 +1671,11 @@ class GuitarTunerWidgetService : Service() {
           stopCaptureAndService()
           return@launch
         }
-        audioRecord.startRecording()
+        synchronized(audioRecordStateLock) {
+          if (!isActive) return@launch
+          activeAudioRecord.set(audioRecord)
+          audioRecord.startRecording()
+        }
 
         val sessionStartMs = SystemClock.elapsedRealtime()
         var lastPitchDetectedMs = sessionStartMs
@@ -1761,18 +1780,24 @@ class GuitarTunerWidgetService : Service() {
       } catch (_: Throwable) {
         // Ignore audio hardware errors on devices without mic / emulators
       } finally {
-        try {
-          audioRecord?.stop()
-        } catch (_: Throwable) {}
-        try {
-          audioRecord?.release()
-        } catch (_: Throwable) {}
+        synchronized(audioRecordStateLock) {
+          activeAudioRecord.compareAndSet(audioRecord, null)
+          try {
+            if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+              audioRecord.stop()
+            }
+          } catch (_: Throwable) {}
+          try {
+            audioRecord?.release()
+          } catch (_: Throwable) {}
+        }
         stopCaptureAndService()
       }
     }
   }
 
   private fun stopCaptureAndService() {
+    stopActiveAudioRecordImmediately()
     captureJob?.cancel()
     captureJob = null
     GuitarTunerWidgets.applyLivePitchReading(isListening = false, isSignalActive = false)
@@ -1784,6 +1809,7 @@ class GuitarTunerWidgetService : Service() {
   }
 
   override fun onDestroy() {
+    stopActiveAudioRecordImmediately()
     captureJob?.cancel()
     serviceScope.cancel()
     if (screenOffReceiverRegistered) {

@@ -1199,7 +1199,7 @@ class MusicPlayerScreenTest {
     composeTestRule.onNodeWithTag("music_app_picker_done_button").performClick()
     composeTestRule.waitForIdle()
 
-    // 4. Added apps appear inside the rounded pill bar on the Home view
+    // 4. Added apps appear inside the compact icon dock on the Home view
     composeTestRule.onNodeWithTag("music_home_apps_scroll_row").assertIsDisplayed()
     composeTestRule.onNodeWithTag("music_home_app_chip_spotify").assertIsDisplayed()
     composeTestRule.onNodeWithTag("music_home_app_chip_youtube_music").assertIsDisplayed()
@@ -1207,6 +1207,38 @@ class MusicPlayerScreenTest {
     assertNotNull(session)
     assertEquals(3, session!!.preferredMusicApps.size)
     assertTrue(session.preferredMusicApps.any { it.label == "Plexamp" && it.isCustom })
+
+    // 5. Active external media playback shows a live playing indicator on the matching dock icon
+    composeTestRule.runOnIdle {
+      MusicPlayerEngine.updateExternalSystemMediaFromMetadata(
+        title = "Midnight City",
+        artist = "M83",
+        sourcePackage = "com.spotify.music",
+        sourceAppName = "Spotify",
+        isPlaying = true,
+      )
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("music_home_app_playing_indicator_spotify").assertIsDisplayed()
+
+    // 6. Long-pressing an app icon opens the quick menu to reorder or remove
+    composeTestRule.onNodeWithTag("music_home_app_chip_youtube_music").performTouchInput {
+      longClick()
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("music_home_app_menu_youtube_music").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("music_home_app_move_left_youtube_music").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("youtube_music", session.preferredMusicApps.first().id)
+
+    composeTestRule.onNodeWithTag("music_home_app_chip_youtube_music").performTouchInput {
+      longClick()
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("music_home_app_remove_youtube_music").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(2, session.preferredMusicApps.size)
+    assertTrue(session.preferredMusicApps.none { it.id == "youtube_music" })
   }
 
   @Test

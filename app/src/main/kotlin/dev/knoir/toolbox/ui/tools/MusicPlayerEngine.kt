@@ -9992,6 +9992,48 @@ object MusicPlayerEngine {
    */
   var customPickerInstalledAppsOverrideForTest: List<PreferredMusicAppLink>? = null
 
+  private val preferredAppIconLock = Any()
+  private val preferredAppIconCache = object : LinkedHashMap<String, Bitmap?>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap?>?): Boolean = size > 64
+  }
+
+  fun getCachedPreferredMusicAppIconBitmap(packageName: String): Bitmap? {
+    val pkg = packageName.trim()
+    if (pkg.isEmpty()) return null
+    synchronized(preferredAppIconLock) {
+      return preferredAppIconCache[pkg]
+    }
+  }
+
+  fun loadPreferredMusicAppIconBitmap(
+    context: Context,
+    packageName: String,
+    sizePx: Int = 96,
+  ): Bitmap? {
+    val pkg = packageName.trim()
+    if (pkg.isEmpty()) return null
+    synchronized(preferredAppIconLock) {
+      if (preferredAppIconCache.containsKey(pkg)) {
+        return preferredAppIconCache[pkg]
+      }
+    }
+    val targetSize = sizePx.coerceIn(32, 192)
+    val loaded: Bitmap? = try {
+      val drawable = context.packageManager.getApplicationIcon(pkg)
+      val bitmap = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+      val canvas = android.graphics.Canvas(bitmap)
+      drawable.setBounds(0, 0, targetSize, targetSize)
+      drawable.draw(canvas)
+      bitmap
+    } catch (_: Throwable) {
+      null
+    }
+    synchronized(preferredAppIconLock) {
+      preferredAppIconCache[pkg] = loaded
+    }
+    return loaded
+  }
+
   fun serializePreferredMusicApps(apps: List<PreferredMusicAppLink>): String {
     return apps.joinToString("\n") { app ->
       val safeId = app.id.replace("\t", " ").replace("\n", " ").trim()
