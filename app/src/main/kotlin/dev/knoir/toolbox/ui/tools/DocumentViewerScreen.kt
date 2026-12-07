@@ -2,6 +2,10 @@ package dev.knoir.toolbox.ui.tools
 
 import dev.knoir.toolbox.ui.theme.toolboxScreenBackground
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Environment
@@ -45,6 +49,7 @@ import androidx.compose.foundation.rememberScrollState
 import dev.knoir.toolbox.ui.theme.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -52,9 +57,13 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
@@ -63,6 +72,8 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomInMap
 import dev.knoir.toolbox.ui.theme.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import dev.knoir.toolbox.ui.theme.FilledTonalButton
@@ -80,6 +91,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import dev.knoir.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import dev.knoir.toolbox.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,7 +107,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -157,6 +171,8 @@ fun DocumentViewerScreen(
 
   var currentFile by remember(initialFile) { mutableStateOf(initialFile) }
   var pageBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+  var pageLinksMap by remember { mutableStateOf<Map<Int, List<DocumentLinkRegion>>>(emptyMap()) }
+  var activeLinkDialog by remember { mutableStateOf<DocumentLinkRegion?>(null) }
   val pageCount = pageBitmaps.size
   var currentPageIndex by remember { mutableIntStateOf(0) }
   var visibleCenterYRatio by remember { mutableFloatStateOf(0.5f) }
@@ -217,6 +233,8 @@ fun DocumentViewerScreen(
     val file = currentFile
     if (file == null || !file.exists()) {
       pageBitmaps = emptyList()
+      pageLinksMap = emptyMap()
+      activeLinkDialog = null
       currentPageIndex = 0
       visibleCenterYRatio = 0.5f
       editHistory.reset()
@@ -225,13 +243,19 @@ fun DocumentViewerScreen(
     }
     isLoadingPage = true
     activeStrokePoints.clear()
+    activeLinkDialog = null
     zoomScale = 1f
     panOffsetX = 0f
     editHistory.reset()
     syncHistoryState()
     val renderedPages =
-      withContext(Dispatchers.IO) { DocumentViewerEngine.renderAllPagesToBitmaps(file) }
-    pageBitmaps = renderedPages
+      withContext(Dispatchers.IO) { DocumentViewerEngine.renderAllPagesWithLinks(file) }
+    pageBitmaps = renderedPages.map { it.bitmap }
+    pageLinksMap =
+      renderedPages
+        .mapIndexed { idx, page -> idx to page.links }
+        .filter { (_, links) -> links.isNotEmpty() }
+        .toMap()
     currentPageIndex = 0
     visibleCenterYRatio = 0.5f
     documentScrollState.scrollTo(0)
@@ -239,6 +263,27 @@ fun DocumentViewerScreen(
       Toast.makeText(context, "Unable to read document", Toast.LENGTH_SHORT).show()
     }
     isLoadingPage = false
+
+    // For PDFs, enrich native link annotations asynchronously with on-device OCR link detection
+    // so plain-text URLs, email addresses, and phone numbers are also clickable.
+    if (renderedPages.isNotEmpty() && DocumentViewerEngine.isPdfFile(file)) {
+      val maxOcrPages = min(renderedPages.size, 25)
+      for (pageIdx in 0 until maxOcrPages) {
+        val bmp = renderedPages[pageIdx].bitmap
+        val ocrLinks =
+          withContext(Dispatchers.Default) {
+            DocumentViewerEngine.extractLinksFromPageBitmapOcr(bmp, pageIdx)
+          }
+        if (ocrLinks.isNotEmpty()) {
+          val merged =
+            DocumentViewerEngine.mergeDocumentLinks(
+              primary = pageLinksMap[pageIdx].orEmpty(),
+              secondary = ocrLinks,
+            )
+          pageLinksMap = pageLinksMap + (pageIdx to merged)
+        }
+      }
+    }
   }
 
   if (onNavigateBack != null) {
@@ -249,6 +294,23 @@ fun DocumentViewerScreen(
     if (pageCount > 0) currentPageIndex.coerceIn(0, pageCount - 1) else 0
   val currentPageEdits = pageEditsMap[safeCurrentPageIndex] ?: DocumentPageEdits()
   val detectedFormat = remember(currentFile) { DocumentViewerEngine.detectFormat(currentFile) }
+
+  activeLinkDialog?.let { link ->
+    DocumentLinkActionDialog(
+      link = link,
+      onDismiss = { activeLinkDialog = null },
+      onCopy = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        copyDocumentLinkToClipboard(context, link)
+        activeLinkDialog = null
+      },
+      onPrimaryAction = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        openDocumentLink(context, link)
+        activeLinkDialog = null
+      },
+    )
+  }
 
   if (showTextDialog) {
     DocumentTextEditDialog(
@@ -349,10 +411,16 @@ fun DocumentViewerScreen(
               currentFile = savedFile
               editHistory.reset()
               syncHistoryState()
-              pageBitmaps =
+              val renderedSaved =
                 withContext(Dispatchers.IO) {
-                  DocumentViewerEngine.renderAllPagesToBitmaps(savedFile)
+                  DocumentViewerEngine.renderAllPagesWithLinks(savedFile)
                 }
+              pageBitmaps = renderedSaved.map { it.bitmap }
+              pageLinksMap =
+                renderedSaved
+                  .mapIndexed { idx, page -> idx to page.links }
+                  .filter { (_, links) -> links.isNotEmpty() }
+                  .toMap()
               currentPageIndex = savedPage
               documentScrollState.scrollTo(savedScroll)
             }
@@ -418,6 +486,8 @@ fun DocumentViewerScreen(
       onClose = {
         currentFile = null
         pageBitmaps = emptyList()
+        pageLinksMap = emptyMap()
+        activeLinkDialog = null
         currentPageIndex = 0
         editHistory.reset()
         syncHistoryState()
@@ -457,6 +527,8 @@ fun DocumentViewerScreen(
         } else {
           DocumentScrollableViewport(
             pageBitmaps = pageBitmaps,
+            pageLinksMap = pageLinksMap,
+            showLinkHighlights = detectedFormat == DocumentFormat.PDF,
             scrollState = documentScrollState,
             editMode = editMode,
             pageEditsMap = pageEditsMap,
@@ -531,6 +603,10 @@ fun DocumentViewerScreen(
               editingTextPageIndex = pageIdx
               editingTextItem = item
               showTextDialog = true
+            },
+            onTapLink = { link ->
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              activeLinkDialog = link
             },
           )
 
@@ -788,6 +864,8 @@ private fun DocumentViewerTopBar(
 @Composable
 private fun DocumentScrollableViewport(
   pageBitmaps: List<Bitmap>,
+  pageLinksMap: Map<Int, List<DocumentLinkRegion>>,
+  showLinkHighlights: Boolean,
   scrollState: ScrollState,
   editMode: DocumentEditMode,
   pageEditsMap: Map<Int, DocumentPageEdits>,
@@ -805,6 +883,7 @@ private fun DocumentScrollableViewport(
   onTapAddTextAt: (Int, Offset) -> Unit,
   onUpdateTextPosition: (Int, Long, Float, Float) -> Unit,
   onTapEditText: (Int, DocumentTextItem) -> Unit,
+  onTapLink: (DocumentLinkRegion) -> Unit,
 ) {
   val density = LocalDensity.current
   val currentZoom by rememberUpdatedState(zoomScale)
@@ -918,11 +997,14 @@ private fun DocumentScrollableViewport(
       pageBitmaps.forEachIndexed { pageIndex, pageBitmap ->
         val (pageDisplayW, pageDisplayH) = basePageSizes[pageIndex]
         val pageEdits = pageEditsMap[pageIndex] ?: DocumentPageEdits()
+        val pageLinks = pageLinksMap[pageIndex].orEmpty()
         val isActiveStrokePage = activeStrokePageIndex == pageIndex
 
         DocumentSinglePageInteractiveSurface(
           pageIndex = pageIndex,
           pageBitmap = pageBitmap,
+          pageLinks = pageLinks,
+          showLinkHighlights = showLinkHighlights,
           pageDisplayW = pageDisplayW,
           pageDisplayH = pageDisplayH,
           editMode = editMode,
@@ -941,6 +1023,7 @@ private fun DocumentScrollableViewport(
             onUpdateTextPosition(pageIndex, itemId, newX, newY)
           },
           onTapEditText = { item -> onTapEditText(pageIndex, item) },
+          onTapLink = onTapLink,
         )
       }
     }
@@ -951,6 +1034,8 @@ private fun DocumentScrollableViewport(
 private fun DocumentSinglePageInteractiveSurface(
   pageIndex: Int,
   pageBitmap: Bitmap,
+  pageLinks: List<DocumentLinkRegion>,
+  showLinkHighlights: Boolean,
   pageDisplayW: Float,
   pageDisplayH: Float,
   editMode: DocumentEditMode,
@@ -967,6 +1052,7 @@ private fun DocumentSinglePageInteractiveSurface(
   onTapAddTextAt: (Offset) -> Unit,
   onUpdateTextPosition: (Long, Float, Float) -> Unit,
   onTapEditText: (DocumentTextItem) -> Unit,
+  onTapLink: (DocumentLinkRegion) -> Unit,
 ) {
   val density = LocalDensity.current
   val currentBrushType by rememberUpdatedState(brushType)
@@ -975,6 +1061,8 @@ private fun DocumentSinglePageInteractiveSurface(
   val currentOnStartStroke by rememberUpdatedState(onStartStroke)
   val currentOnCommitStroke by rememberUpdatedState(onCommitStroke)
   val currentOnTapAddTextAt by rememberUpdatedState(onTapAddTextAt)
+  val currentPageLinks by rememberUpdatedState(pageLinks)
+  val currentOnTapLink by rememberUpdatedState(onTapLink)
 
   val pageWidthDp = with(density) { pageDisplayW.toDp() }
   val pageHeightDp = with(density) { pageDisplayH.toDp() }
@@ -1002,7 +1090,19 @@ private fun DocumentSinglePageInteractiveSurface(
           .pointerInput(editMode, pageIndex, pageDisplayW, pageDisplayH) {
             when (editMode) {
               DocumentEditMode.VIEW -> {
-                // Handled by parent DocumentScrollableViewport (vertical scroll, pinch zoom, horizontal pan)
+                detectTapGestures(
+                  onTap = { tapOffset ->
+                    val links = currentPageLinks
+                    if (links.isNotEmpty()) {
+                      val xRatio = (tapOffset.x / pageDisplayW).coerceIn(0f, 1f)
+                      val yRatio = (tapOffset.y / pageDisplayH).coerceIn(0f, 1f)
+                      val hit = DocumentViewerEngine.findLinkAtNormalizedPoint(links, xRatio, yRatio)
+                      if (hit != null) {
+                        currentOnTapLink(hit)
+                      }
+                    }
+                  }
+                )
               }
               DocumentEditMode.DRAW -> {
                 detectDragGestures(
@@ -1054,6 +1154,36 @@ private fun DocumentSinglePageInteractiveSurface(
         contentScale = ContentScale.FillBounds,
         modifier = Modifier.fillMaxSize(),
       )
+
+      // Subtle interactive link highlight overlay (View mode on PDFs so detected links are discoverable)
+      if (editMode == DocumentEditMode.VIEW && showLinkHighlights && pageLinks.isNotEmpty()) {
+        val linkHighlightFill = Color(0xFF1565C0).copy(alpha = 0.08f)
+        val linkUnderlineColor = Color(0xFF1565C0).copy(alpha = 0.55f)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val underlineStroke = (1.25f * scaleFactor).coerceAtLeast(1.5f)
+          val cornerPx = (3f * scaleFactor).coerceAtLeast(2f)
+          for (link in pageLinks) {
+            val l = link.leftRatio * size.width
+            val t = link.topRatio * size.height
+            val r = link.rightRatio * size.width
+            val b = link.bottomRatio * size.height
+            if (r > l && b > t) {
+              drawRoundRect(
+                color = linkHighlightFill,
+                topLeft = Offset(l, t),
+                size = Size(r - l, b - t),
+                cornerRadius = CornerRadius(cornerPx, cornerPx),
+              )
+              drawLine(
+                color = linkUnderlineColor,
+                start = Offset(l, b),
+                end = Offset(r, b),
+                strokeWidth = underlineStroke,
+              )
+            }
+          }
+        }
+      }
 
       // Freehand Drawing + Eraser Overlay Layer (Offscreen compositing so BlendMode.Clear erases only strokes)
       Canvas(
@@ -1780,6 +1910,210 @@ private fun DocumentSaveDialog(
       }
     }
   }
+}
+
+@Composable
+private fun DocumentLinkActionDialog(
+  link: DocumentLinkRegion,
+  onDismiss: () -> Unit,
+  onCopy: () -> Unit,
+  onPrimaryAction: () -> Unit,
+) {
+  val icon =
+    when (link.type) {
+      DocumentLinkType.URL -> Icons.Default.Language
+      DocumentLinkType.EMAIL -> Icons.Default.Email
+      DocumentLinkType.PHONE -> Icons.Default.Phone
+    }
+  val title =
+    when (link.type) {
+      DocumentLinkType.URL -> "Open Website"
+      DocumentLinkType.EMAIL -> "Send Email"
+      DocumentLinkType.PHONE -> "Call Phone Number"
+    }
+  val subtitle =
+    when (link.type) {
+      DocumentLinkType.URL -> "Open this hyperlink in your browser"
+      DocumentLinkType.EMAIL -> "Compose a message in your email app"
+      DocumentLinkType.PHONE -> "Open this number in your phone dialer"
+    }
+  val primaryLabel =
+    when (link.type) {
+      DocumentLinkType.URL -> "Open"
+      DocumentLinkType.EMAIL -> "Email"
+      DocumentLinkType.PHONE -> "Call"
+    }
+  val primaryIcon =
+    when (link.type) {
+      DocumentLinkType.URL -> Icons.AutoMirrored.Filled.OpenInNew
+      DocumentLinkType.EMAIL -> Icons.Default.Email
+      DocumentLinkType.PHONE -> Icons.Default.Phone
+    }
+
+  Dialog(onDismissRequest = onDismiss) {
+    Surface(
+      shape = RoundedCornerShape(28.dp),
+      color = MaterialTheme.colorScheme.surfaceContainerHigh,
+      tonalElevation = 6.dp,
+      modifier = Modifier.fillMaxWidth().testTag("document_link_action_dialog"),
+    ) {
+      Column(
+        modifier = Modifier.padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Box(
+            modifier =
+              Modifier.size(44.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = icon,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(24.dp),
+            )
+          }
+          Column {
+            Text(
+              text = title,
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = subtitle,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors =
+            CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            ),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = link.type.label,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = link.displayLabel,
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (link.type == DocumentLinkType.URL &&
+              !link.target.equals(link.displayLabel, ignoreCase = true)
+            ) {
+              Text(
+                text = link.target,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          FilledTonalButton(
+            onClick = onCopy,
+            shape = CircleShape,
+            modifier = Modifier.weight(1f).testTag("document_link_copy_button"),
+          ) {
+            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Copy")
+          }
+          Button(
+            onClick = onPrimaryAction,
+            shape = CircleShape,
+            modifier = Modifier.weight(1f).testTag("document_link_open_button"),
+          ) {
+            Icon(primaryIcon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(primaryLabel, fontWeight = FontWeight.SemiBold)
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.End,
+        ) {
+          TextButton(
+            onClick = onDismiss,
+            shape = CircleShape,
+          ) {
+            Text("Cancel")
+          }
+        }
+      }
+    }
+  }
+}
+
+private fun openDocumentLink(
+  context: Context,
+  link: DocumentLinkRegion,
+) {
+  try {
+    val action =
+      when (link.type) {
+        DocumentLinkType.URL -> Intent.ACTION_VIEW
+        DocumentLinkType.EMAIL -> Intent.ACTION_SENDTO
+        DocumentLinkType.PHONE -> Intent.ACTION_DIAL
+      }
+    val intent =
+      Intent(action, Uri.parse(link.target)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    context.startActivity(intent)
+  } catch (_: Throwable) {
+    copyDocumentLinkToClipboard(context, link)
+    val fallbackMessage =
+      when (link.type) {
+        DocumentLinkType.URL -> "No browser app found — link copied to clipboard"
+        DocumentLinkType.EMAIL -> "No email app found — address copied to clipboard"
+        DocumentLinkType.PHONE -> "No dialer app found — number copied to clipboard"
+      }
+    Toast.makeText(context, fallbackMessage, Toast.LENGTH_SHORT).show()
+  }
+}
+
+private fun copyDocumentLinkToClipboard(
+  context: Context,
+  link: DocumentLinkRegion,
+) {
+  val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+  val copyText =
+    when (link.type) {
+      DocumentLinkType.URL -> link.target
+      DocumentLinkType.EMAIL -> link.target.removePrefix("mailto:").substringBefore('?').ifBlank { link.displayLabel }
+      DocumentLinkType.PHONE -> link.displayLabel
+    }
+  clipboard.setPrimaryClip(ClipData.newPlainText(link.type.label, copyText))
+  Toast.makeText(context, "Copied ${link.type.label.lowercase()}", Toast.LENGTH_SHORT).show()
 }
 
 @Preview(showBackground = true)

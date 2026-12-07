@@ -10,10 +10,14 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -25,9 +29,13 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 enum class DocumentEditMode(val label: String) {
   VIEW("View"),
@@ -352,6 +360,36 @@ data class ParsedDocumentContent(
   val blocks: List<DocumentBlock>,
 )
 
+enum class DocumentLinkType(val label: String) {
+  URL("Website Link"),
+  EMAIL("Email Address"),
+  PHONE("Phone Number"),
+}
+
+data class DocumentLinkRegion(
+  val pageIndex: Int,
+  val leftRatio: Float,
+  val topRatio: Float,
+  val rightRatio: Float,
+  val bottomRatio: Float,
+  val type: DocumentLinkType,
+  val target: String,
+  val displayLabel: String,
+)
+
+data class DetectedTextLink(
+  val startIndex: Int,
+  val endIndex: Int,
+  val type: DocumentLinkType,
+  val target: String,
+  val displayText: String,
+)
+
+data class RenderedDocumentPage(
+  val bitmap: Bitmap,
+  val links: List<DocumentLinkRegion> = emptyList(),
+)
+
 object DocumentViewerEngine {
   private const val BASE_REFERENCE_DIMENSION = 1000f
   private const val PORTRAIT_PAGE_WIDTH_PT = 595
@@ -453,20 +491,28 @@ object DocumentViewerEngine {
     file: File,
     maxDimension: Int = 1600,
   ): List<Bitmap> {
+    return renderAllPagesWithLinks(file, maxDimension).map { it.bitmap }
+  }
+
+  fun renderAllPagesWithLinks(
+    file: File,
+    maxDimension: Int = 1600,
+  ): List<RenderedDocumentPage> {
     if (!file.exists() || !file.isFile) return emptyList()
     val format = detectFormat(file) ?: DocumentFormat.TXT
     return if (format == DocumentFormat.PDF) {
-      renderPdfPagesToBitmaps(file, maxDimension)
+      renderPdfPagesWithLinks(file, maxDimension)
     } else {
-      renderStructuredDocumentToBitmaps(file, format, maxDimension)
+      renderStructuredDocumentWithLinks(file, format, maxDimension)
     }
   }
 
-  private fun renderPdfPagesToBitmaps(
+  private fun renderPdfPagesWithLinks(
     file: File,
     maxDimension: Int = 1600,
-  ): List<Bitmap> {
+  ): List<RenderedDocumentPage> {
     return try {
+      val fallbackLinksByPage = extractPdfAnnotationLinksFromFile(file)
       ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
         PdfRenderer(pfd).use { renderer ->
           val count = renderer.pageCount
@@ -477,7 +523,7 @@ object DocumentViewerEngine {
               count > 12 -> min(maxDimension, 1200)
               else -> maxDimension
             }
-          val bitmaps = ArrayList<Bitmap>(count)
+          val pages = ArrayList<RenderedDocumentPage>(count)
           for (pageIndex in 0 until count) {
             renderer.openPage(pageIndex).use { page ->
               val rawW = page.width.coerceAtLeast(1)
@@ -490,14 +536,583 @@ object DocumentViewerEngine {
               val canvas = Canvas(bitmap)
               canvas.drawColor(android.graphics.Color.WHITE)
               page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-              bitmaps.add(bitmap)
+
+              val nativeLinks = extractNativePdfPageLinks(page, pageIndex, rawW.toFloat(), rawH.toFloat())
+              val mergedLinks = mergeDocumentLinks(
+                primary = nativeLinks,
+                secondary = fallbackLinksByPage[pageIndex].orEmpty(),
+              )
+              pages.add(RenderedDocumentPage(bitmap = bitmap, links = mergedLinks))
             }
           }
-          bitmaps
+          pages
         }
       }
     } catch (_: Exception) {
       emptyList()
+    }
+  }
+
+  private fun extractNativePdfPageLinks(
+    page: PdfRenderer.Page,
+    pageIndex: Int,
+    pageWidth: Float,
+    pageHeight: Float,
+  ): List<DocumentLinkRegion> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return emptyList()
+    return try {
+      val result = mutableListOf<DocumentLinkRegion>()
+      for (linkContent in page.linkContents) {
+        val rawUri = linkContent.uri.toString()
+        val classified = classifyLinkUri(rawUri) ?: continue
+        val (type, target, label) = classified
+        for (rect in linkContent.bounds) {
+          val left = (rect.left / pageWidth).coerceIn(0f, 1f)
+          val top = (rect.top / pageHeight).coerceIn(0f, 1f)
+          val right = (rect.right / pageWidth).coerceIn(0f, 1f)
+          val bottom = (rect.bottom / pageHeight).coerceIn(0f, 1f)
+          if (right > left && bottom > top) {
+            result.add(
+              DocumentLinkRegion(
+                pageIndex = pageIndex,
+                leftRatio = left,
+                topRatio = top,
+                rightRatio = right,
+                bottomRatio = bottom,
+                type = type,
+                target = target,
+                displayLabel = label,
+              )
+            )
+          }
+        }
+      }
+      result
+    } catch (_: Throwable) {
+      emptyList()
+    }
+  }
+
+  // =========================================================================
+  // Link, Email & Phone Detection, Classification, Hit-Testing & PDF Extraction
+  // =========================================================================
+
+  private val SCHEME_URL_REGEX =
+    Regex("""(?i)\bhttps?://[^\s<>"'`{}\[\]]+""")
+  private val WWW_URL_REGEX =
+    Regex("""(?i)(?<![@\w/])www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s<>"'`{}\[\]]*)?""")
+  private val MAILTO_REGEX =
+    Regex("""(?i)\bmailto:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:\?[^\s<>"'`{}\[\]]*)?""")
+  private val TEL_URI_REGEX =
+    Regex("""(?i)\btel:\+?[0-9][0-9().\-]{5,}[0-9]""")
+  private val EMAIL_REGEX =
+    Regex("""\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""")
+  private val PHONE_CANDIDATE_REGEX =
+    Regex("""(?<![A-Za-z0-9._@/:])(?:\+\d{1,3}[\s.\-]?)?(?:\(\d{2,4}\)[\s.\-]?|\d{2,4}[\s.\-])\d{3,4}[\s.\-]\d{3,4}(?:\s?(?:ext\.?|x)\s?\d{1,5})?(?![A-Za-z0-9._@/])|(?<![A-Za-z0-9._@/:])\+\d{7,15}(?![A-Za-z0-9._@/])""")
+  private val DATE_LIKE_REGEX =
+    Regex("""^\d{4}[-./]\d{1,2}[-./]\d{1,2}$|^\d{1,2}[-./]\d{1,2}[-./]\d{2,4}$""")
+  private val IPV4_LIKE_REGEX =
+    Regex("""^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$""")
+
+  data class ClassifiedLink(
+    val type: DocumentLinkType,
+    val target: String,
+    val displayLabel: String,
+  )
+
+  fun classifyLinkUri(rawUri: String): ClassifiedLink? {
+    val trimmed = rawUri.trim()
+    if (trimmed.isEmpty()) return null
+    val lower = trimmed.lowercase(Locale.ROOT)
+    return when {
+      lower.startsWith("http://") || lower.startsWith("https://") -> {
+        ClassifiedLink(
+          type = DocumentLinkType.URL,
+          target = trimmed,
+          displayLabel = trimmed.removePrefix("https://").removePrefix("http://").removeSuffix("/").ifBlank { trimmed },
+        )
+      }
+      lower.startsWith("www.") -> {
+        ClassifiedLink(
+          type = DocumentLinkType.URL,
+          target = "https://$trimmed",
+          displayLabel = trimmed,
+        )
+      }
+      lower.startsWith("mailto:") -> {
+        val addr = trimmed.substring(7).trim()
+        if (!addr.contains('@')) return null
+        val display = addr.substringBefore('?').trim().ifBlank { addr }
+        ClassifiedLink(
+          type = DocumentLinkType.EMAIL,
+          target = "mailto:$addr",
+          displayLabel = display,
+        )
+      }
+      lower.startsWith("tel:") -> {
+        val rawNum = trimmed.substring(4).trim()
+        val dialable = normalizeDialablePhone(rawNum) ?: return null
+        ClassifiedLink(
+          type = DocumentLinkType.PHONE,
+          target = "tel:$dialable",
+          displayLabel = rawNum.ifBlank { dialable },
+        )
+      }
+      EMAIL_REGEX.matches(trimmed) -> {
+        ClassifiedLink(
+          type = DocumentLinkType.EMAIL,
+          target = "mailto:$trimmed",
+          displayLabel = trimmed,
+        )
+      }
+      else -> null
+    }
+  }
+
+  private fun normalizeDialablePhone(raw: String): String? {
+    val trimmed = raw.trim()
+    val hasLeadingPlus = trimmed.startsWith('+')
+    val digits = buildString {
+      for (ch in trimmed) {
+        if (ch.isDigit()) append(ch)
+      }
+    }
+    if (digits.length !in 7..15) return null
+    return if (hasLeadingPlus) "+$digits" else digits
+  }
+
+  private fun trimTrailingUrlPunctuation(raw: String): String {
+    var end = raw.length
+    while (end > 0) {
+      val ch = raw[end - 1]
+      val shouldStrip =
+        when (ch) {
+          '.', ',', ';', ':', '!', '?', '\'', '"', '”', '’' -> true
+          ')' -> {
+            val sub = raw.substring(0, end)
+            sub.count { it == ')' } > sub.count { it == '(' }
+          }
+          else -> false
+        }
+      if (shouldStrip) {
+        end--
+      } else {
+        break
+      }
+    }
+    return raw.substring(0, end)
+  }
+
+  fun detectLinksInText(text: String): List<DetectedTextLink> {
+    if (text.isBlank()) return emptyList()
+    val matches = mutableListOf<DetectedTextLink>()
+
+    fun overlapsExisting(start: Int, end: Int): Boolean {
+      return matches.any { start < it.endIndex && end > it.startIndex }
+    }
+
+    // 1. Explicit http(s):// URLs
+    for (m in SCHEME_URL_REGEX.findAll(text)) {
+      val cleaned = trimTrailingUrlPunctuation(m.value)
+      if (cleaned.length < 10) continue
+      val start = m.range.first
+      val end = start + cleaned.length
+      if (!overlapsExisting(start, end)) {
+        val classified = classifyLinkUri(cleaned) ?: continue
+        matches.add(
+          DetectedTextLink(
+            startIndex = start,
+            endIndex = end,
+            type = classified.type,
+            target = classified.target,
+            displayText = cleaned,
+          )
+        )
+      }
+    }
+
+    // 2. Explicit mailto: links
+    for (m in MAILTO_REGEX.findAll(text)) {
+      val cleaned = trimTrailingUrlPunctuation(m.value)
+      val start = m.range.first
+      val end = start + cleaned.length
+      if (!overlapsExisting(start, end)) {
+        val classified = classifyLinkUri(cleaned) ?: continue
+        matches.add(
+          DetectedTextLink(
+            startIndex = start,
+            endIndex = end,
+            type = classified.type,
+            target = classified.target,
+            displayText = cleaned,
+          )
+        )
+      }
+    }
+
+    // 3. Explicit tel: links
+    for (m in TEL_URI_REGEX.findAll(text)) {
+      val cleaned = trimTrailingUrlPunctuation(m.value)
+      val start = m.range.first
+      val end = start + cleaned.length
+      if (!overlapsExisting(start, end)) {
+        val classified = classifyLinkUri(cleaned) ?: continue
+        matches.add(
+          DetectedTextLink(
+            startIndex = start,
+            endIndex = end,
+            type = classified.type,
+            target = classified.target,
+            displayText = cleaned,
+          )
+        )
+      }
+    }
+
+    // 4. www. URLs
+    for (m in WWW_URL_REGEX.findAll(text)) {
+      val cleaned = trimTrailingUrlPunctuation(m.value)
+      if (cleaned.length < 7) continue
+      val start = m.range.first
+      val end = start + cleaned.length
+      if (!overlapsExisting(start, end)) {
+        val classified = classifyLinkUri(cleaned) ?: continue
+        matches.add(
+          DetectedTextLink(
+            startIndex = start,
+            endIndex = end,
+            type = classified.type,
+            target = classified.target,
+            displayText = cleaned,
+          )
+        )
+      }
+    }
+
+    // 5. Bare email addresses
+    for (m in EMAIL_REGEX.findAll(text)) {
+      val start = m.range.first
+      val end = m.range.last + 1
+      if (!overlapsExisting(start, end)) {
+        val email = m.value
+        matches.add(
+          DetectedTextLink(
+            startIndex = start,
+            endIndex = end,
+            type = DocumentLinkType.EMAIL,
+            target = "mailto:$email",
+            displayText = email,
+          )
+        )
+      }
+    }
+
+    // 6. Phone numbers (guarding against dates, IPv4s, and version numbers)
+    for (m in PHONE_CANDIDATE_REGEX.findAll(text)) {
+      val raw = m.value.trim()
+      if (DATE_LIKE_REGEX.matches(raw) || IPV4_LIKE_REGEX.matches(raw)) continue
+      // Strip optional extension for dialable check
+      val mainPart = raw.substringBefore("ext", raw).substringBefore("EXT", raw).substringBefore("x", raw).trim()
+      val dialable = normalizeDialablePhone(mainPart) ?: continue
+      val start = m.range.first
+      val end = m.range.last + 1
+      if (!overlapsExisting(start, end)) {
+        matches.add(
+          DetectedTextLink(
+            startIndex = start,
+            endIndex = end,
+            type = DocumentLinkType.PHONE,
+            target = "tel:$dialable",
+            displayText = raw,
+          )
+        )
+      }
+    }
+
+    return matches.sortedBy { it.startIndex }
+  }
+
+  fun findLinkAtNormalizedPoint(
+    links: List<DocumentLinkRegion>,
+    xRatio: Float,
+    yRatio: Float,
+    padX: Float = 0.012f,
+    padY: Float = 0.015f,
+  ): DocumentLinkRegion? {
+    if (links.isEmpty()) return null
+    val candidates =
+      links.filter { link ->
+        xRatio in (link.leftRatio - padX)..(link.rightRatio + padX) &&
+          yRatio in (link.topRatio - padY)..(link.bottomRatio + padY)
+      }
+    if (candidates.isEmpty()) return null
+    return candidates.minByOrNull { link ->
+      val cx = (link.leftRatio + link.rightRatio) / 2f
+      val cy = (link.topRatio + link.bottomRatio) / 2f
+      hypot((xRatio - cx).toDouble(), (yRatio - cy).toDouble())
+    }
+  }
+
+  fun mergeDocumentLinks(
+    primary: List<DocumentLinkRegion>,
+    secondary: List<DocumentLinkRegion>,
+  ): List<DocumentLinkRegion> {
+    if (primary.isEmpty()) return secondary
+    if (secondary.isEmpty()) return primary
+    val merged = primary.toMutableList()
+    for (candidate in secondary) {
+      val isDuplicate =
+        merged.any { existing ->
+          existing.pageIndex == candidate.pageIndex &&
+            rectanglesSignificantlyOverlap(existing, candidate)
+        }
+      if (!isDuplicate) {
+        merged.add(candidate)
+      }
+    }
+    return merged
+  }
+
+  private fun rectanglesSignificantlyOverlap(
+    a: DocumentLinkRegion,
+    b: DocumentLinkRegion,
+  ): Boolean {
+    val interL = max(a.leftRatio, b.leftRatio)
+    val interT = max(a.topRatio, b.topRatio)
+    val interR = min(a.rightRatio, b.rightRatio)
+    val interB = min(a.bottomRatio, b.bottomRatio)
+    if (interR <= interL || interB <= interT) return false
+    val interArea = (interR - interL) * (interB - interT)
+    val minArea = min(
+      (a.rightRatio - a.leftRatio) * (a.bottomRatio - a.topRatio),
+      (b.rightRatio - b.leftRatio) * (b.bottomRatio - b.topRatio),
+    ).coerceAtLeast(1e-6f)
+    return (interArea / minArea) >= 0.45f
+  }
+
+  /**
+   * Pure-Kotlin best-effort extractor for standard uncompressed PDF `/Subtype /Link` annotations
+   * with `/Rect [...]` and `/URI (...)` actions (works on all API levels 24–36).
+   */
+  internal fun extractPdfAnnotationLinksFromFile(file: File): Map<Int, List<DocumentLinkRegion>> {
+    if (!file.exists() || !file.isFile || file.length() > 24L * 1024L * 1024L) return emptyMap()
+    return try {
+      val rawLatin1 = String(file.readBytes(), Charsets.ISO_8859_1)
+      extractPdfAnnotationLinksFromRawPdf(rawLatin1)
+    } catch (_: Exception) {
+      emptyMap()
+    }
+  }
+
+  internal fun extractPdfAnnotationLinksFromRawPdf(rawPdf: String): Map<Int, List<DocumentLinkRegion>> {
+    if (!rawPdf.contains("/URI")) return emptyMap()
+    val objRegex = Regex("""(\d+)\s+\d+\s+obj\b([\s\S]*?)endobj""")
+    val objectsById = HashMap<Int, String>()
+    for (m in objRegex.findAll(rawPdf)) {
+      val id = m.groupValues[1].toIntOrNull() ?: continue
+      objectsById[id] = m.groupValues[2]
+    }
+    if (objectsById.isEmpty()) return emptyMap()
+
+    val pageObjects =
+      objectsById.entries
+        .filter { (_, body) ->
+          Regex("""/Type\s*/Page\b""").containsMatchIn(body) &&
+            !Regex("""/Type\s*/Pages\b""").containsMatchIn(body)
+        }
+        .sortedBy { it.key }
+
+    val mediaBoxRegex = Regex("""/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*]""")
+    val annotsArrayRegex = Regex("""/Annots\s*\[([\s\S]*?)]""")
+    val annotsRefRegex = Regex("""/Annots\s+(\d+)\s+\d+\s+R""")
+    val refRegex = Regex("""(\d+)\s+\d+\s+R""")
+    val rectRegex = Regex("""/Rect\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*]""")
+    val uriRegex = Regex("""/URI\s*\(((?:\\.|[^\\)])*)\)""")
+    val actionRefRegex = Regex("""/A\s+(\d+)\s+\d+\s+R""")
+
+    val defaultMediaBox =
+      mediaBoxRegex.find(rawPdf)?.let { m ->
+        floatArrayOf(
+          m.groupValues[1].toFloatOrNull() ?: 0f,
+          m.groupValues[2].toFloatOrNull() ?: 0f,
+          m.groupValues[3].toFloatOrNull() ?: 595f,
+          m.groupValues[4].toFloatOrNull() ?: 842f,
+        )
+      } ?: floatArrayOf(0f, 0f, 595f, 842f)
+
+    val result = linkedMapOf<Int, MutableList<DocumentLinkRegion>>()
+    pageObjects.forEachIndexed { pageIndex, (_, pageBody) ->
+      val box =
+        mediaBoxRegex.find(pageBody)?.let { m ->
+          floatArrayOf(
+            m.groupValues[1].toFloatOrNull() ?: defaultMediaBox[0],
+            m.groupValues[2].toFloatOrNull() ?: defaultMediaBox[1],
+            m.groupValues[3].toFloatOrNull() ?: defaultMediaBox[2],
+            m.groupValues[4].toFloatOrNull() ?: defaultMediaBox[3],
+          )
+        } ?: defaultMediaBox
+      val boxW = (box[2] - box[0]).coerceAtLeast(1f)
+      val boxH = (box[3] - box[1]).coerceAtLeast(1f)
+
+      val annotsContent =
+        annotsArrayRegex.find(pageBody)?.groupValues?.get(1)
+          ?: annotsRefRegex.find(pageBody)?.groupValues?.get(1)?.toIntOrNull()?.let { objectsById[it] }
+          ?: return@forEachIndexed
+
+      val annotIds = refRegex.findAll(annotsContent).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+      for (annotId in annotIds) {
+        val annotBody = objectsById[annotId] ?: continue
+        if (!annotBody.contains("/Link")) continue
+        val rectMatch = rectRegex.find(annotBody) ?: continue
+        val x1 = rectMatch.groupValues[1].toFloatOrNull() ?: continue
+        val y1 = rectMatch.groupValues[2].toFloatOrNull() ?: continue
+        val x2 = rectMatch.groupValues[3].toFloatOrNull() ?: continue
+        val y2 = rectMatch.groupValues[4].toFloatOrNull() ?: continue
+
+        val rawUriEncoded =
+          uriRegex.find(annotBody)?.groupValues?.get(1)
+            ?: actionRefRegex.find(annotBody)?.groupValues?.get(1)?.toIntOrNull()?.let { actionId ->
+              objectsById[actionId]?.let { uriRegex.find(it)?.groupValues?.get(1) }
+            }
+            ?: continue
+
+        val decodedUri =
+          rawUriEncoded
+            .replace("\\(", "(")
+            .replace("\\)", ")")
+            .replace("\\\\", "\\")
+            .trim()
+        val classified = classifyLinkUri(decodedUri) ?: continue
+
+        val left = ((min(x1, x2) - box[0]) / boxW).coerceIn(0f, 1f)
+        val right = ((max(x1, x2) - box[0]) / boxW).coerceIn(0f, 1f)
+        // PDF Y coordinates grow upward from bottom; UI coordinates grow downward from top
+        val top = (1f - ((max(y1, y2) - box[1]) / boxH)).coerceIn(0f, 1f)
+        val bottom = (1f - ((min(y1, y2) - box[1]) / boxH)).coerceIn(0f, 1f)
+        if (right > left && bottom > top) {
+          result.getOrPut(pageIndex) { mutableListOf() }.add(
+            DocumentLinkRegion(
+              pageIndex = pageIndex,
+              leftRatio = left,
+              topRatio = top,
+              rightRatio = right,
+              bottomRatio = bottom,
+              type = classified.type,
+              target = classified.target,
+              displayLabel = classified.displayLabel,
+            )
+          )
+        }
+      }
+    }
+    return result
+  }
+
+  /**
+   * Uses on-device ML Kit Text Recognition on a rendered PDF page bitmap to detect plain-text
+   * hyperlinks, email addresses, and phone numbers and compute their normalized bounding boxes.
+   */
+  suspend fun extractLinksFromPageBitmapOcr(
+    bitmap: Bitmap,
+    pageIndex: Int,
+  ): List<DocumentLinkRegion> {
+    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
+    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    return try {
+      val inputImage = InputImage.fromBitmap(bitmap, 0)
+      val recognizedText =
+        suspendCancellableCoroutine<com.google.mlkit.vision.text.Text?> { continuation ->
+          recognizer
+            .process(inputImage)
+            .addOnSuccessListener { visionText ->
+              if (continuation.isActive) continuation.resume(visionText)
+            }
+            .addOnFailureListener {
+              if (continuation.isActive) continuation.resume(null)
+            }
+        } ?: return emptyList()
+
+      val bmpW = bitmap.width.toFloat().coerceAtLeast(1f)
+      val bmpH = bitmap.height.toFloat().coerceAtLeast(1f)
+      val links = mutableListOf<DocumentLinkRegion>()
+
+      for (block in recognizedText.textBlocks) {
+        for (line in block.lines) {
+          val lineText = line.text
+          if (lineText.isBlank()) continue
+          val detected = detectLinksInText(lineText)
+          if (detected.isEmpty()) continue
+          val lineBox = line.boundingBox ?: continue
+          val elements = line.elements
+
+          // Map each element's character span inside lineText for accurate sub-line bounding boxes
+          val elementSpans = mutableListOf<Pair<IntRange, Rect>>()
+          var searchCursor = 0
+          for (el in elements) {
+            val elBox = el.boundingBox ?: continue
+            val idx = lineText.indexOf(el.text, searchCursor)
+            if (idx >= 0) {
+              elementSpans.add((idx until (idx + el.text.length)) to elBox)
+              searchCursor = idx + el.text.length
+            }
+          }
+
+          for (match in detected) {
+            val overlappingBoxes =
+              elementSpans
+                .filter { (span, _) -> span.first < match.endIndex && (span.last + 1) > match.startIndex }
+                .map { it.second }
+
+            val targetRect =
+              if (overlappingBoxes.isNotEmpty()) {
+                val union = Rect(overlappingBoxes.first())
+                for (i in 1 until overlappingBoxes.size) {
+                  union.union(overlappingBoxes[i])
+                }
+                union
+              } else {
+                val totalChars = lineText.length.coerceAtLeast(1).toFloat()
+                val fracStart = (match.startIndex / totalChars).coerceIn(0f, 1f)
+                val fracEnd = (match.endIndex / totalChars).coerceIn(fracStart, 1f)
+                val lineW = lineBox.width().toFloat()
+                Rect(
+                  (lineBox.left + lineW * fracStart).roundToInt(),
+                  lineBox.top,
+                  (lineBox.left + lineW * fracEnd).roundToInt(),
+                  lineBox.bottom,
+                )
+              }
+
+            val left = (targetRect.left / bmpW).coerceIn(0f, 1f)
+            val top = (targetRect.top / bmpH).coerceIn(0f, 1f)
+            val right = (targetRect.right / bmpW).coerceIn(0f, 1f)
+            val bottom = (targetRect.bottom / bmpH).coerceIn(0f, 1f)
+            if (right > left && bottom > top) {
+              links.add(
+                DocumentLinkRegion(
+                  pageIndex = pageIndex,
+                  leftRatio = left,
+                  topRatio = top,
+                  rightRatio = right,
+                  bottomRatio = bottom,
+                  type = match.type,
+                  target = match.target,
+                  displayLabel = match.displayText,
+                )
+              )
+            }
+          }
+        }
+      }
+      links
+    } catch (_: Throwable) {
+      emptyList()
+    } finally {
+      try {
+        recognizer.close()
+      } catch (_: Throwable) {
+        // Ignore close errors
+      }
     }
   }
 
@@ -1037,9 +1652,25 @@ object DocumentViewerEngine {
     return blocks
   }
 
+  private val HTML_ANCHOR_REGEX =
+    Regex("""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+
   private fun cleanHtmlInline(htmlFragment: String): String {
+    val withExpandedLinks =
+      HTML_ANCHOR_REGEX.replace(htmlFragment) { match ->
+        val rawHref = unescapeHtmlEntities(match.groupValues[1].trim())
+        val rawLabel = unescapeHtmlEntities(match.groupValues[2].replace(Regex("<[^>]+>"), "")).trim()
+        val classified = classifyLinkUri(rawHref)
+        when {
+          classified == null -> rawLabel
+          rawLabel.isBlank() -> rawHref
+          rawLabel.contains(rawHref, ignoreCase = true) ||
+            rawLabel.contains(classified.displayLabel, ignoreCase = true) -> rawLabel
+          else -> "$rawLabel ($rawHref)"
+        }
+      }
     val withBreaks =
-      htmlFragment
+      withExpandedLinks
         .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
         .replace(Regex("</(p|div|li|tr|h[1-6])>", RegexOption.IGNORE_CASE), "\n")
         .replace(Regex("<[^>]+>"), "")
@@ -1165,6 +1796,22 @@ object DocumentViewerEngine {
       return parseLegacyOrPlainFallback(file, "Word Document")
     }
 
+    val hyperlinkTargetById = mutableMapOf<String, String>()
+    val docRelsXml = entries["word/_rels/document.xml.rels"]
+    if (!docRelsXml.isNullOrBlank()) {
+      val relTagRegex = Regex("<Relationship\\b([^>]*)/>|<Relationship\\b([^>]*)>")
+      val idAttrRegex = Regex("\\bId=\"([^\"]+)\"")
+      val targetAttrRegex = Regex("\\bTarget=\"([^\"]+)\"")
+      for (m in relTagRegex.findAll(docRelsXml)) {
+        val attrs = m.groupValues[1].ifEmpty { m.groupValues[2] }
+        val rId = idAttrRegex.find(attrs)?.groupValues?.get(1) ?: continue
+        val target = targetAttrRegex.find(attrs)?.groupValues?.get(1)?.let { unescapeHtmlEntities(it.trim()) } ?: continue
+        if (classifyLinkUri(target) != null) {
+          hyperlinkTargetById[rId] = target
+        }
+      }
+    }
+
     val blocks = mutableListOf<DocumentBlock>()
     // Match paragraphs <w:p ...>...</w:p> and tables <w:tbl ...>...</w:tbl> in order
     val blockRegex = Regex("<w:(tbl|p)(?:\\s[^>]*)?>([\\s\\S]*?)</w:\\1>")
@@ -1179,7 +1826,7 @@ object DocumentViewerEngine {
           val cells =
             tcRegex
               .findAll(tr.groupValues[1])
-              .map { extractWordRunsText(it.groupValues[1]).trim() }
+              .map { extractWordRunsText(it.groupValues[1], hyperlinkTargetById).trim() }
               .toList()
           if (cells.isNotEmpty()) {
             rows.add(cells)
@@ -1189,7 +1836,7 @@ object DocumentViewerEngine {
           blocks.add(DocumentBlock.Table(headers = rows.first(), rows = rows.drop(1)))
         }
       } else {
-        val text = extractWordRunsText(inner).trim()
+        val text = extractWordRunsText(inner, hyperlinkTargetById).trim()
         val styleId =
           Regex("<w:pStyle\\s+w:val=\"([^\"]+)\"")
             .find(inner)
@@ -1216,7 +1863,42 @@ object DocumentViewerEngine {
     return blocks
   }
 
-  private fun extractWordRunsText(xmlFragment: String): String {
+  private fun extractWordRunsText(
+    xmlFragment: String,
+    hyperlinkTargetById: Map<String, String> = emptyMap(),
+  ): String {
+    val expanded =
+      if (hyperlinkTargetById.isNotEmpty() && xmlFragment.contains("<w:hyperlink")) {
+        val hyperlinkRegex = Regex("""<w:hyperlink\b([^>]*)>([\s\S]*?)</w:hyperlink>""")
+        val rIdRegex = Regex("""(?:\br:id|\bid)="([^"]+)"""")
+        hyperlinkRegex.replace(xmlFragment) { m ->
+          val rId = rIdRegex.find(m.groupValues[1])?.groupValues?.get(1)
+          val target = rId?.let { hyperlinkTargetById[it] }
+          val innerRuns = m.groupValues[2]
+          if (target != null) {
+            val innerText = extractPlainWordRunsText(innerRuns).trim()
+            val classified = classifyLinkUri(target)
+            if (innerText.isBlank()) {
+              "<w:t>$target</w:t>"
+            } else if (
+              innerText.contains(target, ignoreCase = true) ||
+                (classified != null && innerText.contains(classified.displayLabel, ignoreCase = true))
+            ) {
+              innerRuns
+            } else {
+              "$innerRuns<w:t> ($target)</w:t>"
+            }
+          } else {
+            innerRuns
+          }
+        }
+      } else {
+        xmlFragment
+      }
+    return extractPlainWordRunsText(expanded)
+  }
+
+  private fun extractPlainWordRunsText(xmlFragment: String): String {
     val sb = StringBuilder()
     val tokenRegex = Regex("<w:t(?:\\s[^>]*)?>([\\s\\S]*?)</w:t>|<w:(tab|br|cr)\\s*/?>")
     for (token in tokenRegex.findAll(xmlFragment)) {
@@ -1647,11 +2329,11 @@ object DocumentViewerEngine {
     val pages: List<List<PageDrawOp>>,
   )
 
-  private fun renderStructuredDocumentToBitmaps(
+  private fun renderStructuredDocumentWithLinks(
     file: File,
     format: DocumentFormat,
     maxDimension: Int,
-  ): List<Bitmap> {
+  ): List<RenderedDocumentPage> {
     val parsed = parseDocumentContent(file)
     val layout = layoutPaginatedDocument(parsed, file.name)
     val count = layout.pages.size.coerceAtLeast(1)
@@ -1670,6 +2352,7 @@ object DocumentViewerEngine {
     return layout.pages.mapIndexed { pageIdx, ops ->
       val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
       val canvas = Canvas(bmp)
+      val pageLinks = mutableListOf<DocumentLinkRegion>()
       drawPaginatedSheetOnCanvas(
         canvas = canvas,
         scale = scale,
@@ -1680,8 +2363,9 @@ object DocumentViewerEngine {
         documentTitle = file.name,
         formatBadge = format.badgeLabel,
         ops = ops,
+        outLinks = pageLinks,
       )
-      bmp
+      RenderedDocumentPage(bitmap = bmp, links = pageLinks)
     }
   }
 
@@ -1734,6 +2418,7 @@ object DocumentViewerEngine {
     documentTitle: String,
     formatBadge: String,
     ops: List<PageDrawOp>,
+    outLinks: MutableList<DocumentLinkRegion>? = null,
   ) {
     canvas.save()
     canvas.scale(scale, scale)
@@ -1790,7 +2475,6 @@ object DocumentViewerEngine {
           canvas.drawLine(op.x1, op.y1, op.x2, op.y2, strokePaint)
         }
         is PageDrawOp.TextLine -> {
-          textPaint.color = op.color
           textPaint.textSize = op.textSize
           val baseFamily = if (op.isMonospace) Typeface.MONOSPACE else Typeface.DEFAULT
           val style =
@@ -1801,7 +2485,65 @@ object DocumentViewerEngine {
               else -> Typeface.NORMAL
             }
           textPaint.typeface = Typeface.create(baseFamily, style)
-          canvas.drawText(op.text, op.x, op.y, textPaint)
+          val detectedLinks = detectLinksInText(op.text)
+          if (detectedLinks.isEmpty()) {
+            textPaint.color = op.color
+            textPaint.isUnderlineText = false
+            canvas.drawText(op.text, op.x, op.y, textPaint)
+          } else {
+            val isLightOnDark = op.color == android.graphics.Color.WHITE
+            val linkColor =
+              if (isLightOnDark) {
+                android.graphics.Color.rgb(187, 222, 251)
+              } else {
+                android.graphics.Color.rgb(21, 101, 192)
+              }
+            var cursor = 0
+            var drawX = op.x
+            for (link in detectedLinks) {
+              if (link.startIndex > cursor) {
+                val prefix = op.text.substring(cursor, link.startIndex)
+                textPaint.color = op.color
+                textPaint.isUnderlineText = false
+                canvas.drawText(prefix, drawX, op.y, textPaint)
+                drawX += textPaint.measureText(prefix)
+              }
+              val segText = op.text.substring(link.startIndex, link.endIndex)
+              textPaint.color = linkColor
+              textPaint.isUnderlineText = true
+              canvas.drawText(segText, drawX, op.y, textPaint)
+              val segW = textPaint.measureText(segText)
+              if (outLinks != null && segW > 0f) {
+                val left = (drawX / pageWidthPt.toFloat()).coerceIn(0f, 1f)
+                val right = ((drawX + segW) / pageWidthPt.toFloat()).coerceIn(0f, 1f)
+                val top = ((op.y - op.textSize * 0.95f) / pageHeightPt.toFloat()).coerceIn(0f, 1f)
+                val bottom = ((op.y + op.textSize * 0.30f) / pageHeightPt.toFloat()).coerceIn(0f, 1f)
+                if (right > left && bottom > top) {
+                  outLinks.add(
+                    DocumentLinkRegion(
+                      pageIndex = pageIndex,
+                      leftRatio = left,
+                      topRatio = top,
+                      rightRatio = right,
+                      bottomRatio = bottom,
+                      type = link.type,
+                      target = link.target,
+                      displayLabel = link.displayText,
+                    )
+                  )
+                }
+              }
+              drawX += segW
+              cursor = link.endIndex
+            }
+            if (cursor < op.text.length) {
+              val suffix = op.text.substring(cursor)
+              textPaint.color = op.color
+              textPaint.isUnderlineText = false
+              canvas.drawText(suffix, drawX, op.y, textPaint)
+            }
+            textPaint.isUnderlineText = false
+          }
         }
       }
     }
@@ -2881,9 +3623,10 @@ object DocumentViewerEngine {
 
     val signBox = RectF(48f, 580f, width - 48f, 750f)
     canvas.drawRoundRect(signBox, 12f, 12f, borderPaint)
-    canvas.drawText("3. Approval & Freehand Signature Box", 68f, 615f, sectionTitlePaint)
-    canvas.drawText("Draw your signature or stamp text inside the area below:", 68f, 642f, bodyPaint)
-    canvas.drawLine(68f, 715f, width - 68f, 715f, borderPaint)
+    canvas.drawText("3. Contact & Approval Box", 68f, 615f, sectionTitlePaint)
+    canvas.drawText("Web: https://developer.android.com  •  Email: support@example.com", 68f, 642f, bodyPaint)
+    canvas.drawText("Phone: +1 (555) 234-5678  •  Tap links in View mode or sign below:", 68f, 666f, bodyPaint)
+    canvas.drawLine(68f, 722f, width - 68f, 722f, borderPaint)
 
     val footerPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {

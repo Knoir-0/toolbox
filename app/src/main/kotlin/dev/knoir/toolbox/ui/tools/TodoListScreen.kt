@@ -2668,6 +2668,13 @@ fun TodoListScreen(
                 onDeleteSavedTask = { savedTaskId ->
                   deleteSavedTask(savedTaskId)
                 },
+                onReorderSavedTasks = { reordered ->
+                  savedTasks = reordered
+                },
+                onCommitSavedTasksOrder = { reordered ->
+                  savedTasks = reordered
+                  repo.saveSavedTasks(reordered)
+                },
                 onDismiss = {
                   focusManager.clearFocus()
                   animateSavedTasksTo(false)
@@ -3792,12 +3799,194 @@ private fun SavedTasksPanelContent(
   onAddSavedTask: (TodoItem) -> Unit,
   onSaveTemplate: (String) -> Unit,
   onDeleteSavedTask: (String) -> Unit,
+  onReorderSavedTasks: (List<TodoItem>) -> Unit,
+  onCommitSavedTasksOrder: (List<TodoItem>) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val density = LocalDensity.current
+  val haptic = LocalHapticFeedback.current
+  val savedListState = rememberLazyListState()
   var newTemplateText by rememberSaveable { mutableStateOf("") }
+
+  val savedTaskSpacingPx = with(density) { 8.dp.toPx() }
+  val defaultSavedTaskHeightPx = with(density) { 52.dp.toPx() }
+  val savedTaskMaxOverscrollPx = with(density) { 12.dp.toPx() }
+  val autoScrollEdgeThresholdPx = with(density) { 56.dp.toPx() }
+  val maxAutoScrollStepPx = with(density) { 14.dp.toPx() }
+
+  var savedListCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+  var draggedSavedTaskId by remember { mutableStateOf<String?>(null) }
+  var savedDragOffsetY by remember { mutableFloatStateOf(0f) }
+  var initialSavedDragOrder by remember { mutableStateOf<List<TodoItem>?>(null) }
+  var savedDragPointerRootY by remember { mutableStateOf<Float?>(null) }
+  var savedDragTopEdgeTriggerY by remember { mutableStateOf<Float?>(null) }
+  var savedDragBottomEdgeTriggerY by remember { mutableStateOf<Float?>(null) }
+  var savedAutoScrollSpeedPx by remember { mutableFloatStateOf(0f) }
+  val savedTaskHeightsPx = remember { mutableStateMapOf<String, Float>() }
+
+  val currentSavedTasks by rememberUpdatedState(savedTasks)
+  val currentOnReorderSavedTasks by rememberUpdatedState(onReorderSavedTasks)
+  val currentOnCommitSavedTasksOrder by rememberUpdatedState(onCommitSavedTasksOrder)
+
+  fun resolveVisibleSavedListViewportBounds(): Pair<Float, Float>? {
+    val listCoords = savedListCoordinates?.takeIf { it.isAttached } ?: return null
+    val listBounds = listCoords.boundsInRoot()
+    return if (listBounds.bottom > listBounds.top) listBounds.top to listBounds.bottom else null
+  }
+
+  fun updateSavedDragAutoScrollSpeed(pointerRootY: Float?, isPointerMove: Boolean) {
+    val activeSavedId = draggedSavedTaskId
+    if (activeSavedId == null || pointerRootY == null) {
+      savedAutoScrollSpeedPx = 0f
+      return
+    }
+    val (visibleTop, visibleBottom) = resolveVisibleSavedListViewportBounds() ?: run {
+      savedAutoScrollSpeedPx = 0f
+      return
+    }
+    val items = currentSavedTasks
+    val currentIndex = items.indexOfFirst { it.id == activeSavedId }
+    val canMoveBackward = currentIndex > 0
+    val canMoveForward = currentIndex in 0 until items.lastIndex
+
+    val defaultTopTrigger = visibleTop + autoScrollEdgeThresholdPx
+    val defaultBottomTrigger = visibleBottom - autoScrollEdgeThresholdPx
+    val topTrigger = savedDragTopEdgeTriggerY ?: defaultTopTrigger
+    val bottomTrigger = savedDragBottomEdgeTriggerY ?: defaultBottomTrigger
+
+    savedAutoScrollSpeedPx = TodoListEngine.calculateDragAutoScrollSpeed(
+      pointerY = pointerRootY,
+      viewportTop = visibleTop,
+      viewportBottom = visibleBottom,
+      edgeThresholdPx = autoScrollEdgeThresholdPx,
+      maxScrollStepPx = maxAutoScrollStepPx,
+      canScrollBackward = savedListState.canScrollBackward,
+      canScrollForward = savedListState.canScrollForward,
+      canMoveItemBackward = canMoveBackward,
+      canMoveItemForward = canMoveForward,
+      topEdgeTriggerY = topTrigger,
+      bottomEdgeTriggerY = bottomTrigger,
+    )
+
+    if (isPointerMove) {
+      savedDragTopEdgeTriggerY = minOf(defaultTopTrigger, maxOf(topTrigger, pointerRootY))
+      savedDragBottomEdgeTriggerY = maxOf(defaultBottomTrigger, minOf(bottomTrigger, pointerRootY))
+    }
+  }
+
+  fun initializeSavedDragEdgeTriggers(startRootY: Float?) {
+    savedDragPointerRootY = startRootY
+    savedAutoScrollSpeedPx = 0f
+    val viewportBounds = resolveVisibleSavedListViewportBounds()
+    if (viewportBounds != null && startRootY != null) {
+      val (visibleTop, visibleBottom) = viewportBounds
+      savedDragTopEdgeTriggerY = minOf(startRootY, visibleTop + autoScrollEdgeThresholdPx)
+      savedDragBottomEdgeTriggerY = maxOf(startRootY, visibleBottom - autoScrollEdgeThresholdPx)
+    } else {
+      savedDragTopEdgeTriggerY = null
+      savedDragBottomEdgeTriggerY = null
+    }
+  }
+
+  fun clearSavedDragAutoScrollState() {
+    savedDragPointerRootY = null
+    savedDragTopEdgeTriggerY = null
+    savedDragBottomEdgeTriggerY = null
+    savedAutoScrollSpeedPx = 0f
+  }
+
+  fun startDraggingSavedTask(savedTaskId: String, startRootY: Float? = null) {
+    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    draggedSavedTaskId = savedTaskId
+    savedDragOffsetY = 0f
+    initialSavedDragOrder = currentSavedTasks
+    initializeSavedDragEdgeTriggers(startRootY)
+  }
+
+  fun onDragSavedTaskDelta(savedTaskId: String, deltaY: Float, pointerRootY: Float? = null) {
+    if (draggedSavedTaskId != savedTaskId) return
+    if (pointerRootY != null) {
+      savedDragPointerRootY = pointerRootY
+    }
+    val firstVisibleIndex = savedListState.firstVisibleItemIndex
+    val firstVisibleOffset = savedListState.firstVisibleItemScrollOffset
+    val items = currentSavedTasks
+
+    val stepResult = TodoListEngine.calculateDragReorder(
+      items = items,
+      draggedId = savedTaskId,
+      idSelector = { it.id },
+      currentOffsetY = savedDragOffsetY + deltaY,
+      itemHeightsPx = savedTaskHeightsPx,
+      defaultItemHeightPx = defaultSavedTaskHeightPx,
+      itemSpacingPx = savedTaskSpacingPx,
+      maxOverscrollPx = savedTaskMaxOverscrollPx,
+    )
+
+    savedDragOffsetY = stepResult.remainingOffsetY
+    if (stepResult.moved) {
+      currentOnReorderSavedTasks(stepResult.items)
+      val minIdx = minOf(stepResult.fromIndex, stepResult.toIndex)
+      val maxIdx = maxOf(stepResult.fromIndex, stepResult.toIndex)
+      if (firstVisibleIndex in minIdx..maxIdx) {
+        savedListState.requestScrollToItem(firstVisibleIndex, firstVisibleOffset)
+      }
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+    updateSavedDragAutoScrollSpeed(
+      pointerRootY = pointerRootY ?: savedDragPointerRootY,
+      isPointerMove = pointerRootY != null,
+    )
+  }
+
+  fun endDraggingSavedTask() {
+    val before = initialSavedDragOrder
+    val after = currentSavedTasks
+    draggedSavedTaskId = null
+    savedDragOffsetY = 0f
+    initialSavedDragOrder = null
+    clearSavedDragAutoScrollState()
+
+    if (before != null && before != after) {
+      currentOnCommitSavedTasksOrder(after)
+    }
+  }
+
+  LaunchedEffect(draggedSavedTaskId, savedAutoScrollSpeedPx) {
+    val activeSavedId = draggedSavedTaskId
+    if (activeSavedId == null || savedAutoScrollSpeedPx == 0f) {
+      return@LaunchedEffect
+    }
+    while (
+      isActive &&
+      draggedSavedTaskId == activeSavedId &&
+      savedAutoScrollSpeedPx != 0f
+    ) {
+      val canScroll = if (savedAutoScrollSpeedPx < 0f) {
+        savedListState.canScrollBackward
+      } else {
+        savedListState.canScrollForward
+      }
+      if (!canScroll) {
+        savedAutoScrollSpeedPx = 0f
+        break
+      }
+      val consumed = savedListState.scrollBy(savedAutoScrollSpeedPx)
+      if (consumed != 0f) {
+        onDragSavedTaskDelta(activeSavedId, consumed, pointerRootY = null)
+      } else {
+        savedAutoScrollSpeedPx = 0f
+        break
+      }
+      delay(16L)
+    }
+  }
+
   LaunchedEffect(isExpanded) {
     if (isExpanded && newTemplateText.isEmpty() && currentInputTitle.isNotBlank()) {
       newTemplateText = currentInputTitle.trim()
+    } else if (!isExpanded && draggedSavedTaskId != null) {
+      endDraggingSavedTask()
     }
   }
 
@@ -4000,34 +4189,155 @@ private fun SavedTasksPanelContent(
       }
     } else {
       LazyColumn(
+        state = savedListState,
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f)
-          .padding(horizontal = 16.dp),
+          .padding(horizontal = 16.dp)
+          .onGloballyPositioned { savedListCoordinates = it }
+          .testTag("todo_saved_tasks_list"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
       ) {
         items(savedTasks, key = { it.id }) { savedTask ->
+          val isBeingDragged = draggedSavedTaskId == savedTask.id
+          val dragScale by animateFloatAsState(
+            targetValue = if (isBeingDragged) 1.03f else 1.0f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+            label = "saved_drag_scale",
+          )
+          val currentDragScale by rememberUpdatedState(dragScale)
+
           Card(
             modifier = Modifier
               .fillMaxWidth()
+              .animateItem(
+                placementSpec = if (isBeingDragged) {
+                  null
+                } else {
+                  spring(
+                    stiffness = Spring.StiffnessMediumLow,
+                    visibilityThreshold = IntOffset.VisibilityThreshold,
+                  )
+                },
+              )
+              .zIndex(if (isBeingDragged) 2f else 1f)
+              .graphicsLayer {
+                translationY = if (isBeingDragged) savedDragOffsetY else 0f
+                scaleX = dragScale
+                scaleY = dragScale
+              }
+              .onGloballyPositioned { coords ->
+                val heightPx = coords.size.height.toFloat()
+                if (heightPx > 0f) {
+                  savedTaskHeightsPx[savedTask.id] = heightPx
+                }
+              }
               .clip(RoundedCornerShape(14.dp))
-              .clickable { onAddSavedTask(savedTask) }
+              .clickable(enabled = draggedSavedTaskId == null) { onAddSavedTask(savedTask) }
               .testTag("todo_saved_item_${savedTask.id}"),
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(
-              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+              containerColor = if (isBeingDragged) {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+              } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+              },
             ),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            border = if (isBeingDragged) {
+              BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+            } else {
+              BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            },
+            elevation = CardDefaults.cardElevation(
+              defaultElevation = if (isBeingDragged) 6.dp else 0.dp,
+            ),
           ) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(start = 10.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
+              var savedDragHandleCoords by remember(savedTask.id) { mutableStateOf<LayoutCoordinates?>(null) }
+              var lastSavedDownLocalOffset by remember(savedTask.id) { mutableStateOf<Offset?>(null) }
+              Box(
+                modifier = Modifier
+                  .size(36.dp)
+                  .clip(CircleShape)
+                  .onGloballyPositioned { savedDragHandleCoords = it }
+                  .pointerInput(savedTask.id) {
+                    awaitPointerEventScope {
+                      while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val firstNewDown = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                        if (firstNewDown != null) {
+                          lastSavedDownLocalOffset = firstNewDown.position
+                        }
+                      }
+                    }
+                  }
+                  .pointerInput(savedTask.id) {
+                    var draggingThis = false
+                    try {
+                      detectDragGestures(
+                        onDragStart = { startOffset ->
+                          draggingThis = true
+                          val initialLocalOffset = lastSavedDownLocalOffset ?: startOffset
+                          val startRootY = savedDragHandleCoords
+                            ?.takeIf { it.isAttached }
+                            ?.localToRoot(initialLocalOffset)
+                            ?.y
+                          startDraggingSavedTask(savedTask.id, startRootY)
+                        },
+                        onDrag = { change, dragAmount ->
+                          change.consume()
+                          val pointerRootY = savedDragHandleCoords
+                            ?.takeIf { it.isAttached }
+                            ?.localToRoot(change.position)
+                            ?.y
+                          onDragSavedTaskDelta(
+                            savedTaskId = savedTask.id,
+                            deltaY = dragAmount.y * currentDragScale,
+                            pointerRootY = pointerRootY,
+                          )
+                        },
+                        onDragEnd = {
+                          draggingThis = false
+                          lastSavedDownLocalOffset = null
+                          endDraggingSavedTask()
+                        },
+                        onDragCancel = {
+                          draggingThis = false
+                          lastSavedDownLocalOffset = null
+                          endDraggingSavedTask()
+                        },
+                      )
+                    } finally {
+                      if (draggingThis) {
+                        lastSavedDownLocalOffset = null
+                        endDraggingSavedTask()
+                      }
+                    }
+                  }
+                  .testTag("todo_saved_item_drag_${savedTask.id}"),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Menu,
+                  contentDescription = "Drag to reorder",
+                  tint = if (isBeingDragged) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                  },
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+
+              Spacer(modifier = Modifier.width(4.dp))
+
               Box(
                 modifier = Modifier
                   .size(32.dp)
@@ -4064,6 +4374,7 @@ private fun SavedTasksPanelContent(
 
               IconButton(
                 onClick = { onDeleteSavedTask(savedTask.id) },
+                enabled = draggedSavedTaskId == null,
                 modifier = Modifier
                   .size(32.dp)
                   .testTag("todo_saved_item_delete_${savedTask.id}"),

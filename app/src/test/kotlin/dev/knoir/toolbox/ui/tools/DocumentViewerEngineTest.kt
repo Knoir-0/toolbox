@@ -401,4 +401,172 @@ class DocumentViewerEngineTest {
     assertEquals("&bogus; &#xD800;", DocumentViewerEngine.unescapeHtmlEntities("&bogus; &#xD800;"))
     assertEquals("plain text", DocumentViewerEngine.unescapeHtmlEntities("plain text"))
   }
+
+  @Test
+  fun detectLinksInText_detectsUrlsEmailsAndPhoneNumbersWithoutFalsePositives() {
+    val line =
+      "Visit https://developer.android.com/docs_(v2). Also www.example.org, " +
+        "email support@example.com or call +1 (555) 234-5678! " +
+        "Ignore date 2026-12-07 and IP 192.168.1.1."
+
+    val detected = DocumentViewerEngine.detectLinksInText(line)
+    assertEquals(4, detected.size)
+
+    assertEquals(DocumentLinkType.URL, detected[0].type)
+    assertEquals("https://developer.android.com/docs_(v2)", detected[0].target)
+    assertEquals("https://developer.android.com/docs_(v2)", detected[0].displayText)
+
+    assertEquals(DocumentLinkType.URL, detected[1].type)
+    assertEquals("https://www.example.org", detected[1].target)
+    assertEquals("www.example.org", detected[1].displayText)
+
+    assertEquals(DocumentLinkType.EMAIL, detected[2].type)
+    assertEquals("mailto:support@example.com", detected[2].target)
+    assertEquals("support@example.com", detected[2].displayText)
+
+    assertEquals(DocumentLinkType.PHONE, detected[3].type)
+    assertEquals("tel:+15552345678", detected[3].target)
+    assertEquals("+1 (555) 234-5678", detected[3].displayText)
+  }
+
+  @Test
+  fun classifyLinkUri_handlesSupportedSchemesAndRejectsUnsafeSchemes() {
+    val url = DocumentViewerEngine.classifyLinkUri("https://example.com/path")
+    assertNotNull(url)
+    assertEquals(DocumentLinkType.URL, url!!.type)
+    assertEquals("https://example.com/path", url.target)
+
+    val mail = DocumentViewerEngine.classifyLinkUri("mailto:hello@example.org?subject=Hi")
+    assertNotNull(mail)
+    assertEquals(DocumentLinkType.EMAIL, mail!!.type)
+    assertEquals("mailto:hello@example.org?subject=Hi", mail.target)
+    assertEquals("hello@example.org", mail.displayLabel)
+
+    val phone = DocumentViewerEngine.classifyLinkUri("tel:+1 (800) 555-0199")
+    assertNotNull(phone)
+    assertEquals(DocumentLinkType.PHONE, phone!!.type)
+    assertEquals("tel:+18005550199", phone.target)
+
+    assertNull(DocumentViewerEngine.classifyLinkUri("javascript:alert(1)"))
+    assertNull(DocumentViewerEngine.classifyLinkUri("file:///etc/passwd"))
+  }
+
+  @Test
+  fun findLinkAtNormalizedPoint_matchesWithTouchPaddingAndPicksClosest() {
+    val leftLink =
+      DocumentLinkRegion(
+        pageIndex = 0,
+        leftRatio = 0.10f,
+        topRatio = 0.20f,
+        rightRatio = 0.30f,
+        bottomRatio = 0.24f,
+        type = DocumentLinkType.URL,
+        target = "https://example.com",
+        displayLabel = "example.com",
+      )
+    val rightLink =
+      DocumentLinkRegion(
+        pageIndex = 0,
+        leftRatio = 0.32f,
+        topRatio = 0.20f,
+        rightRatio = 0.60f,
+        bottomRatio = 0.24f,
+        type = DocumentLinkType.EMAIL,
+        target = "mailto:team@example.com",
+        displayLabel = "team@example.com",
+      )
+    val links = listOf(leftLink, rightLink)
+
+    assertEquals(leftLink, DocumentViewerEngine.findLinkAtNormalizedPoint(links, 0.20f, 0.22f))
+    // Slightly outside bottom edge still hits within touch padding
+    assertEquals(rightLink, DocumentViewerEngine.findLinkAtNormalizedPoint(links, 0.45f, 0.25f))
+    // Far away returns null
+    assertNull(DocumentViewerEngine.findLinkAtNormalizedPoint(links, 0.85f, 0.85f))
+  }
+
+  @Test
+  fun extractPdfAnnotationLinksFromRawPdf_parsesRectAndUriWithTopDownCoordinates() {
+    val fakePdf =
+      """
+      1 0 obj
+      << /Type /Page /MediaBox [0 0 600 800] /Annots [2 0 R 3 0 R] >>
+      endobj
+      2 0 obj
+      << /Type /Annot /Subtype /Link /Rect [60 600 300 640] /A << /S /URI /URI (https://example.com) >> >>
+      endobj
+      3 0 obj
+      << /Type /Annot /Subtype /Link /Rect [60 500 240 540] /A 4 0 R >>
+      endobj
+      4 0 obj
+      << /S /URI /URI (mailto:info@example.com) >>
+      endobj
+      """.trimIndent()
+
+    val linksByPage = DocumentViewerEngine.extractPdfAnnotationLinksFromRawPdf(fakePdf)
+    val page0Links = linksByPage[0]
+    assertNotNull(page0Links)
+    assertEquals(2, page0Links!!.size)
+
+    val urlLink = page0Links[0]
+    assertEquals(DocumentLinkType.URL, urlLink.type)
+    assertEquals("https://example.com", urlLink.target)
+    assertEquals(0.10f, urlLink.leftRatio, 0.001f)
+    assertEquals(0.50f, urlLink.rightRatio, 0.001f)
+    // y=640 on height=800 -> top = 1 - 640/800 = 0.20; y=600 -> bottom = 1 - 600/800 = 0.25
+    assertEquals(0.20f, urlLink.topRatio, 0.001f)
+    assertEquals(0.25f, urlLink.bottomRatio, 0.001f)
+
+    val mailLink = page0Links[1]
+    assertEquals(DocumentLinkType.EMAIL, mailLink.type)
+    assertEquals("mailto:info@example.com", mailLink.target)
+  }
+
+  @Test
+  fun parseHtmlAndDocx_preserveExplicitHyperlinkTargets() {
+    val htmlBlocks =
+      DocumentViewerEngine.parseHtmlBlocks(
+        "<p>Read our <a href=\"https://example.com/guide\">guide</a> or <a href=\"mailto:help@example.com\">email us</a>.</p>"
+      )
+    val htmlText = htmlBlocks.filterIsInstance<DocumentBlock.Paragraph>().joinToString(" ") { it.text }
+    assertTrue(htmlText.contains("https://example.com/guide"))
+    assertTrue(htmlText.contains("mailto:help@example.com"))
+
+    val tempDir = Files.createTempDirectory("doc_viewer_docx_links_test").toFile()
+    try {
+      val docxFile = File(tempDir, "links.docx")
+      ZipOutputStream(docxFile.outputStream()).use { zos ->
+        zos.putNextEntry(ZipEntry("word/_rels/document.xml.rels"))
+        zos.write(
+          """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://kotlinlang.org" TargetMode="External"/>
+          </Relationships>
+          """.trimIndent().toByteArray(Charsets.UTF_8)
+        )
+        zos.closeEntry()
+        zos.putNextEntry(ZipEntry("word/document.xml"))
+        zos.write(
+          """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <w:body>
+              <w:p>
+                <w:r><w:t>Docs: </w:t></w:r>
+                <w:hyperlink r:id="rId5"><w:r><w:t>Kotlin Website</w:t></w:r></w:hyperlink>
+              </w:p>
+            </w:body>
+          </w:document>
+          """.trimIndent().toByteArray(Charsets.UTF_8)
+        )
+        zos.closeEntry()
+      }
+      val docxBlocks = DocumentViewerEngine.parseDocxBlocks(docxFile)
+      val docxText = docxBlocks.filterIsInstance<DocumentBlock.Paragraph>().joinToString(" ") { it.text }
+      assertTrue(docxText.contains("Kotlin Website"))
+      assertTrue(docxText.contains("https://kotlinlang.org"))
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
 }

@@ -1057,6 +1057,51 @@ class NotesScreenTest {
   }
 
   @Test
+  fun todoListScreen_savedTasksDragHandle_reordersAndPersistsSavedTasks() {
+    val todoRepo = InMemoryTodoListRepository(
+      initialTasks = emptyList(),
+      initialSavedTasks = listOf(
+        TodoItem(id = "saved-1", title = "First Saved"),
+        TodoItem(id = "saved-2", title = "Second Saved"),
+        TodoItem(id = "saved-3", title = "Third Saved"),
+      ),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        TodoListScreen(repository = todoRepo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle").performClick()
+    composeTestRule.waitForIdle()
+
+    val firstHandle = composeTestRule.onNodeWithTag("todo_saved_item_drag_saved-1", useUnmergedTree = true)
+    val thirdCardBounds = composeTestRule
+      .onNodeWithTag("todo_saved_item_saved-3")
+      .fetchSemanticsNode()
+      .boundsInRoot
+    val firstHandleBounds = firstHandle.fetchSemanticsNode().boundsInRoot
+    val dragDeltaY = (thirdCardBounds.center.y - firstHandleBounds.center.y) + 24f
+
+    firstHandle.performTouchInput {
+      down(center)
+      moveBy(androidx.compose.ui.geometry.Offset(0f, dragDeltaY / 2f))
+      advanceEventTime(40L)
+      moveBy(androidx.compose.ui.geometry.Offset(0f, dragDeltaY / 2f))
+      advanceEventTime(40L)
+      up()
+    }
+    composeTestRule.waitForIdle()
+
+    assertEquals(
+      listOf("saved-2", "saved-3", "saved-1"),
+      todoRepo.loadSavedTasks().map { it.id },
+    )
+  }
+
+  @Test
   fun notesScreen_reorderingChecklistItemsNearVisibleEdges_autoScrollsAndReordersList() {
     val items = (1..22).map { index ->
       NoteChecklistItem(
