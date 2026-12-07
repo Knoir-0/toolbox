@@ -52,7 +52,7 @@ const val PREF_KEY_GOOD_CURRENT_MESSAGE = "good_current_message"
 const val PREF_KEY_GOOD_RECENT_MESSAGES = "good_recent_messages"
 const val GOOD_TAP_TO_REFRESH_TEXT = "tap to refresh"
 const val GOOD_WORD_BLACKLIST_PROBABILITY = 0.8f
-const val GOOD_RECENT_BLACKLIST_FRACTION = 0.10f
+const val GOOD_RECENT_BLACKLIST_FRACTION = 0.20f
 
 private val GOOD_WORD_SPLIT_REGEX = Regex("""[^\p{L}\p{N}']+""")
 
@@ -300,6 +300,38 @@ val GOOD_POSITIVE_MESSAGES: List<String> = listOf(
   "did you eat today?",
   "had enough water?",
   "need a hug?",
+  "spend some time",
+  "take some peace",
+  "peaceful moments",
+  "enjoy some peace",
+  "take a breather",
+  "quiet is nice",
+  "find some quiet",
+  "let it settle",
+  "build something cool",
+  "try something new",
+  "see what happens",
+  "taking it easy?",
+  "let the chaos be",
+  "sit with it",
+  "catch your breath",
+  "ease into it",
+  "drift for a bit",
+  "don't force it",
+  "need a moment?",
+  "getting enough rest?",
+  "ready when you are",
+  "trust the process",
+  "ride the wave",
+  "it'll work out",
+  "figure it out later",
+  "try it anyway",
+  "embrace chaos",
+  "keep it simple",
+  "wander a bit",
+  "wing it",
+  "it works out",
+  "follow curiosity",
 )
 
 val DEFAULT_GOOD_MESSAGE: String = GOOD_POSITIVE_MESSAGES.first()
@@ -308,8 +340,8 @@ val DEFAULT_GOOD_MESSAGE: String = GOOD_POSITIVE_MESSAGES.first()
  * Computes how many recently displayed messages (oldest-to-newest sliding window) should be
  * remembered and blacklisted for a catalog of size [totalMessages].
  *
- * Defaults to 10% ([GOOD_RECENT_BLACKLIST_FRACTION]) of [totalMessages] (e.g. 23 messages for the
- * 230-item [GOOD_POSITIVE_MESSAGES] catalog), clamped to `[1, totalMessages - 1]` whenever
+ * Defaults to 20% ([GOOD_RECENT_BLACKLIST_FRACTION]) of [totalMessages] (e.g. 52 messages for the
+ * 262-item [GOOD_POSITIVE_MESSAGES] catalog), clamped to `[1, totalMessages - 1]` whenever
  * [totalMessages] > 1 so at least one candidate always remains available.
  */
 fun computeGoodRecentBlacklistSize(
@@ -358,10 +390,10 @@ internal fun decodeGoodRecentMessages(encoded: String?): List<String> =
 
 /**
  * Picks a new positive message from [messages], guaranteed to be different from [currentMessage]
- * and excluding the last [recentBlacklistFraction] (10% by default) of displayed messages in
+ * and excluding the last [recentBlacklistFraction] (20% by default) of displayed messages in
  * [recentMessages] whenever [messages] has enough distinct entries.
  *
- * As more messages are displayed, older entries age out of the 10% [recentMessages] window and
+ * As more messages are displayed, older entries age out of the 20% [recentMessages] window and
  * gradually make their way back into rotation. In addition, [wordBlacklistProbability] (80% by
  * default) of the time all words present in [currentMessage] are blacklisted when filtering
  * candidate messages (falling back to non-blacklisted candidates if every remaining candidate
