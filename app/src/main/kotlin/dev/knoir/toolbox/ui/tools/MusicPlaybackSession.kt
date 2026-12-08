@@ -2396,9 +2396,11 @@ class MusicPlaybackSession(
           existingMp.seekTo(currentPositionMs.toInt().coerceAtLeast(0))
         }
         if (isPlaying && !existingMp.isPlaying) {
+          MusicPlayerEngine.clearInternalPlaybackPaused()
           existingMp.start()
           applyPlaybackSpeed(existingMp)
         } else if (!isPlaying && existingMp.isPlaying) {
+          MusicPlayerEngine.recordInternalPlaybackPaused()
           existingMp.pause()
           try {
             val pausedPos = existingMp.currentPosition.toLong()
@@ -2529,6 +2531,12 @@ class MusicPlaybackSession(
 
   private fun applyPlayingState(playing: Boolean) {
     if (isReleased) return
+    val wasPlaying = isPlaying
+    if (playing) {
+      MusicPlayerEngine.clearInternalPlaybackPaused()
+    } else if (wasPlaying) {
+      MusicPlayerEngine.recordInternalPlaybackPaused()
+    }
     isPlaying = playing
     val activeId = currentTrack?.id
     if (playing && activeId != null && lastCountedPlayTrackId != activeId) {
@@ -2683,6 +2691,9 @@ class MusicPlaybackSession(
     } else {
       pausedForTransientFocusLoss = false
       activePlayInstanceId++
+      if (isPlaying) {
+        MusicPlayerEngine.recordInternalPlaybackPaused()
+      }
       isPlaying = false
       currentPositionMs = 0L
       try {

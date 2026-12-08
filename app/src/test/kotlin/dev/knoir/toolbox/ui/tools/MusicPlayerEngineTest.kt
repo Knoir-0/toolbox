@@ -3785,4 +3785,107 @@ class MusicPlayerEngineTest {
       0.001f,
     )
   }
+
+  @Test
+  fun pausingPlayback_doesNotYieldAudioFocusToIdleOrPlaceholderExternalSession() {
+    MusicPlayerEngine.resetPlaybackSession()
+    val tracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS
+    val session = MusicPlaybackSession(context = null, initialTracks = tracks)
+    synchronized(MusicPlayerEngine) {
+      MusicPlayerEngine.activeSessionState = session
+    }
+    try {
+      // 1. Idle/empty external MediaControllers (e.g. YouTube Music STATE_NONE or null with blank metadata)
+      //    must NOT be treated as playing even if systemMusicStreamActive is true during audio drain.
+      assertFalse(
+        MusicPlayerEngine.resolveExternalControllerIsPlaying(
+          playbackState = android.media.session.PlaybackState.STATE_NONE,
+          hasTrackMetadata = false,
+          hasOngoingNotification = false,
+          systemMusicStreamActive = true,
+        )
+      )
+      assertFalse(
+        MusicPlayerEngine.resolveExternalControllerIsPlaying(
+          playbackState = null,
+          hasTrackMetadata = false,
+          hasOngoingNotification = false,
+          systemMusicStreamActive = true,
+        )
+      )
+      assertFalse(
+        MusicPlayerEngine.resolveExternalControllerIsPlaying(
+          playbackState = android.media.session.PlaybackState.STATE_PAUSED,
+          hasTrackMetadata = true,
+          hasOngoingNotification = true,
+          systemMusicStreamActive = true,
+        )
+      )
+      assertTrue(
+        MusicPlayerEngine.resolveExternalControllerIsPlaying(
+          playbackState = android.media.session.PlaybackState.STATE_PLAYING,
+          hasTrackMetadata = false,
+          hasOngoingNotification = false,
+          systemMusicStreamActive = false,
+        )
+      )
+
+      // 2. Pause grace window activates when pausing Toolbox playback and clears on resume
+      session.playTrackInContext(tracks[0], tracks)
+      assertTrue(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+      assertFalse(MusicPlayerEngine.isWithinInternalPauseAudioDrainGrace())
+
+      session.setPlayingState(false)
+      assertFalse(session.isPlaying)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+      val pauseTs = MusicPlayerEngine.lastInternalPauseElapsedMs
+      assertTrue(pauseTs > 0L)
+      assertTrue(MusicPlayerEngine.isWithinInternalPauseAudioDrainGrace(nowElapsedMs = pauseTs + 250L, lastPauseElapsedMs = pauseTs))
+      assertFalse(
+        MusicPlayerEngine.isWithinInternalPauseAudioDrainGrace(
+          nowElapsedMs = pauseTs + MusicPlayerEngine.INTERNAL_PAUSE_AUDIO_DRAIN_GRACE_MS + 1L,
+          lastPauseElapsedMs = pauseTs,
+        )
+      )
+
+      // 3. A placeholder system-sync update (e.g. "YouTube Music" with no track/artist/album) during
+      //    the pause drain grace window must NOT steal Toolbox's audio focus or take over activeSystemMediaInfo.
+      MusicPlayerEngine.applyExternalSystemMediaMetadata(
+        title = "YouTube Music",
+        artist = "",
+        album = "",
+        sourcePackage = "com.google.android.apps.youtube.music",
+        sourceAppName = "YouTube Music",
+        isPlaying = true,
+        fromSystemSync = true,
+      )
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+
+      // 4. A real external track with metadata DOES legitimately take over when Toolbox is paused.
+      MusicPlayerEngine.applyExternalSystemMediaMetadata(
+        title = "Real Song",
+        artist = "Real Artist",
+        album = "Real Album",
+        sourcePackage = "com.google.android.apps.youtube.music",
+        sourceAppName = "YouTube Music",
+        isPlaying = true,
+        fromSystemSync = true,
+      )
+      assertFalse(session.hasSystemAudioFocus)
+      assertFalse(session.isActiveSystemMediaPlayer)
+      assertEquals("Real Song", MusicPlayerEngine.activeSystemMediaInfo?.title)
+
+      // 5. Resuming Toolbox clears the pause drain grace timestamp and reclaims ownership
+      session.setPlayingState(true)
+      assertEquals(0L, MusicPlayerEngine.lastInternalPauseElapsedMs)
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+    } finally {
+      session.release()
+      MusicPlayerEngine.resetPlaybackSession()
+    }
+  }
 }

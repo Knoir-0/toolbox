@@ -8299,8 +8299,16 @@ object MusicPlayerEngine {
       return info
     }
     if (info.isPlaying) {
-      activeSessionState?.takeIf { !it.isReleased && !it.isPlaying && it.hasSystemAudioFocus }
-        ?.yieldSystemAudioFocusToExternalPlayer()
+      val isPlaceholderSession = info.artist.isBlank() &&
+        info.album.isBlank() &&
+        (info.title.isBlank() || info.title.equals(info.sourceAppName, ignoreCase = true))
+      val shouldSuppressYield = fromSystemSync &&
+        isPlaceholderSession &&
+        isWithinInternalPauseAudioDrainGrace()
+      if (!shouldSuppressYield) {
+        activeSessionState?.takeIf { !it.isReleased && !it.isPlaying && it.hasSystemAudioFocus }
+          ?.yieldSystemAudioFocusToExternalPlayer()
+      }
     }
     externalMediaSetFromSystemSync = fromSystemSync
     val isWidgetRelevantStateSame = existing != null &&
@@ -9051,6 +9059,60 @@ object MusicPlayerEngine {
     }
   }
 
+  internal const val INTERNAL_PAUSE_AUDIO_DRAIN_GRACE_MS = 1_500L
+
+  /**
+   * Elapsed realtime timestamp when Toolbox's built-in [MusicPlaybackSession] most recently
+   * transitioned from playing to paused, used so [isExternalAudioPlaybackActive] does not mistake
+   * Android's briefly still-draining AudioFlinger buffer (`AudioManager.isMusicActive`) for an
+   * external media player.
+   */
+  @Volatile
+  internal var lastInternalPauseElapsedMs: Long = 0L
+
+  private fun monotonicClockMs(): Long {
+    val elapsed = safeElapsedRealtimeMs()
+    return if (elapsed > 0L) elapsed else (System.nanoTime() / 1_000_000L).coerceAtLeast(1L)
+  }
+
+  internal fun recordInternalPlaybackPaused(nowElapsedMs: Long = monotonicClockMs()) {
+    lastInternalPauseElapsedMs = nowElapsedMs
+  }
+
+  internal fun clearInternalPlaybackPaused() {
+    lastInternalPauseElapsedMs = 0L
+  }
+
+  internal fun isWithinInternalPauseAudioDrainGrace(
+    nowElapsedMs: Long = monotonicClockMs(),
+    lastPauseElapsedMs: Long = lastInternalPauseElapsedMs,
+  ): Boolean {
+    if (lastPauseElapsedMs <= 0L || nowElapsedMs < lastPauseElapsedMs) return false
+    return (nowElapsedMs - lastPauseElapsedMs) <= INTERNAL_PAUSE_AUDIO_DRAIN_GRACE_MS
+  }
+
+  /**
+   * Determines whether an external [MediaController] should be treated as actively playing.
+   * Idle/empty sessions (`STATE_NONE` or `null` with no track metadata) are never inferred as
+   * playing solely from a system audio stream flag.
+   */
+  internal fun resolveExternalControllerIsPlaying(
+    playbackState: Int?,
+    hasTrackMetadata: Boolean,
+    hasOngoingNotification: Boolean,
+    systemMusicStreamActive: Boolean,
+  ): Boolean {
+    if (isPlaybackStateActive(playbackState)) return true
+    val explicitlyInactive =
+      playbackState == PlaybackState.STATE_NONE ||
+        playbackState == PlaybackState.STATE_PAUSED ||
+        playbackState == PlaybackState.STATE_STOPPED ||
+        playbackState == PlaybackState.STATE_ERROR
+    if (explicitlyInactive) return false
+    if (playbackState == null && !hasTrackMetadata) return false
+    return hasOngoingNotification || systemMusicStreamActive
+  }
+
   /**
    * Tracks whether an in-app video player (such as the Image Viewer or Video Editor) is currently
    * playing so [isExternalAudioPlaybackActive] does not mistake Toolbox's own `STREAM_MUSIC`
@@ -9103,7 +9165,7 @@ object MusicPlayerEngine {
           return true
         }
       }
-      if (isInAppVideoPlaybackActive || sawOwnActiveConfig) {
+      if (isInAppVideoPlaybackActive || sawOwnActiveConfig || isWithinInternalPauseAudioDrainGrace()) {
         false
       } else {
         audioManager.isMusicActive
@@ -9381,16 +9443,43 @@ object MusicPlayerEngine {
         return
       }
 
+      fun controllerHasTrackMetadata(ctrl: MediaController): Boolean {
+        return try {
+          val m = ctrl.metadata
+          val d = m?.description
+          val n = activeMediaNotifications[ctrl.packageName]
+          val t = m?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ?: d?.title?.toString()
+            ?: n?.title
+            ?: ""
+          val a = m?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: m?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            ?: d?.subtitle?.toString()
+            ?: n?.artist
+            ?: ""
+          val alb = m?.getString(MediaMetadata.METADATA_KEY_ALBUM)
+            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION)
+            ?: d?.description?.toString()
+            ?: n?.album
+            ?: ""
+          t.isNotBlank() || a.isNotBlank() || alb.isNotBlank()
+        } catch (_: Throwable) {
+          false
+        }
+      }
+
       fun isControllerPlaying(ctrl: MediaController): Boolean {
         return try {
           val st = ctrl.playbackState?.state
-          if (isPlaybackStateActive(st)) return true
           val notif = activeMediaNotifications[ctrl.packageName]
-          val explicitlyStoppedOrPaused =
-            st == PlaybackState.STATE_PAUSED ||
-              st == PlaybackState.STATE_STOPPED ||
-              st == PlaybackState.STATE_ERROR
-          !explicitlyStoppedOrPaused && (notif?.isOngoing == true || systemMusicStreamActive)
+          resolveExternalControllerIsPlaying(
+            playbackState = st,
+            hasTrackMetadata = controllerHasTrackMetadata(ctrl),
+            hasOngoingNotification = notif?.isOngoing == true,
+            systemMusicStreamActive = systemMusicStreamActive,
+          )
         } catch (_: Throwable) {
           false
         }
@@ -9420,12 +9509,16 @@ object MusicPlayerEngine {
         ?: externalControllers.first()
       activeExternalMediaController = chosen
 
+      val chosenState = try { chosen.playbackState?.state } catch (_: Throwable) { null }
       val playing = isControllerPlaying(chosen) ||
         (
           systemMusicStreamActive &&
             externalControllers.size == 1 &&
-            chosen.playbackState?.state != PlaybackState.STATE_STOPPED &&
-            chosen.playbackState?.state != PlaybackState.STATE_PAUSED
+            chosenState != null &&
+            chosenState != PlaybackState.STATE_NONE &&
+            chosenState != PlaybackState.STATE_STOPPED &&
+            chosenState != PlaybackState.STATE_PAUSED &&
+            chosenState != PlaybackState.STATE_ERROR
           )
       val meta = try { chosen.metadata } catch (_: Throwable) { null }
       val desc = try { meta?.description } catch (_: Throwable) { null }
@@ -9453,9 +9546,10 @@ object MusicPlayerEngine {
         title.isBlank() &&
         artist.isBlank() &&
         album.isBlank() &&
-        cachedNotif == null &&
+        cachedNotif?.isOngoing != true &&
         (pbState == null ||
           pbState.state == PlaybackState.STATE_NONE ||
+          pbState.state == PlaybackState.STATE_PAUSED ||
           pbState.state == PlaybackState.STATE_STOPPED ||
           pbState.state == PlaybackState.STATE_ERROR)
       ) {
@@ -10551,6 +10645,7 @@ object MusicPlayerEngine {
     }
     activeSessionState = null
     isMusicPlayingOverride = null
+    lastInternalPauseElapsedMs = 0L
     externalMediaSetFromSystemSync = false
     lastBroadcastReceivedElapsedMs = 0L
     externalSystemMediaInfo = null
