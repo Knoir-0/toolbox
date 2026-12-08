@@ -16,6 +16,8 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
 import android.provider.Settings
 import android.view.Surface as AndroidSurface
 import android.view.TextureView
@@ -102,6 +104,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Eject
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.Folder
@@ -166,6 +169,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -336,36 +340,6 @@ fun FilesScreen(
       .filter { vol -> FileManagerEngine.isSameOrDescendant(currentDirectory, vol.file) }
       .maxByOrNull { vol -> vol.file.absolutePath.length }
       ?: storageVolumes.firstOrNull()
-  }
-
-  // Listen for storage device connection and disconnection events
-  DisposableEffect(context, isInspection) {
-    if (isInspection) {
-      onDispose {}
-    } else {
-      val filter = IntentFilter().apply {
-        addAction(Intent.ACTION_MEDIA_MOUNTED)
-        addAction(Intent.ACTION_MEDIA_UNMOUNTED)
-        addAction(Intent.ACTION_MEDIA_EJECT)
-        addAction(Intent.ACTION_MEDIA_REMOVED)
-        addDataScheme("file")
-      }
-      val receiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context?, intent: Intent?) {
-          storageRevision++
-        }
-      }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-      } else {
-        context.registerReceiver(receiver, filter)
-      }
-      onDispose {
-        try {
-          context.unregisterReceiver(receiver)
-        } catch (_: Exception) {}
-      }
-    }
   }
 
   // Permission handling for reading storage/emulated/0
@@ -587,6 +561,7 @@ fun FilesScreen(
   var fileForGallery by remember { mutableStateOf<File?>(null) }
   var colorHexForColorPicker by remember { mutableStateOf<String?>(null) }
   var showSortMenu by remember { mutableStateOf(false) }
+  var volumeToUnmount by remember { mutableStateOf<StorageVolumeInfo?>(null) }
 
   val previewIndexCacheFile = remember(context, isInspection) {
     if (isInspection) null else GalleryEngine.getDefaultIndexCacheFile(context)
@@ -624,6 +599,135 @@ fun FilesScreen(
     isSelectionMode = false
     selectedPaths = emptySet()
     isFabExpanded = false
+  }
+
+  val latestCurrentDirectory by rememberUpdatedState(currentDirectory)
+  val latestStorageVolumes by rememberUpdatedState(storageVolumes)
+  val latestHasCustomRoot by rememberUpdatedState(hasCustomRoot)
+
+  fun handleVolumeUnmounted(unmountedDir: File?) {
+    storageRevision++
+    refreshTrigger++
+    if (latestHasCustomRoot) return
+    if (unmountedDir != null) {
+      if (volumeToUnmount?.file?.let { FileManagerEngine.isSameOrDescendant(it, unmountedDir) } == true) {
+        volumeToUnmount = null
+      }
+      clipboardState?.let { clip ->
+        val remaining = clip.items.filterNot { FileManagerEngine.isSameOrDescendant(it.file, unmountedDir) }
+        clipboardState = if (remaining.isEmpty()) null else clip.copy(items = remaining)
+      }
+      val fallbackDir = FileManagerEngine.resolveFallbackDirectoryForUnmountedPath(
+        currentDirectory = latestCurrentDirectory,
+        unmountedDirectory = unmountedDir,
+        storageVolumes = latestStorageVolumes,
+        homeDirectory = defaultUserRoot,
+      )
+      if (fallbackDir != null) {
+        navigateTo(fallbackDir)
+        Toast.makeText(context, "Drive unmounted", Toast.LENGTH_SHORT).show()
+      }
+    }
+  }
+
+  // Revert to Home view whenever the currently viewed drive disappears from mounted volumes
+  LaunchedEffect(storageVolumes, currentDirectory, hasCustomRoot, isInspection) {
+    if (!isInspection && !hasCustomRoot) {
+      if (volumeToUnmount != null && storageVolumes.none { it.id == volumeToUnmount?.id }) {
+        volumeToUnmount = null
+      }
+      clipboardState?.let { clip ->
+        val remaining = clip.items.filter { item ->
+          storageVolumes.any { vol -> FileManagerEngine.isSameOrDescendant(item.file, vol.file) }
+        }
+        if (remaining.size != clip.items.size) {
+          clipboardState = if (remaining.isEmpty()) null else clip.copy(items = remaining)
+        }
+      }
+      val fallbackDir = FileManagerEngine.resolveFallbackDirectoryOnUnmount(
+        currentDirectory = currentDirectory,
+        storageVolumes = storageVolumes,
+        homeDirectory = defaultUserRoot,
+      )
+      if (fallbackDir != null) {
+        navigateTo(fallbackDir)
+        refreshTrigger++
+      }
+    }
+  }
+
+  // Listen for storage device connection and disconnection events (BroadcastReceiver + API 30+ StorageVolumeCallback)
+  DisposableEffect(context, isInspection) {
+    if (isInspection) {
+      onDispose {}
+    } else {
+      val filter = IntentFilter().apply {
+        addAction(Intent.ACTION_MEDIA_MOUNTED)
+        addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+        addAction(Intent.ACTION_MEDIA_EJECT)
+        addAction(Intent.ACTION_MEDIA_REMOVED)
+        addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+        addDataScheme("file")
+      }
+      val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+          when (intent?.action) {
+            Intent.ACTION_MEDIA_UNMOUNTED,
+            Intent.ACTION_MEDIA_EJECT,
+            Intent.ACTION_MEDIA_REMOVED,
+            Intent.ACTION_MEDIA_BAD_REMOVAL,
+            -> {
+              val unmountedDir = intent.data?.path?.let { File(it) }
+              handleVolumeUnmounted(unmountedDir)
+            }
+            else -> {
+              storageRevision++
+              refreshTrigger++
+            }
+          }
+        }
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+      } else {
+        context.registerReceiver(receiver, filter)
+      }
+
+      val storageManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+      } else {
+        null
+      }
+      val volumeCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && storageManager != null) {
+        object : StorageManager.StorageVolumeCallback() {
+          override fun onStateChanged(volume: StorageVolume) {
+            if (!FileManagerEngine.isVolumeMountedState(volume.state)) {
+              handleVolumeUnmounted(volume.directory)
+            } else {
+              storageRevision++
+              refreshTrigger++
+            }
+          }
+        }.also { cb ->
+          try {
+            storageManager.registerStorageVolumeCallback(context.mainExecutor, cb)
+          } catch (_: Throwable) {}
+        }
+      } else {
+        null
+      }
+
+      onDispose {
+        try {
+          context.unregisterReceiver(receiver)
+        } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && storageManager != null && volumeCallback != null) {
+          try {
+            storageManager.unregisterStorageVolumeCallback(volumeCallback)
+          } catch (_: Exception) {}
+        }
+      }
+    }
   }
 
   val activeRoot = activeVolume?.file ?: userRoot
@@ -1202,6 +1306,10 @@ fun FilesScreen(
         isSortGroupSavedForFolder = isSortGroupSavedForFolder,
         onSelectVolume = { volume ->
           navigateTo(volume.file)
+        },
+        onUnmountVolume = { volume ->
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          volumeToUnmount = volume
         },
         onOpenSortMenu = { showSortMenu = true },
         onDismissSortMenu = { showSortMenu = false },
@@ -2055,6 +2163,21 @@ fun FilesScreen(
         },
       )
     }
+
+    volumeToUnmount?.let { volume ->
+      UnmountVolumeDialog(
+        volume = volume,
+        onDismiss = { volumeToUnmount = null },
+        onConfirm = {
+          volumeToUnmount = null
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          val opened = FileManagerEngine.openUnmountStorageSettings(context)
+          if (!opened) {
+            Toast.makeText(context, "Unable to open Storage settings", Toast.LENGTH_SHORT).show()
+          }
+        },
+      )
+    }
   }
 }
 
@@ -2504,6 +2627,7 @@ private fun StorageDevicePillRow(
   showSortMenu: Boolean = false,
   isSortGroupSavedForFolder: Boolean = false,
   onSelectVolume: (StorageVolumeInfo) -> Unit,
+  onUnmountVolume: ((StorageVolumeInfo) -> Unit)? = null,
   onOpenSortMenu: () -> Unit = {},
   onDismissSortMenu: () -> Unit = {},
   onSelectSortOrder: (FileSortOrder) -> Unit = {},
@@ -2533,6 +2657,29 @@ private fun StorageDevicePillRow(
           selected = isSelected,
           onClick = { onSelectVolume(volume) },
           leadingIcon = icon,
+          trailingIcon = if (volume.isRemovable && onUnmountVolume != null) {
+            {
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                  .size(20.dp)
+                  .clip(CircleShape)
+                  .clickable(
+                    onClickLabel = "Unmount ${volume.name}",
+                    onClick = { onUnmountVolume(volume) },
+                  )
+                  .testTag("unmount_volume_${volume.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Eject,
+                  contentDescription = "Unmount ${volume.name}",
+                  modifier = Modifier.size(15.dp),
+                )
+              }
+            }
+          } else {
+            null
+          },
           label = volume.name,
           testTag = "storage_pill_${volume.id}",
         )
@@ -4211,6 +4358,29 @@ internal fun DeleteConfirmDialog(
       }
     },
   )
+}
+
+@Composable
+internal fun UnmountVolumeDialog(
+  volume: StorageVolumeInfo,
+  onDismiss: () -> Unit,
+  onConfirm: () -> Unit,
+) {
+  ToolboxAlertDialog(
+    onDismissRequest = onDismiss,
+    icon = Icons.Default.Eject,
+    title = "Unmount ${volume.name}?",
+    subtitle = "Safely eject removable storage",
+    confirmText = "Storage Settings",
+    confirmIcon = Icons.AutoMirrored.Filled.OpenInNew,
+    onConfirm = onConfirm,
+  ) {
+    Text(
+      text = "Android requires unmounting removable drives from System Storage settings. Once ejected, Files will automatically return to Home.",
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
+  }
 }
 
 @Composable

@@ -1171,6 +1171,69 @@ object FileManagerEngine {
   }
 
   /**
+   * Returns true if the given Android storage volume state represents a currently mounted volume.
+   */
+  fun isVolumeMountedState(state: String?): Boolean {
+    return state == android.os.Environment.MEDIA_MOUNTED ||
+      state == android.os.Environment.MEDIA_MOUNTED_READ_ONLY
+  }
+
+  /**
+   * Checks whether [currentDirectory] still belongs to one of the currently mounted [storageVolumes].
+   * If the drive containing [currentDirectory] was unmounted (no longer present in [storageVolumes]),
+   * returns the home (primary) volume root directory to revert to; otherwise returns null.
+   */
+  fun resolveFallbackDirectoryOnUnmount(
+    currentDirectory: File,
+    storageVolumes: List<StorageVolumeInfo>,
+    homeDirectory: File = getUserRootDirectory(),
+  ): File? {
+    val isStillMounted = storageVolumes.any { vol ->
+      isSameOrDescendant(currentDirectory, vol.file)
+    }
+    if (isStillMounted) return null
+    return storageVolumes.firstOrNull { it.isPrimary }?.file ?: homeDirectory
+  }
+
+  /**
+   * Returns the home (primary) volume root if [currentDirectory] is inside [unmountedDirectory],
+   * or null if [currentDirectory] is unaffected.
+   */
+  fun resolveFallbackDirectoryForUnmountedPath(
+    currentDirectory: File,
+    unmountedDirectory: File,
+    storageVolumes: List<StorageVolumeInfo>,
+    homeDirectory: File = getUserRootDirectory(),
+  ): File? {
+    if (!isSameOrDescendant(currentDirectory, unmountedDirectory)) return null
+    return storageVolumes.firstOrNull { it.isPrimary }?.file ?: homeDirectory
+  }
+
+  /**
+   * Opens Android's System Storage settings so the user can safely unmount/eject a removable drive.
+   * Android restricts direct programmatic unmounting (`MOUNT_UNMOUNT_FILESYSTEMS`) to system apps.
+   */
+  fun openUnmountStorageSettings(context: android.content.Context): Boolean {
+    val actions = listOf(
+      android.provider.Settings.ACTION_MEMORY_CARD_SETTINGS,
+      android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS,
+      android.provider.Settings.ACTION_SETTINGS,
+    )
+    for (action in actions) {
+      val intent = android.content.Intent(action).apply {
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      try {
+        context.startActivity(intent)
+        return true
+      } catch (_: Throwable) {
+        continue
+      }
+    }
+    return false
+  }
+
+  /**
    * Discovers all available storage volumes on the device:
    * 1. Primary root folder (storage/emulated/0)
    * 2. Connected external / removable storage devices (SD cards, USB OTG drives)
@@ -1203,14 +1266,14 @@ object FileManagerEngine {
     }
 
     try {
+      val unmountedPaths = mutableSetOf<String>()
+
       // 1. Android StorageManager StorageVolumes (API 24+)
       if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
         val storageManager = context.getSystemService(android.content.Context.STORAGE_SERVICE) as? android.os.storage.StorageManager
         val sysVolumes = storageManager?.storageVolumes ?: emptyList()
         for (vol in sysVolumes) {
           if (vol.isPrimary) continue
-          val desc = vol.getDescription(context)
-          val name = if (!desc.isNullOrBlank()) desc else "SD Card"
           val dir: File? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             vol.directory
           } else {
@@ -1221,6 +1284,12 @@ object FileManagerEngine {
               null
             }
           }
+          if (!isVolumeMountedState(vol.state)) {
+            if (dir != null) unmountedPaths.add(dir.absolutePath)
+            continue
+          }
+          val desc = vol.getDescription(context)
+          val name = if (!desc.isNullOrBlank()) desc else "SD Card"
           if (dir != null && dir.exists()) {
             if (volumes.none { it.file.absolutePath == dir.absolutePath }) {
               volumes.add(
@@ -1246,7 +1315,19 @@ object FileManagerEngine {
           val segments = extDir.absolutePath.split("/").filter { it.isNotEmpty() }
           if (segments.size >= 2 && segments[0] == "storage" && segments[1] != "emulated" && segments[1] != "self") {
             val volRoot = File("/storage/${segments[1]}")
-            if (volRoot.exists() && volumes.none { it.file.absolutePath == volRoot.absolutePath }) {
+            val state = try {
+              android.os.Environment.getExternalStorageState(volRoot)
+            } catch (_: Throwable) {
+              android.os.Environment.MEDIA_UNKNOWN
+            }
+            val isStateMounted = isVolumeMountedState(state) ||
+              (state == android.os.Environment.MEDIA_UNKNOWN && volRoot.canRead())
+            if (
+              volRoot.exists() &&
+              volRoot.absolutePath !in unmountedPaths &&
+              isStateMounted &&
+              volumes.none { it.file.absolutePath == volRoot.absolutePath }
+            ) {
               volumes.add(
                 StorageVolumeInfo(
                   id = volRoot.absolutePath,
@@ -1265,8 +1346,21 @@ object FileManagerEngine {
       val storageDir = File("/storage")
       if (storageDir.exists() && storageDir.isDirectory) {
         storageDir.listFiles()?.forEach { file ->
-          if (file.isDirectory && file.name != "emulated" && file.name != "self" && file.name != "knox") {
-            if (volumes.none { it.file.absolutePath == file.absolutePath }) {
+          if (
+            file.isDirectory &&
+            file.name != "emulated" &&
+            file.name != "self" &&
+            file.name != "knox" &&
+            file.absolutePath !in unmountedPaths
+          ) {
+            val state = try {
+              android.os.Environment.getExternalStorageState(file)
+            } catch (_: Throwable) {
+              android.os.Environment.MEDIA_UNKNOWN
+            }
+            val isStateMounted = isVolumeMountedState(state) ||
+              (state == android.os.Environment.MEDIA_UNKNOWN && file.canRead() && file.listFiles() != null)
+            if (isStateMounted && volumes.none { it.file.absolutePath == file.absolutePath }) {
               val deviceName = if (file.name.matches(Regex("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}"))) {
                 "SD Card (${file.name})"
               } else {

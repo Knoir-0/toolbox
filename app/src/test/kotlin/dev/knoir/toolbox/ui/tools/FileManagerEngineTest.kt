@@ -317,6 +317,111 @@ class FileManagerEngineTest {
   }
 
   @Test
+  fun isVolumeMountedState_recognizesMountedAndUnmountedStates() {
+    assertTrue(FileManagerEngine.isVolumeMountedState("mounted"))
+    assertTrue(FileManagerEngine.isVolumeMountedState("mounted_ro"))
+    assertFalse(FileManagerEngine.isVolumeMountedState("unmounted"))
+    assertFalse(FileManagerEngine.isVolumeMountedState("ejecting"))
+    assertFalse(FileManagerEngine.isVolumeMountedState("removed"))
+    assertFalse(FileManagerEngine.isVolumeMountedState("bad_removal"))
+    assertFalse(FileManagerEngine.isVolumeMountedState("unknown"))
+    assertFalse(FileManagerEngine.isVolumeMountedState(null))
+  }
+
+  @Test
+  fun resolveFallbackDirectoryOnUnmount_revertsToHomeWhenDriveDisappears() {
+    val homeDir = File("/storage/emulated/0")
+    val sdDir = File("/storage/1234-5678")
+    val samplesDir = File("/data/user/0/dev.knoir.toolbox/files/Samples")
+    val primary = StorageVolumeInfo("primary_root", "Home", homeDir, isPrimary = true, isRemovable = false)
+    val sdCard = StorageVolumeInfo(sdDir.absolutePath, "SD Card", sdDir, isPrimary = false, isRemovable = true)
+    val samples = StorageVolumeInfo(FileManagerEngine.SAMPLES_VOLUME_ID, "Samples", samplesDir, isPrimary = false, isRemovable = false)
+
+    // Still mounted -> no fallback needed
+    assertNull(
+      FileManagerEngine.resolveFallbackDirectoryOnUnmount(
+        currentDirectory = File(sdDir, "DCIM/Camera"),
+        storageVolumes = listOf(primary, sdCard, samples),
+        homeDirectory = homeDir,
+      ),
+    )
+
+    // SD card unmounted -> revert to Home
+    assertEquals(
+      homeDir,
+      FileManagerEngine.resolveFallbackDirectoryOnUnmount(
+        currentDirectory = File(sdDir, "DCIM/Camera"),
+        storageVolumes = listOf(primary, samples),
+        homeDirectory = homeDir,
+      ),
+    )
+
+    // Currently in Home -> unaffected
+    assertNull(
+      FileManagerEngine.resolveFallbackDirectoryOnUnmount(
+        currentDirectory = File(homeDir, "Documents"),
+        storageVolumes = listOf(primary, samples),
+        homeDirectory = homeDir,
+      ),
+    )
+
+    // Currently in Samples -> unaffected
+    assertNull(
+      FileManagerEngine.resolveFallbackDirectoryOnUnmount(
+        currentDirectory = samplesDir,
+        storageVolumes = listOf(primary, samples),
+        homeDirectory = homeDir,
+      ),
+    )
+  }
+
+  @Test
+  fun resolveFallbackDirectoryForUnmountedPath_revertsOnlyWhenInsideUnmountedDrive() {
+    val homeDir = File("/storage/emulated/0")
+    val sdDir = File("/storage/1234-5678")
+    val usbDir = File("/storage/ABCD-EF01")
+    val primary = StorageVolumeInfo("primary_root", "Home", homeDir, isPrimary = true, isRemovable = false)
+    val sdCard = StorageVolumeInfo(sdDir.absolutePath, "SD Card", sdDir, isPrimary = false, isRemovable = true)
+    val usbDrive = StorageVolumeInfo(usbDir.absolutePath, "USB Drive", usbDir, isPrimary = false, isRemovable = true)
+    val volumes = listOf(primary, sdCard, usbDrive)
+
+    assertEquals(
+      homeDir,
+      FileManagerEngine.resolveFallbackDirectoryForUnmountedPath(
+        currentDirectory = sdDir,
+        unmountedDirectory = sdDir,
+        storageVolumes = volumes,
+        homeDirectory = homeDir,
+      ),
+    )
+    assertEquals(
+      homeDir,
+      FileManagerEngine.resolveFallbackDirectoryForUnmountedPath(
+        currentDirectory = File(sdDir, "Photos/2026"),
+        unmountedDirectory = sdDir,
+        storageVolumes = volumes,
+        homeDirectory = homeDir,
+      ),
+    )
+    assertNull(
+      FileManagerEngine.resolveFallbackDirectoryForUnmountedPath(
+        currentDirectory = File(usbDir, "Backups"),
+        unmountedDirectory = sdDir,
+        storageVolumes = volumes,
+        homeDirectory = homeDir,
+      ),
+    )
+    assertNull(
+      FileManagerEngine.resolveFallbackDirectoryForUnmountedPath(
+        currentDirectory = File(homeDir, "Downloads"),
+        unmountedDirectory = sdDir,
+        storageVolumes = volumes,
+        homeDirectory = homeDir,
+      ),
+    )
+  }
+
+  @Test
   fun storageSpaceInfo_computesFormattedAndPercentage() {
     val total = 100L * 1024L * 1024L * 1024L
     val used = 40L * 1024L * 1024L * 1024L

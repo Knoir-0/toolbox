@@ -26,7 +26,7 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **🎙️ Record** | Audio | Voice & audio recorder (M4A, WAV, AAC, OGG, 3GP) with live waveform, searchable library, mini player, and AppWidget. |
 | **🔊 Decibels** `†` | Audio | Real-time dB SPL sound level meter with rolling history graph, min/avg/max stats, and calibration offset. |
 | **🎚️ Audio Editor** `†` | Audio | Waveform editor with trim, cut, gain/normalize, fade envelopes, speed/pitch resampling, reverse, metadata editing, and multi-format export. |
-| **📁 Files** | Files | Offline file manager with list/pinchable grid views, breadcrumbs, text/code editor, MD5 inspector, folder shortcuts, and cross-tool handoffs. |
+| **📁 Files** | Files | Offline file manager with list/pinchable grid views, breadcrumbs, removable drive hot-plug & eject support, text/code editor, MD5 inspector, folder shortcuts, and cross-tool handoffs. |
 | **🔄 Convert** `†` | Files | Offline 35-format converter (image, audio, video, document, archive) using Android/Media3 APIs, FFmpeg, ML Kit OCR, and Whisper speech-to-text. |
 | **📄 Document Viewer** `†` | Files | Paginated viewer for PDF, text/markup, and Office documents with continuous scrolling, clickable hyperlinks/emails/phone numbers, freehand drawing, text annotations, and annotated PDF export. |
 | **🗜️ Archive** `†` | Files | Explorer, extractor, and compressor for `.zip`, `.tar`, `.tar.gz`, and `.gz`, supporting AES-256 / ZipCrypto password encryption and in-archive previews. |
