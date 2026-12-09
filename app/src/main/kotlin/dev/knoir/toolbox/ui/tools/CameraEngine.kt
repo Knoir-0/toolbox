@@ -4424,16 +4424,56 @@ object CameraEngine {
         fields = fields,
         scannedAtMs = scannedAtMs,
         cornerPoints = cornerPoints,
+        detectedActions = listOf(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.WIFI_SETTINGS,
+            label = "Wi-Fi Settings",
+            value = ssid,
+            secondaryText = password.takeIf { it.isNotEmpty() },
+          ),
+        ),
       )
     }
 
-    // 2. Web URL payload (http:// or https://)
-    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-      val isHttps = trimmed.startsWith("https://", ignoreCase = true)
-      val withoutScheme = trimmed.substringAfter("://")
-      val host = withoutScheme.substringBefore('/').substringBefore('?').ifEmpty { trimmed }
+    // 2. App Links & Deep Links (Play Store, App Store, Android intent://, custom schemes, universal app links)
+    val appLink = detectAppLinkInfo(trimmed)
+    if (appLink != null) {
+      fields["App"] = appLink.appName
+      fields["URI"] = appLink.targetUri
+      fields["Scheme"] = appLink.scheme
+      if (!appLink.packageName.isNullOrEmpty()) fields["Package"] = appLink.packageName
+      if (!appLink.host.isNullOrEmpty()) fields["Host"] = appLink.host
+      return CameraScannedCode(
+        id = id,
+        rawValue = rawValue,
+        format = format,
+        payloadType = CameraScanPayloadType.APP_LINK,
+        title = appLink.title,
+        subtitle = appLink.subtitle,
+        fields = fields,
+        scannedAtMs = scannedAtMs,
+        cornerPoints = cornerPoints,
+        detectedActions = listOf(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.OPEN_APP,
+            label = appLink.actionLabel,
+            value = appLink.appName,
+            targetUri = appLink.targetUri,
+            secondaryText = appLink.fallbackUrl,
+            packageName = appLink.packageName,
+          ),
+        ),
+      )
+    }
+
+    // 3. Web URL payload (http://, https://, or bare domain like www.example.com / example.com/path)
+    val normalizedWebUrl = normalizeWebUrlCandidate(trimmed)
+    if (normalizedWebUrl != null) {
+      val isHttps = normalizedWebUrl.startsWith("https://", ignoreCase = true)
+      val withoutScheme = normalizedWebUrl.substringAfter("://")
+      val host = withoutScheme.substringBefore('/').substringBefore('?').substringBefore('#').ifEmpty { normalizedWebUrl }
       val path = "/" + withoutScheme.substringAfter('/', "")
-      fields["URL"] = trimmed
+      fields["URL"] = normalizedWebUrl
       fields["Host"] = host
       fields["Protocol"] = if (isHttps) "HTTPS (Secure)" else "HTTP"
       if (path != "/") fields["Path"] = path
@@ -4444,25 +4484,35 @@ object CameraEngine {
         format = format,
         payloadType = CameraScanPayloadType.URL,
         title = host,
-        subtitle = "${if (isHttps) "HTTPS" else "HTTP"} Link • $trimmed",
+        subtitle = "${if (isHttps) "HTTPS" else "HTTP"} Link • $normalizedWebUrl",
         fields = fields,
         scannedAtMs = scannedAtMs,
         cornerPoints = cornerPoints,
+        detectedActions = listOf(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.OPEN_URL,
+            label = "Open Link",
+            value = host,
+            targetUri = normalizedWebUrl,
+          ),
+        ),
       )
     }
 
-    // 3. vCard or MECARD Contact payload
+    // 4. vCard or MECARD Contact payload
     if (trimmed.startsWith("BEGIN:VCARD", ignoreCase = true) || trimmed.startsWith("MECARD:", ignoreCase = true)) {
       var fullName = ""
       var org = ""
       var phone = ""
       var email = ""
+      var website = ""
       if (trimmed.startsWith("MECARD:", ignoreCase = true)) {
         val map = parseSemicolonKeyValues(trimmed.substring(7))
         fullName = map["N"].orEmpty()
         org = map["ORG"].orEmpty()
         phone = stripLeadingUriScheme(map["TEL"].orEmpty(), "tel:")
         email = stripLeadingUriScheme(map["EMAIL"].orEmpty(), "mailto:").substringBefore('?').trim()
+        website = map["URL"].orEmpty().trim()
       } else {
         unfoldRfcLines(trimmed).lines().forEach { line ->
           val parsed = parseRfcPropertyLine(line) ?: return@forEach
@@ -4497,6 +4547,10 @@ object CameraEngine {
               val candidate = stripLeadingUriScheme(rawPropValue, "mailto:").substringBefore('?').trim()
               if (candidate.isNotEmpty() && email.isEmpty()) email = candidate
             }
+            "URL" -> {
+              val candidate = unescapeRfcTextValue(rawPropValue).trim()
+              if (candidate.isNotEmpty() && website.isEmpty()) website = candidate
+            }
           }
         }
       }
@@ -4504,6 +4558,46 @@ object CameraEngine {
       if (org.isNotEmpty()) fields["Organization"] = org
       if (phone.isNotEmpty()) fields["Phone"] = phone
       if (email.isNotEmpty()) fields["Email"] = email
+      if (website.isNotEmpty()) fields["Website"] = website
+
+      val contactActions = mutableListOf(
+        CameraScanDetectedAction(
+          kind = CameraScanActionKind.ADD_CONTACT,
+          label = "Add Contact",
+          value = fullName.ifEmpty { phone.ifEmpty { email.ifEmpty { "Contact" } } },
+        ),
+      )
+      if (phone.isNotEmpty()) {
+        contactActions.add(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.DIAL_PHONE,
+            label = "Call",
+            value = phone,
+            targetUri = "tel:${sanitizePhoneForUri(phone)}",
+          ),
+        )
+      }
+      if (email.isNotEmpty()) {
+        contactActions.add(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.SEND_EMAIL,
+            label = "Email",
+            value = email,
+            targetUri = "mailto:$email",
+          ),
+        )
+      }
+      if (website.isNotEmpty()) {
+        val resolvedWebsite = normalizeWebUrlCandidate(website) ?: website
+        contactActions.add(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.OPEN_URL,
+            label = "Website",
+            value = website,
+            targetUri = resolvedWebsite,
+          ),
+        )
+      }
 
       val summaryParts = listOfNotNull(
         org.takeIf { it.isNotEmpty() },
@@ -4520,35 +4614,73 @@ object CameraEngine {
         fields = fields,
         scannedAtMs = scannedAtMs,
         cornerPoints = cornerPoints,
+        detectedActions = contactActions,
       )
     }
 
-    // 4. Email payload (mailto: or MATMSG:)
-    if (trimmed.startsWith("mailto:", ignoreCase = true) || trimmed.startsWith("MATMSG:", ignoreCase = true)) {
-      val emailAddr = if (trimmed.startsWith("mailto:", ignoreCase = true)) {
-        stripLeadingUriScheme(trimmed, "mailto:").substringBefore('?').trim()
-      } else {
-        stripLeadingUriScheme(parseSemicolonKeyValues(trimmed.substring(7))["TO"].orEmpty(), "mailto:")
-          .substringBefore('?')
-          .trim()
+    // 5. Email payload (mailto:, MATMSG:, or bare email address)
+    if (trimmed.startsWith("mailto:", ignoreCase = true) ||
+      trimmed.startsWith("MATMSG:", ignoreCase = true) ||
+      isBareEmailAddress(trimmed)
+    ) {
+      var emailAddr = ""
+      var subject = ""
+      var body = ""
+      when {
+        trimmed.startsWith("mailto:", ignoreCase = true) -> {
+          val afterScheme = stripLeadingUriScheme(trimmed, "mailto:")
+          emailAddr = afterScheme.substringBefore('?').trim()
+          val query = afterScheme.substringAfter('?', "")
+          if (query.isNotEmpty()) {
+            val params = parseUrlQueryParams(query)
+            subject = params["subject"].orEmpty()
+            body = params["body"].orEmpty()
+          }
+        }
+        trimmed.startsWith("MATMSG:", ignoreCase = true) -> {
+          val map = parseSemicolonKeyValues(trimmed.substring(7))
+          emailAddr = stripLeadingUriScheme(map["TO"].orEmpty(), "mailto:").substringBefore('?').trim()
+          subject = map["SUB"].orEmpty().trim()
+          body = map["BODY"].orEmpty().trim()
+        }
+        else -> {
+          emailAddr = trimmed
+        }
       }
       fields["Email"] = emailAddr
+      if (subject.isNotEmpty()) fields["Subject"] = subject
+      if (body.isNotEmpty()) fields["Body"] = body
+      val mailtoUri = buildMailtoUri(emailAddr, subject, body)
       return CameraScannedCode(
         id = id,
         rawValue = rawValue,
         format = format,
         payloadType = CameraScanPayloadType.EMAIL,
         title = "Email: ${emailAddr.ifEmpty { trimmed }}",
-        subtitle = "${format.shortBadge} • Email Recipient",
+        subtitle = if (subject.isNotEmpty()) subject else "${format.shortBadge} • Email Recipient",
         fields = fields,
         scannedAtMs = scannedAtMs,
         cornerPoints = cornerPoints,
+        detectedActions = listOf(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.SEND_EMAIL,
+            label = "Send Email",
+            value = emailAddr,
+            targetUri = mailtoUri,
+            secondaryText = subject.takeIf { it.isNotEmpty() },
+          ),
+        ),
       )
     }
 
-    // 5. Phone number payload (tel:)
-    if (trimmed.startsWith("tel:", ignoreCase = true)) {
-      val phoneNum = stripLeadingUriScheme(trimmed, "tel:")
+    // 6. Phone number payload (tel: or formatted bare phone number in 2D codes)
+    if (trimmed.startsWith("tel:", ignoreCase = true) || (format.is2D && isBarePhoneNumber(trimmed))) {
+      val phoneNum = if (trimmed.startsWith("tel:", ignoreCase = true)) {
+        stripLeadingUriScheme(trimmed, "tel:")
+      } else {
+        trimmed
+      }
+      val uriDigits = sanitizePhoneForUri(phoneNum)
       fields["Phone"] = phoneNum
       return CameraScannedCode(
         id = id,
@@ -4560,16 +4692,58 @@ object CameraEngine {
         fields = fields,
         scannedAtMs = scannedAtMs,
         cornerPoints = cornerPoints,
+        detectedActions = listOf(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.DIAL_PHONE,
+            label = "Dial Number",
+            value = phoneNum,
+            targetUri = "tel:$uriDigits",
+          ),
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.SEND_SMS,
+            label = "Send SMS",
+            value = phoneNum,
+            targetUri = "smsto:$uriDigits",
+          ),
+        ),
       )
     }
 
-    // 6. SMS payload (smsto: or sms:)
+    // 7. SMS payload (smsto:, sms:number:body, or sms:number?body=...)
     if (trimmed.startsWith("smsto:", ignoreCase = true) || trimmed.startsWith("sms:", ignoreCase = true)) {
       val afterPrefix = trimmed.substringAfter(':')
-      val number = afterPrefix.substringBefore(':')
-      val msg = afterPrefix.substringAfter(':', "")
+      val number: String
+      val msg: String
+      if (afterPrefix.contains('?')) {
+        number = afterPrefix.substringBefore('?').trim()
+        val params = parseUrlQueryParams(afterPrefix.substringAfter('?'))
+        msg = params["body"].orEmpty()
+      } else {
+        number = afterPrefix.substringBefore(':').trim()
+        msg = afterPrefix.substringAfter(':', "").trim()
+      }
+      val uriDigits = sanitizePhoneForUri(number)
       fields["Recipient"] = number
       if (msg.isNotEmpty()) fields["Message"] = msg
+      val smsActions = mutableListOf(
+        CameraScanDetectedAction(
+          kind = CameraScanActionKind.SEND_SMS,
+          label = "Send SMS",
+          value = number,
+          targetUri = "smsto:$uriDigits",
+          secondaryText = msg.takeIf { it.isNotEmpty() },
+        ),
+      )
+      if (uriDigits.isNotEmpty()) {
+        smsActions.add(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.DIAL_PHONE,
+            label = "Call",
+            value = number,
+            targetUri = "tel:$uriDigits",
+          ),
+        )
+      }
       return CameraScannedCode(
         id = id,
         rawValue = rawValue,
@@ -4580,30 +4754,45 @@ object CameraEngine {
         fields = fields,
         scannedAtMs = scannedAtMs,
         cornerPoints = cornerPoints,
+        detectedActions = smsActions,
       )
     }
 
-    // 7. Geo location payload (geo:lat,lon)
+    // 8. Geo location payload (geo:lat,lon?q=...)
     if (trimmed.startsWith("geo:", ignoreCase = true)) {
-      val coords = trimmed.substring(4).substringBefore('?')
+      val coords = trimmed.substring(4).substringBefore('?').trim()
+      val query = trimmed.substring(4).substringAfter('?', "")
+      val label = if (query.isNotEmpty()) parseUrlQueryParams(query)["q"].orEmpty() else ""
       fields["Coordinates"] = coords
+      if (label.isNotEmpty()) fields["Place"] = label
       return CameraScannedCode(
         id = id,
         rawValue = rawValue,
         format = format,
         payloadType = CameraScanPayloadType.GEO,
-        title = "Location: $coords",
+        title = if (label.isNotEmpty()) label else "Location: $coords",
         subtitle = "${format.shortBadge} • Geographic Coordinates",
         fields = fields,
         scannedAtMs = scannedAtMs,
         cornerPoints = cornerPoints,
+        detectedActions = listOf(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.OPEN_MAP,
+            label = "Open Map",
+            value = label.ifEmpty { coords },
+            targetUri = trimmed,
+          ),
+        ),
       )
     }
 
-    // 8. Calendar event payload (BEGIN:VEVENT)
+    // 9. Calendar event payload (BEGIN:VEVENT)
     if (trimmed.contains("BEGIN:VEVENT", ignoreCase = true)) {
       var summary = ""
       var location = ""
+      var description = ""
+      var dtStart = ""
+      var dtEnd = ""
       unfoldRfcLines(trimmed).lines().forEach { line ->
         val parsed = parseRfcPropertyLine(line) ?: return@forEach
         val (propName, rawPropValue) = parsed
@@ -4616,10 +4805,25 @@ object CameraEngine {
             val candidate = unescapeRfcTextValue(rawPropValue).trim()
             if (candidate.isNotEmpty() && location.isEmpty()) location = candidate
           }
+          "DESCRIPTION" -> {
+            val candidate = unescapeRfcTextValue(rawPropValue).trim()
+            if (candidate.isNotEmpty() && description.isEmpty()) description = candidate
+          }
+          "DTSTART" -> {
+            val candidate = rawPropValue.trim()
+            if (candidate.isNotEmpty() && dtStart.isEmpty()) dtStart = candidate
+          }
+          "DTEND" -> {
+            val candidate = rawPropValue.trim()
+            if (candidate.isNotEmpty() && dtEnd.isEmpty()) dtEnd = candidate
+          }
         }
       }
       if (summary.isNotEmpty()) fields["Event"] = summary
       if (location.isNotEmpty()) fields["Location"] = location
+      if (dtStart.isNotEmpty()) fields["Start"] = dtStart
+      if (dtEnd.isNotEmpty()) fields["End"] = dtEnd
+      if (description.isNotEmpty()) fields["Description"] = description
       return CameraScannedCode(
         id = id,
         rawValue = rawValue,
@@ -4630,10 +4834,17 @@ object CameraEngine {
         fields = fields,
         scannedAtMs = scannedAtMs,
         cornerPoints = cornerPoints,
+        detectedActions = listOf(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.ADD_EVENT,
+            label = "Add Event",
+            value = summary.ifEmpty { "Calendar Event" },
+          ),
+        ),
       )
     }
 
-    // 9. Retail Product & ISBN Barcodes (EAN-13, EAN-8, UPC-A, UPC-E)
+    // 10. Retail Product & ISBN Barcodes (EAN-13, EAN-8, UPC-A, UPC-E)
     if (format in setOf(
         CameraBarcodeFormat.EAN_13,
         CameraBarcodeFormat.EAN_8,
@@ -4682,7 +4893,7 @@ object CameraEngine {
       )
     }
 
-    // 10. Industrial 1D Barcodes (Code 128, Code 39, Code 93, ITF, Codabar)
+    // 11. Industrial 1D Barcodes (Code 128, Code 39, Code 93, ITF, Codabar)
     if (!format.is2D) {
       fields["Code Value"] = trimmed
       fields["Length"] = "${trimmed.length} chars"
@@ -4699,7 +4910,20 @@ object CameraEngine {
       )
     }
 
-    // 11. Default 2D QR / Data Matrix / Aztec / PDF417 Text Payload
+    // 12. Default 2D QR / Data Matrix / Aztec / PDF417 Text Payload (with embedded entity extraction)
+    val embeddedActions = extractEmbeddedTextActions(trimmed)
+    embeddedActions.forEach { action ->
+      val key = when (action.kind) {
+        CameraScanActionKind.OPEN_APP -> "Detected App"
+        CameraScanActionKind.OPEN_URL -> "Detected Link"
+        CameraScanActionKind.SEND_EMAIL -> "Detected Email"
+        CameraScanActionKind.DIAL_PHONE -> "Detected Phone"
+        else -> null
+      }
+      if (key != null && !fields.containsKey(key)) {
+        fields[key] = action.value
+      }
+    }
     fields["Content"] = trimmed
     fields["Length"] = "${trimmed.length} chars"
     return CameraScannedCode(
@@ -4708,11 +4932,453 @@ object CameraEngine {
       format = format,
       payloadType = CameraScanPayloadType.TEXT,
       title = trimmed.lineSequence().firstOrNull()?.take(48).orEmpty().ifEmpty { format.displayName },
-      subtitle = "${format.shortBadge} • Plain Text (${trimmed.length} chars)",
+      subtitle = if (embeddedActions.isNotEmpty()) {
+        "${format.shortBadge} • ${embeddedActions.size} Detected ${if (embeddedActions.size == 1) "Action" else "Actions"}"
+      } else {
+        "${format.shortBadge} • Plain Text (${trimmed.length} chars)"
+      },
       fields = fields,
       scannedAtMs = scannedAtMs,
       cornerPoints = cornerPoints,
+      detectedActions = embeddedActions,
     )
+  }
+
+  private data class DetectedAppLinkInfo(
+    val appName: String,
+    val title: String,
+    val subtitle: String,
+    val actionLabel: String,
+    val scheme: String,
+    val targetUri: String,
+    val host: String? = null,
+    val packageName: String? = null,
+    val fallbackUrl: String? = null,
+  )
+
+  private val blockedAppSchemes = setOf(
+    "http",
+    "https",
+    "file",
+    "content",
+    "javascript",
+    "data",
+    "about",
+    "blob",
+    "mailto",
+    "tel",
+    "sms",
+    "smsto",
+    "geo",
+    "wifi",
+    "mecard",
+    "matmsg",
+  )
+
+  private val knownAppSchemes: Map<String, Pair<String, String?>> = mapOf(
+    "market" to ("Google Play" to "com.android.vending"),
+    "spotify" to ("Spotify" to "com.spotify.music"),
+    "whatsapp" to ("WhatsApp" to "com.whatsapp"),
+    "tg" to ("Telegram" to "org.telegram.messenger"),
+    "sgnl" to ("Signal" to "org.thoughtcrime.securesms"),
+    "instagram" to ("Instagram" to "com.instagram.android"),
+    "fb" to ("Facebook" to "com.facebook.katana"),
+    "fb-messenger" to ("Messenger" to "com.facebook.orca"),
+    "twitter" to ("X" to "com.twitter.android"),
+    "x" to ("X" to "com.twitter.android"),
+    "discord" to ("Discord" to "com.discord"),
+    "slack" to ("Slack" to "com.Slack"),
+    "zoomus" to ("Zoom" to "us.zoom.videomeetings"),
+    "msteams" to ("Microsoft Teams" to "com.microsoft.teams"),
+    "venmo" to ("Venmo" to "com.venmo"),
+    "cashapp" to ("Cash App" to "com.squareup.cash"),
+    "paypal" to ("PayPal" to "com.paypal.android.p2pmobile"),
+    "uber" to ("Uber" to "com.ubercab"),
+    "lyft" to ("Lyft" to "me.lyft.android"),
+    "airbnb" to ("Airbnb" to "com.airbnb.android"),
+    "amzn" to ("Amazon" to "com.amazon.mShop.android.shopping"),
+    "snapchat" to ("Snapchat" to "com.snapchat.android"),
+    "tiktok" to ("TikTok" to "com.zhiliaoapp.musically"),
+    "reddit" to ("Reddit" to "com.reddit.frontpage"),
+    "youtube" to ("YouTube" to "com.google.android.youtube"),
+    "vnd.youtube" to ("YouTube" to "com.google.android.youtube"),
+    "otpauth" to ("Authenticator" to null),
+    "bitcoin" to ("Bitcoin Wallet" to null),
+    "ethereum" to ("Ethereum Wallet" to null),
+    "lightning" to ("Lightning Wallet" to null),
+    "facetime" to ("FaceTime" to null),
+    "skype" to ("Skype" to "com.skype.raider"),
+    "viber" to ("Viber" to "com.viber.voip"),
+    "line" to ("LINE" to "jp.naver.line.android"),
+    "maps" to ("Maps" to null),
+    "waze" to ("Waze" to "com.waze"),
+    "comgooglemaps" to ("Google Maps" to "com.google.android.apps.maps"),
+  )
+
+  private val commonWebTlds = setOf(
+    "com", "org", "net", "edu", "gov", "io", "co", "app", "dev", "ai",
+    "me", "tv", "uk", "ca", "de", "fr", "jp", "au", "us", "info",
+    "biz", "gg", "ly", "be", "to", "link", "page", "site", "online",
+    "store", "shop", "tech", "xyz", "cloud", "news", "blog", "fm",
+    "cc", "sh", "so", "gl", "it", "es", "nl", "ch", "se", "no",
+    "in", "br", "mx", "kr", "nz", "eu",
+  )
+
+  private fun detectAppLinkInfo(raw: String): DetectedAppLinkInfo? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+
+    // A. Android intent:// URI
+    if (trimmed.startsWith("intent://", ignoreCase = true)) {
+      val hashPart = trimmed.substringAfter("#Intent;", "")
+      var scheme = "intent"
+      var pkg: String? = null
+      var fallbackUrl: String? = null
+      if (hashPart.isNotEmpty()) {
+        hashPart.substringBefore(";end").split(';').forEach { token ->
+          when {
+            token.startsWith("scheme=") -> scheme = token.substringAfter("scheme=").ifEmpty { scheme }
+            token.startsWith("package=") -> pkg = token.substringAfter("package=").takeIf { it.isNotEmpty() }
+            token.startsWith("S.browser_fallback_url=") -> {
+              fallbackUrl = urlDecodeSafe(token.substringAfter("S.browser_fallback_url=")).takeIf { it.isNotEmpty() }
+            }
+          }
+        }
+      }
+      val known = knownAppSchemes[scheme.lowercase(Locale.US)]
+      val appName = known?.first ?: formatSchemeOrPackageDisplayName(pkg ?: scheme)
+      return DetectedAppLinkInfo(
+        appName = appName,
+        title = "App Link: $appName",
+        subtitle = pkg?.let { "Android Intent • $it" } ?: "Android App Intent ($scheme)",
+        actionLabel = "Open in $appName",
+        scheme = scheme,
+        targetUri = trimmed,
+        packageName = pkg ?: known?.second,
+        fallbackUrl = fallbackUrl,
+      )
+    }
+
+    // B. Universal App Links & App Store URLs (with or without http(s)://)
+    val webCandidate = normalizeWebUrlCandidate(trimmed)
+    if (webCandidate != null) {
+      val withoutScheme = webCandidate.substringAfter("://")
+      val host = withoutScheme.substringBefore('/').substringBefore('?').substringBefore('#').lowercase(Locale.US)
+      val cleanHost = host.removePrefix("www.")
+      val pathAndQuery = "/" + withoutScheme.substringAfter('/', "")
+      val path = pathAndQuery.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+      val queryParams = parseUrlQueryParams(pathAndQuery.substringAfter('?', ""))
+
+      if (cleanHost == "play.google.com" && path.startsWith("/store/apps/details")) {
+        val pkg = queryParams["id"]?.takeIf { it.isNotEmpty() }
+        return DetectedAppLinkInfo(
+          appName = "Google Play",
+          title = pkg?.let { "Play Store: $it" } ?: "Google Play App",
+          subtitle = "App Store Link • $webCandidate",
+          actionLabel = "Open in Play Store",
+          scheme = "https",
+          targetUri = webCandidate,
+          host = cleanHost,
+          packageName = pkg,
+        )
+      }
+      if ((cleanHost == "apps.apple.com" || cleanHost == "itunes.apple.com") && path.contains("/app/")) {
+        return DetectedAppLinkInfo(
+          appName = "App Store",
+          title = "App Store Link",
+          subtitle = webCandidate,
+          actionLabel = "Open App Link",
+          scheme = "https",
+          targetUri = webCandidate,
+          host = cleanHost,
+        )
+      }
+
+      val universalApp: Triple<String, String, String?>? = when {
+        cleanHost == "open.spotify.com" -> Triple("Spotify", "Open in Spotify", "com.spotify.music")
+        cleanHost == "wa.me" || cleanHost == "api.whatsapp.com" || cleanHost == "chat.whatsapp.com" ->
+          Triple("WhatsApp", "Open in WhatsApp", "com.whatsapp")
+        cleanHost == "t.me" || cleanHost == "telegram.me" ->
+          Triple("Telegram", "Open in Telegram", "org.telegram.messenger")
+        cleanHost == "discord.gg" || (cleanHost == "discord.com" && path.startsWith("/invite")) ->
+          Triple("Discord", "Open in Discord", "com.discord")
+        cleanHost == "maps.google.com" || cleanHost == "maps.app.goo.gl" ||
+          (cleanHost == "goo.gl" && path.startsWith("/maps")) ->
+          Triple("Google Maps", "Open in Maps", "com.google.android.apps.maps")
+        cleanHost == "youtu.be" || cleanHost == "youtube.com" || cleanHost == "m.youtube.com" ||
+          cleanHost == "music.youtube.com" ->
+          Triple("YouTube", "Open in YouTube", "com.google.android.youtube")
+        cleanHost == "instagram.com" || cleanHost == "instagr.am" ->
+          Triple("Instagram", "Open in Instagram", "com.instagram.android")
+        (cleanHost == "zoom.us" || cleanHost.endsWith(".zoom.us")) &&
+          (path.startsWith("/j/") || path.startsWith("/s/") || path.startsWith("/my/")) ->
+          Triple("Zoom", "Open in Zoom", "us.zoom.videomeetings")
+        cleanHost == "meet.google.com" ->
+          Triple("Google Meet", "Open in Meet", "com.google.android.apps.tachyon")
+        cleanHost == "teams.microsoft.com" ->
+          Triple("Microsoft Teams", "Open in Teams", "com.microsoft.teams")
+        cleanHost == "venmo.com" ->
+          Triple("Venmo", "Open in Venmo", "com.venmo")
+        cleanHost == "cash.app" ->
+          Triple("Cash App", "Open in Cash App", "com.squareup.cash")
+        cleanHost == "paypal.me" ->
+          Triple("PayPal", "Open in PayPal", "com.paypal.android.p2pmobile")
+        cleanHost == "signal.group" || cleanHost == "signal.me" ->
+          Triple("Signal", "Open in Signal", "org.thoughtcrime.securesms")
+        cleanHost == "tiktok.com" || cleanHost == "vm.tiktok.com" ->
+          Triple("TikTok", "Open in TikTok", "com.zhiliaoapp.musically")
+        cleanHost == "snapchat.com" && (path.startsWith("/add") || path.startsWith("/t/")) ->
+          Triple("Snapchat", "Open in Snapchat", "com.snapchat.android")
+        cleanHost == "reddit.com" || cleanHost == "redd.it" ->
+          Triple("Reddit", "Open in Reddit", "com.reddit.frontpage")
+        cleanHost == "x.com" || cleanHost == "twitter.com" ->
+          Triple("X", "Open in X", "com.twitter.android")
+        else -> null
+      }
+      if (universalApp != null) {
+        return DetectedAppLinkInfo(
+          appName = universalApp.first,
+          title = "${universalApp.first} Link",
+          subtitle = webCandidate,
+          actionLabel = universalApp.second,
+          scheme = "https",
+          targetUri = webCandidate,
+          host = cleanHost,
+          packageName = universalApp.third,
+        )
+      }
+      return null
+    }
+
+    // C. Custom URI scheme deep links (e.g. market://, spotify://, whatsapp://, otpauth://, myapp://...)
+    val colonIdx = trimmed.indexOf(':')
+    if (colonIdx <= 0) return null
+    val schemeRaw = trimmed.substring(0, colonIdx)
+    if (!Regex("^[a-zA-Z][a-zA-Z0-9+.-]{1,31}$").matches(schemeRaw)) return null
+    val schemeLower = schemeRaw.lowercase(Locale.US)
+    if (schemeLower in blockedAppSchemes) return null
+
+    val afterColon = trimmed.substring(colonIdx + 1)
+    val hasAuthoritySlashes = afterColon.startsWith("//") && afterColon.length > 2
+    val known = knownAppSchemes[schemeLower]
+    if (!hasAuthoritySlashes && known == null) return null
+    if (afterColon.isEmpty()) return null
+
+    val appName = known?.first ?: formatSchemeOrPackageDisplayName(schemeLower)
+    val host = if (hasAuthoritySlashes) {
+      afterColon.substring(2).substringBefore('/').substringBefore('?').substringBefore('#').takeIf { it.isNotEmpty() }
+    } else {
+      null
+    }
+    var pkg = known?.second
+    if (schemeLower == "market") {
+      val marketId = parseUrlQueryParams(afterColon.substringAfter('?', ""))["id"]
+      if (!marketId.isNullOrEmpty()) pkg = marketId
+    }
+    val actionLabel = if (schemeLower == "market") "Open in Play Store" else "Open in $appName"
+    val title = when {
+      schemeLower == "market" && !pkg.isNullOrEmpty() && pkg != "com.android.vending" -> "Play Store: $pkg"
+      schemeLower == "otpauth" -> "2FA Authenticator Setup"
+      else -> "$appName App Link"
+    }
+    return DetectedAppLinkInfo(
+      appName = appName,
+      title = title,
+      subtitle = trimmed,
+      actionLabel = actionLabel,
+      scheme = schemeLower,
+      targetUri = trimmed,
+      host = host,
+      packageName = pkg,
+    )
+  }
+
+  private fun formatSchemeOrPackageDisplayName(raw: String): String {
+    val token = raw.substringAfterLast('.').trim()
+    if (token.isEmpty()) return "App"
+    return token.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+  }
+
+  private fun normalizeWebUrlCandidate(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+      return trimmed
+    }
+    if (trimmed.contains("://")) return null
+    val hostPart = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+    if (hostPart.contains('@') || hostPart.contains(':')) return null
+    if (!Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$").matches(hostPart)) {
+      return null
+    }
+    val tld = hostPart.substringAfterLast('.').lowercase(Locale.US)
+    val startsWithWww = hostPart.startsWith("www.", ignoreCase = true)
+    if (!startsWithWww && tld !in commonWebTlds) return null
+    return "https://$trimmed"
+  }
+
+  private fun isBareEmailAddress(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.length < 5 || trimmed.length > 254 || trimmed.any { it.isWhitespace() }) return false
+    return Regex("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,24}$").matches(trimmed)
+  }
+
+  private fun isBarePhoneNumber(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.length !in 7..25 || trimmed.contains('\n') || trimmed.contains('\r')) return false
+    if (!Regex("^[+0-9()\\-.\\s]+$").matches(trimmed)) return false
+    // Reject ISO dates (YYYY-MM-DD) and IPv4 addresses (a.b.c.d)
+    if (Regex("^\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}$").matches(trimmed)) return false
+    if (Regex("^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$").matches(trimmed)) return false
+    val digits = trimmed.count { it.isDigit() }
+    if (digits !in 7..15) return false
+    val hasPlus = trimmed.startsWith("+")
+    val hasPhoneSeparator = trimmed.any { it == '-' || it == ' ' || it == '(' || it == ')' }
+    return hasPlus || hasPhoneSeparator
+  }
+
+  private fun sanitizePhoneForUri(phone: String): String {
+    val trimmed = phone.trim()
+    val sb = StringBuilder(trimmed.length)
+    trimmed.forEachIndexed { idx, ch ->
+      if (ch.isDigit() || (ch == '+' && idx == 0) || ch == '*' || ch == '#') {
+        sb.append(ch)
+      }
+    }
+    return sb.toString()
+  }
+
+  private fun parseUrlQueryParams(query: String): Map<String, String> {
+    if (query.isBlank()) return emptyMap()
+    val result = linkedMapOf<String, String>()
+    query.split('&').forEach { pair ->
+      val eq = pair.indexOf('=')
+      if (eq > 0) {
+        val k = urlDecodeSafe(pair.substring(0, eq)).lowercase(Locale.US)
+        val v = urlDecodeSafe(pair.substring(eq + 1))
+        if (k.isNotEmpty()) result[k] = v
+      }
+    }
+    return result
+  }
+
+  private fun urlDecodeSafe(value: String): String {
+    return try {
+      java.net.URLDecoder.decode(value, "UTF-8")
+    } catch (_: Throwable) {
+      value
+    }
+  }
+
+  private fun buildMailtoUri(email: String, subject: String, body: String): String {
+    val params = mutableListOf<String>()
+    if (subject.isNotEmpty()) {
+      params.add("subject=${java.net.URLEncoder.encode(subject, "UTF-8").replace("+", "%20")}")
+    }
+    if (body.isNotEmpty()) {
+      params.add("body=${java.net.URLEncoder.encode(body, "UTF-8").replace("+", "%20")}")
+    }
+    return if (params.isEmpty()) "mailto:$email" else "mailto:$email?${params.joinToString("&")}"
+  }
+
+  private fun extractEmbeddedTextActions(text: String): List<CameraScanDetectedAction> {
+    if (text.isBlank()) return emptyList()
+    val actions = mutableListOf<CameraScanDetectedAction>()
+    val seenKeys = mutableSetOf<String>()
+
+    fun addUnique(action: CameraScanDetectedAction) {
+      if (actions.size >= 4) return
+      val dedupeKey = "${action.kind}:${action.targetUri.lowercase(Locale.US)}"
+      if (seenKeys.add(dedupeKey)) actions.add(action)
+    }
+
+    // 1. Embedded URLs & App Links
+    val urlRegex = Regex("""(?i)\b(?:https?://|www\.)[^\s<>"')\]}]+""")
+    urlRegex.findAll(text).forEach { match ->
+      val cleaned = match.value.trimEnd('.', ',', ';', ':', '!', '?')
+      val appInfo = detectAppLinkInfo(cleaned)
+      if (appInfo != null) {
+        addUnique(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.OPEN_APP,
+            label = appInfo.actionLabel,
+            value = appInfo.appName,
+            targetUri = appInfo.targetUri,
+            secondaryText = appInfo.fallbackUrl,
+            packageName = appInfo.packageName,
+          ),
+        )
+      } else {
+        val normalized = normalizeWebUrlCandidate(cleaned)
+        if (normalized != null) {
+          val host = normalized.substringAfter("://").substringBefore('/').substringBefore('?')
+          addUnique(
+            CameraScanDetectedAction(
+              kind = CameraScanActionKind.OPEN_URL,
+              label = "Open Link",
+              value = host.ifEmpty { normalized },
+              targetUri = normalized,
+            ),
+          )
+        }
+      }
+    }
+
+    // 2. Embedded custom app deep links
+    val deepLinkRegex = Regex(
+      """(?i)\b(?:market|intent|spotify|whatsapp|tg|sgnl|instagram|discord|slack|zoomus|msteams|venmo|cashapp|paypal|uber|lyft|otpauth|waze|maps)://[^\s<>"')\]}]+""",
+    )
+    deepLinkRegex.findAll(text).forEach { match ->
+      val cleaned = match.value.trimEnd('.', ',', ';', '!', '?')
+      val appInfo = detectAppLinkInfo(cleaned)
+      if (appInfo != null) {
+        addUnique(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.OPEN_APP,
+            label = appInfo.actionLabel,
+            value = appInfo.appName,
+            targetUri = appInfo.targetUri,
+            secondaryText = appInfo.fallbackUrl,
+            packageName = appInfo.packageName,
+          ),
+        )
+      }
+    }
+
+    // 3. Embedded Email addresses
+    val emailRegex = Regex("""\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}\b""")
+    emailRegex.findAll(text).forEach { match ->
+      val email = match.value
+      addUnique(
+        CameraScanDetectedAction(
+          kind = CameraScanActionKind.SEND_EMAIL,
+          label = "Send Email",
+          value = email,
+          targetUri = "mailto:$email",
+        ),
+      )
+    }
+
+    // 4. Embedded Phone numbers (international with optional separators, or North American 10-digit formatted)
+    val phoneRegex = Regex(
+      """\+\d{1,3}(?:[\s.\-]?\(?\d{2,4}\)?){2,4}\b|(?:\(\d{3}\)|\d{3})[\s.\-]\d{3}[\s.\-]\d{4}\b|\+\d{7,15}\b""",
+    )
+    phoneRegex.findAll(text).forEach { match ->
+      val rawPhone = match.value.trim()
+      if (isBarePhoneNumber(rawPhone)) {
+        val uriDigits = sanitizePhoneForUri(rawPhone)
+        addUnique(
+          CameraScanDetectedAction(
+            kind = CameraScanActionKind.DIAL_PHONE,
+            label = "Call",
+            value = rawPhone,
+            targetUri = "tel:$uriDigits",
+          ),
+        )
+      }
+    }
+
+    return actions
   }
 
   private fun unfoldRfcLines(raw: String): String {

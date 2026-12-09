@@ -3122,6 +3122,15 @@ fun CameraScreen(
                   )
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 },
+                onAction = { action ->
+                  executeScannedCodeAction(
+                    context = context,
+                    code = activeDetectedCode,
+                    action = action,
+                    isInspection = isInspection,
+                  )
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                },
                 onInspectDetails = {
                   scannedCodeToInspect = activeDetectedCode
                 },
@@ -3912,6 +3921,15 @@ fun CameraScreen(
         executeScannedCodePrimaryAction(
           context = context,
           code = activeInspectedCode,
+          isInspection = isInspection,
+        )
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      },
+      onAction = { action ->
+        executeScannedCodeAction(
+          context = context,
+          code = activeInspectedCode,
+          action = action,
           isInspection = isInspection,
         )
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)

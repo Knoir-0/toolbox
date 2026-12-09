@@ -42,7 +42,10 @@ import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.provider.CalendarContract
+import android.provider.ContactsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Range
 import android.view.OrientationEventListener
 import android.view.Surface
@@ -103,8 +106,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BedtimeOff
 import androidx.compose.material.icons.filled.Camera
@@ -116,6 +122,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.FlashAuto
@@ -129,9 +137,14 @@ import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
@@ -140,6 +153,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TimerOff
@@ -1381,6 +1395,37 @@ internal fun ScannedNoteResultCard(
   }
 }
 
+internal fun scanPayloadTypeIcon(code: CameraScannedCode): androidx.compose.ui.graphics.vector.ImageVector {
+  return when (code.payloadType) {
+    CameraScanPayloadType.URL -> Icons.Default.Link
+    CameraScanPayloadType.APP_LINK -> Icons.Default.Apps
+    CameraScanPayloadType.WIFI -> Icons.Default.Wifi
+    CameraScanPayloadType.EMAIL -> Icons.Default.Email
+    CameraScanPayloadType.PHONE -> Icons.Default.Phone
+    CameraScanPayloadType.SMS -> Icons.Default.Sms
+    CameraScanPayloadType.GEO -> Icons.Default.LocationOn
+    CameraScanPayloadType.CONTACT -> Icons.Default.Person
+    CameraScanPayloadType.CALENDAR -> Icons.Default.Event
+    CameraScanPayloadType.ISBN -> Icons.AutoMirrored.Filled.MenuBook
+    CameraScanPayloadType.PRODUCT, CameraScanPayloadType.BARCODE_ID -> Icons.Default.ViewWeek
+    CameraScanPayloadType.TEXT -> if (code.is2D) Icons.Default.QrCode2 else Icons.Default.ViewWeek
+  }
+}
+
+internal fun scanActionKindIcon(kind: CameraScanActionKind): androidx.compose.ui.graphics.vector.ImageVector {
+  return when (kind) {
+    CameraScanActionKind.OPEN_URL -> Icons.AutoMirrored.Filled.OpenInNew
+    CameraScanActionKind.OPEN_APP -> Icons.Default.Apps
+    CameraScanActionKind.DIAL_PHONE -> Icons.Default.Phone
+    CameraScanActionKind.SEND_EMAIL -> Icons.Default.Email
+    CameraScanActionKind.SEND_SMS -> Icons.Default.Sms
+    CameraScanActionKind.OPEN_MAP -> Icons.Default.LocationOn
+    CameraScanActionKind.ADD_CONTACT -> Icons.Default.Person
+    CameraScanActionKind.ADD_EVENT -> Icons.Default.Event
+    CameraScanActionKind.WIFI_SETTINGS -> Icons.Default.Wifi
+  }
+}
+
 /**
  * Floating card displayed above the bottom controls when a QR code or barcode is decoded.
  */
@@ -1389,10 +1434,12 @@ internal fun DetectedScanResultCard(
   code: CameraScannedCode,
   onCopy: () -> Unit,
   onPrimaryAction: () -> Unit,
+  onAction: (CameraScanDetectedAction) -> Unit = { onPrimaryAction() },
   onInspectDetails: () -> Unit,
   onSaveImage: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val promotePrimaryAction = code.detectedActions.isNotEmpty() && code.payloadType != CameraScanPayloadType.WIFI
   Card(
     shape = RoundedCornerShape(18.dp),
     colors = CardDefaults.cardColors(
@@ -1427,11 +1474,7 @@ internal fun DetectedScanResultCard(
             contentAlignment = Alignment.Center,
           ) {
             Icon(
-              imageVector = when {
-                code.payloadType == CameraScanPayloadType.WIFI -> Icons.Default.Wifi
-                code.is2D -> Icons.Default.QrCode2
-                else -> Icons.Default.ViewWeek
-              },
+              imageVector = scanPayloadTypeIcon(code),
               contentDescription = null,
               tint = MaterialTheme.colorScheme.onTertiaryContainer,
               modifier = Modifier.size(20.dp),
@@ -1509,44 +1552,96 @@ internal fun DetectedScanResultCard(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Button(
-          onClick = onCopy,
-          shape = RoundedCornerShape(12.dp),
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-          modifier = Modifier
-            .height(34.dp)
-            .testTag("scanner_result_copy_button"),
-        ) {
-          Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-          Spacer(modifier = Modifier.width(5.dp))
-          Text(
-            text = if (code.payloadType == CameraScanPayloadType.WIFI) "Copy Password" else "Copy",
-            style = MaterialTheme.typography.labelMedium,
-          )
-        }
-
-        if (code.payloadType == CameraScanPayloadType.URL ||
-          code.payloadType == CameraScanPayloadType.PHONE ||
-          code.payloadType == CameraScanPayloadType.EMAIL ||
-          code.payloadType == CameraScanPayloadType.GEO
-        ) {
-          TextButton(
-            onClick = onPrimaryAction,
-            shape = RoundedCornerShape(12.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        if (promotePrimaryAction) {
+          val firstAction = code.detectedActions.first()
+          Button(
+            onClick = { onAction(firstAction) },
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             modifier = Modifier
               .height(34.dp)
               .testTag("scanner_result_action_button"),
           ) {
-            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+            Icon(
+              imageVector = scanActionKindIcon(firstAction.kind),
+              contentDescription = null,
+              modifier = Modifier.size(15.dp),
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(firstAction.label, style = MaterialTheme.typography.labelMedium)
+          }
+
+          code.detectedActions.drop(1).forEachIndexed { idx, extraAction ->
+            TextButton(
+              onClick = { onAction(extraAction) },
+              shape = CircleShape,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+              modifier = Modifier
+                .height(34.dp)
+                .testTag("scanner_result_action_${idx + 1}"),
+            ) {
+              Icon(
+                imageVector = scanActionKindIcon(extraAction.kind),
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(extraAction.label, style = MaterialTheme.typography.labelMedium)
+            }
+          }
+
+          TextButton(
+            onClick = onCopy,
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier
+              .height(34.dp)
+              .testTag("scanner_result_copy_button"),
+          ) {
+            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
             Spacer(modifier = Modifier.width(4.dp))
-            Text(code.payloadType.primaryActionLabel, style = MaterialTheme.typography.labelMedium)
+            Text("Copy", style = MaterialTheme.typography.labelMedium)
+          }
+        } else {
+          Button(
+            onClick = onCopy,
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier
+              .height(34.dp)
+              .testTag("scanner_result_copy_button"),
+          ) {
+            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+              text = if (code.payloadType == CameraScanPayloadType.WIFI) "Copy Password" else "Copy",
+              style = MaterialTheme.typography.labelMedium,
+            )
+          }
+
+          code.detectedActions.forEachIndexed { idx, action ->
+            TextButton(
+              onClick = { onAction(action) },
+              shape = CircleShape,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+              modifier = Modifier
+                .height(34.dp)
+                .testTag(if (idx == 0) "scanner_result_action_button" else "scanner_result_action_$idx"),
+            ) {
+              Icon(
+                imageVector = scanActionKindIcon(action.kind),
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(action.label, style = MaterialTheme.typography.labelMedium)
+            }
           }
         }
 
         TextButton(
           onClick = onInspectDetails,
-          shape = RoundedCornerShape(12.dp),
+          shape = CircleShape,
           contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
           modifier = Modifier
             .height(34.dp)
@@ -1559,7 +1654,7 @@ internal fun DetectedScanResultCard(
 
         TextButton(
           onClick = onSaveImage,
-          shape = RoundedCornerShape(12.dp),
+          shape = CircleShape,
           contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
           modifier = Modifier
             .height(34.dp)
@@ -1765,6 +1860,7 @@ internal fun ScannedCodeDetailsDialog(
   code: CameraScannedCode,
   onCopyField: (String, String) -> Unit,
   onPrimaryAction: () -> Unit,
+  onAction: (CameraScanDetectedAction) -> Unit = { onPrimaryAction() },
   onShare: () -> Unit,
   onSaveBarcodeImage: () -> Unit,
   onDismiss: () -> Unit,
@@ -1789,7 +1885,7 @@ internal fun ScannedCodeDetailsDialog(
           contentAlignment = Alignment.Center,
         ) {
           Icon(
-            imageVector = if (code.is2D) Icons.Default.QrCode2 else Icons.Default.ViewWeek,
+            imageVector = scanPayloadTypeIcon(code),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onTertiaryContainer,
             modifier = Modifier.size(24.dp),
@@ -1880,6 +1976,32 @@ internal fun ScannedCodeDetailsDialog(
           }
         }
 
+        // Detected Quick Actions Row (when multiple actions are extracted)
+        if (code.detectedActions.size > 1) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            code.detectedActions.forEach { detectedAction ->
+              FilterChip(
+                selected = false,
+                onClick = { onAction(detectedAction) },
+                label = { Text(detectedAction.label, style = MaterialTheme.typography.labelMedium) },
+                leadingIcon = {
+                  Icon(
+                    imageVector = scanActionKindIcon(detectedAction.kind),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                },
+                shape = RoundedCornerShape(20.dp),
+              )
+            }
+          }
+        }
+
         // Action Row: Save PNG & Share
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -1923,16 +2045,13 @@ internal fun ScannedCodeDetailsDialog(
     },
     dismissButton = {
       Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (code.payloadType == CameraScanPayloadType.URL ||
-          code.payloadType == CameraScanPayloadType.PHONE ||
-          code.payloadType == CameraScanPayloadType.EMAIL ||
-          code.payloadType == CameraScanPayloadType.GEO
-        ) {
+        val firstAction = code.primaryAction
+        if (firstAction != null) {
           TextButton(
-            onClick = onPrimaryAction,
+            onClick = { onAction(firstAction) },
             shape = CircleShape,
           ) {
-            Text(code.payloadType.primaryActionLabel)
+            Text(firstAction.label)
           }
         }
         TextButton(
@@ -1983,54 +2102,171 @@ internal fun executeScannedCodePrimaryAction(
   code: CameraScannedCode,
   isInspection: Boolean,
 ) {
+  val primary = code.primaryAction
+  if (primary != null) {
+    executeScannedCodeAction(
+      context = context,
+      code = code,
+      action = primary,
+      isInspection = isInspection,
+    )
+    return
+  }
+  copyTextToClipboard(
+    context = context,
+    label = code.format.displayName,
+    text = code.primaryCopyValue,
+    isInspection = isInspection,
+  )
+}
+
+internal fun executeScannedCodeAction(
+  context: Context,
+  code: CameraScannedCode,
+  action: CameraScanDetectedAction,
+  isInspection: Boolean,
+) {
   try {
-    when (code.payloadType) {
-      CameraScanPayloadType.URL -> {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue.trim())).apply {
+    when (action.kind) {
+      CameraScanActionKind.OPEN_URL -> {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(action.targetUri.trim())).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
       }
-      CameraScanPayloadType.PHONE -> {
-        var num = (code.fields["Phone"] ?: code.rawValue).trim()
-        while (num.startsWith("tel:", ignoreCase = true)) {
-          num = num.substring(4).trim()
+      CameraScanActionKind.OPEN_APP -> {
+        val rawUri = action.targetUri.trim()
+        val launched = try {
+          val intent = if (rawUri.startsWith("intent://", ignoreCase = true)) {
+            Intent.parseUri(rawUri, Intent.URI_INTENT_SCHEME).apply {
+              addCategory(Intent.CATEGORY_BROWSABLE)
+              component = null
+              selector = null
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+          } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse(rawUri)).apply {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+          }
+          context.startActivity(intent)
+          true
+        } catch (_: Throwable) {
+          false
         }
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")).apply {
+        if (!launched) {
+          val fallback = action.secondaryText?.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+          }
+          val storeFallback = action.packageName?.takeIf { it.isNotBlank() }?.let {
+            "https://play.google.com/store/apps/details?id=$it"
+          }
+          val fallbackUrl = fallback ?: storeFallback
+          if (fallbackUrl != null) {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallbackIntent)
+          } else {
+            copyTextToClipboard(
+              context = context,
+              label = action.label,
+              text = rawUri,
+              isInspection = isInspection,
+            )
+            if (!isInspection) {
+              Toast.makeText(context, "No app installed for ${action.value}; link copied", Toast.LENGTH_SHORT).show()
+            }
+          }
+        }
+      }
+      CameraScanActionKind.DIAL_PHONE -> {
+        val uriStr = if (action.targetUri.startsWith("tel:", ignoreCase = true)) {
+          action.targetUri
+        } else {
+          "tel:${action.targetUri.trim()}"
+        }
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse(uriStr)).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
       }
-      CameraScanPayloadType.EMAIL -> {
-        var email = (code.fields["Email"] ?: code.rawValue).trim()
-        while (email.startsWith("mailto:", ignoreCase = true)) {
-          email = email.substring(7).trim()
+      CameraScanActionKind.SEND_EMAIL -> {
+        val uriStr = if (action.targetUri.startsWith("mailto:", ignoreCase = true)) {
+          action.targetUri
+        } else {
+          "mailto:${action.targetUri.trim()}"
         }
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$email")).apply {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse(uriStr)).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
       }
-      CameraScanPayloadType.GEO -> {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue.trim())).apply {
+      CameraScanActionKind.SEND_SMS -> {
+        val uriStr = if (action.targetUri.startsWith("smsto:", ignoreCase = true) ||
+          action.targetUri.startsWith("sms:", ignoreCase = true)
+        ) {
+          action.targetUri
+        } else {
+          "smsto:${action.targetUri.trim()}"
+        }
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse(uriStr)).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          action.secondaryText?.takeIf { it.isNotEmpty() }?.let { putExtra("sms_body", it) }
+        }
+        context.startActivity(intent)
+      }
+      CameraScanActionKind.OPEN_MAP -> {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(action.targetUri.trim())).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
       }
-      else -> {
-        copyTextToClipboard(
-          context = context,
-          label = code.format.displayName,
-          text = code.primaryCopyValue,
-          isInspection = isInspection,
-        )
+      CameraScanActionKind.ADD_CONTACT -> {
+        val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+          type = ContactsContract.RawContacts.CONTENT_TYPE
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          code.fields["Name"]?.takeIf { it.isNotEmpty() }?.let { putExtra(ContactsContract.Intents.Insert.NAME, it) }
+          code.fields["Organization"]?.takeIf { it.isNotEmpty() }?.let { putExtra(ContactsContract.Intents.Insert.COMPANY, it) }
+          code.fields["Phone"]?.takeIf { it.isNotEmpty() }?.let { putExtra(ContactsContract.Intents.Insert.PHONE, it) }
+          code.fields["Email"]?.takeIf { it.isNotEmpty() }?.let { putExtra(ContactsContract.Intents.Insert.EMAIL, it) }
+        }
+        context.startActivity(intent)
+      }
+      CameraScanActionKind.ADD_EVENT -> {
+        val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          code.fields["Event"]?.takeIf { it.isNotEmpty() }?.let { putExtra(CalendarContract.Events.TITLE, it) }
+          code.fields["Location"]?.takeIf { it.isNotEmpty() }?.let { putExtra(CalendarContract.Events.EVENT_LOCATION, it) }
+          code.fields["Description"]?.takeIf { it.isNotEmpty() }?.let { putExtra(CalendarContract.Events.DESCRIPTION, it) }
+        }
+        context.startActivity(intent)
+      }
+      CameraScanActionKind.WIFI_SETTINGS -> {
+        val password = code.fields["Password"]?.takeIf { it.isNotEmpty() }
+        if (password != null) {
+          copyTextToClipboard(
+            context = context,
+            label = "Wi-Fi Password",
+            text = password,
+            isInspection = isInspection,
+          )
+        }
+        val wifiIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          Intent(Settings.Panel.ACTION_WIFI)
+        } else {
+          Intent(Settings.ACTION_WIFI_SETTINGS)
+        }.apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(wifiIntent)
       }
     }
   } catch (_: Throwable) {
     copyTextToClipboard(
       context = context,
       label = code.format.displayName,
-      text = code.primaryCopyValue,
+      text = action.targetUri.ifEmpty { code.primaryCopyValue },
       isInspection = isInspection,
     )
   }

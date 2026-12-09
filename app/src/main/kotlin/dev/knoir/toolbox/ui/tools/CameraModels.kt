@@ -1253,18 +1253,48 @@ enum class CameraScanPayloadType(
   val primaryActionLabel: String,
 ) {
   URL(displayName = "Web URL", primaryActionLabel = "Open Link"),
-  WIFI(displayName = "Wi-Fi Network", primaryActionLabel = "Copy Password"),
+  APP_LINK(displayName = "App Link", primaryActionLabel = "Open App"),
+  WIFI(displayName = "Wi-Fi Network", primaryActionLabel = "Wi-Fi Settings"),
   EMAIL(displayName = "Email", primaryActionLabel = "Send Email"),
   PHONE(displayName = "Phone Number", primaryActionLabel = "Dial Number"),
   SMS(displayName = "SMS Message", primaryActionLabel = "Send SMS"),
   GEO(displayName = "Geo Coordinates", primaryActionLabel = "Open Map"),
-  CONTACT(displayName = "Contact Card", primaryActionLabel = "Copy Contact"),
-  CALENDAR(displayName = "Calendar Event", primaryActionLabel = "Copy Event"),
+  CONTACT(displayName = "Contact Card", primaryActionLabel = "Add Contact"),
+  CALENDAR(displayName = "Calendar Event", primaryActionLabel = "Add Event"),
   ISBN(displayName = "ISBN Book Barcode", primaryActionLabel = "Copy ISBN"),
   PRODUCT(displayName = "Product Barcode", primaryActionLabel = "Copy Barcode"),
   BARCODE_ID(displayName = "Industrial Barcode", primaryActionLabel = "Copy Code"),
   TEXT(displayName = "Plain Text", primaryActionLabel = "Copy Text"),
 }
+
+/**
+ * Actionable intent category extracted from a decoded QR code or barcode payload.
+ */
+enum class CameraScanActionKind {
+  OPEN_URL,
+  OPEN_APP,
+  DIAL_PHONE,
+  SEND_EMAIL,
+  SEND_SMS,
+  OPEN_MAP,
+  ADD_CONTACT,
+  ADD_EVENT,
+  WIFI_SETTINGS,
+}
+
+/**
+ * Represents an actionable entity (web link, app deep link, phone number, email address,
+ * SMS recipient, map location, contact, calendar event, or Wi-Fi settings) detected inside
+ * a decoded QR code.
+ */
+data class CameraScanDetectedAction(
+  val kind: CameraScanActionKind,
+  val label: String,
+  val value: String,
+  val targetUri: String = value,
+  val secondaryText: String? = null,
+  val packageName: String? = null,
+)
 
 /**
  * Built-in sample QR codes and barcodes for live viewfinder simulation, testing, and inspection.
@@ -1336,9 +1366,12 @@ data class CameraScannedCode(
   val fields: Map<String, String> = emptyMap(),
   val scannedAtMs: Long = System.currentTimeMillis(),
   val cornerPoints: List<Pair<Float, Float>> = emptyList(),
+  val detectedActions: List<CameraScanDetectedAction> = emptyList(),
 ) {
   val timestampFormatted: String get() = FileManagerEngine.formatTimestamp(scannedAtMs)
   val is2D: Boolean get() = format.is2D
+  val primaryAction: CameraScanDetectedAction? get() = detectedActions.firstOrNull()
+  val hasDirectAction: Boolean get() = detectedActions.isNotEmpty()
   val primaryCopyValue: String
     get() = when (payloadType) {
       CameraScanPayloadType.WIFI -> fields["Password"]?.takeIf { it.isNotEmpty() } ?: rawValue

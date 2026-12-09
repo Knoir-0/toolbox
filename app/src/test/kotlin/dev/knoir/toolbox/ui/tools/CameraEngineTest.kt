@@ -1981,6 +1981,118 @@ class CameraEngineTest {
   }
 
   @Test
+  fun analyzeScannedPayload_detectsWebLinksAppLinksEmailsPhonesSmsAndEmbeddedEntities() {
+    // 1. Bare web links without http(s)://
+    val bareUrl = CameraEngine.analyzeScannedPayload("www.example.com/menu", CameraBarcodeFormat.QR_CODE, 100L)
+    assertEquals(CameraScanPayloadType.URL, bareUrl.payloadType)
+    assertEquals("https://www.example.com/menu", bareUrl.fields["URL"])
+    assertEquals(CameraScanActionKind.OPEN_URL, bareUrl.primaryAction?.kind)
+    assertEquals("https://www.example.com/menu", bareUrl.primaryAction?.targetUri)
+
+    val bareDomain = CameraEngine.analyzeScannedPayload("docs.example.org/guide", CameraBarcodeFormat.QR_CODE, 101L)
+    assertEquals(CameraScanPayloadType.URL, bareDomain.payloadType)
+    assertEquals("https://docs.example.org/guide", bareDomain.primaryAction?.targetUri)
+
+    // 2. Links to apps: Play Store, market://, intent://, custom scheme, universal app link
+    val playStore = CameraEngine.analyzeScannedPayload(
+      "https://play.google.com/store/apps/details?id=com.spotify.music",
+      CameraBarcodeFormat.QR_CODE,
+      102L,
+    )
+    assertEquals(CameraScanPayloadType.APP_LINK, playStore.payloadType)
+    assertEquals("com.spotify.music", playStore.fields["Package"])
+    assertEquals(CameraScanActionKind.OPEN_APP, playStore.primaryAction?.kind)
+    assertEquals("Open in Play Store", playStore.primaryAction?.label)
+
+    val marketLink = CameraEngine.analyzeScannedPayload(
+      "market://details?id=org.mozilla.firefox",
+      CameraBarcodeFormat.QR_CODE,
+      103L,
+    )
+    assertEquals(CameraScanPayloadType.APP_LINK, marketLink.payloadType)
+    assertEquals("org.mozilla.firefox", marketLink.primaryAction?.packageName)
+
+    val intentLink = CameraEngine.analyzeScannedPayload(
+      "intent://scan/#Intent;scheme=zxing;package=com.google.zxing.client.android;S.browser_fallback_url=https%3A%2F%2Fexample.com;end",
+      CameraBarcodeFormat.QR_CODE,
+      104L,
+    )
+    assertEquals(CameraScanPayloadType.APP_LINK, intentLink.payloadType)
+    assertEquals("com.google.zxing.client.android", intentLink.primaryAction?.packageName)
+    assertEquals("https://example.com", intentLink.primaryAction?.secondaryText)
+
+    val customScheme = CameraEngine.analyzeScannedPayload(
+      "otpauth://totp/Toolbox:alice@example.com?secret=JBSWY3DPEHPK3PXP",
+      CameraBarcodeFormat.QR_CODE,
+      105L,
+    )
+    assertEquals(CameraScanPayloadType.APP_LINK, customScheme.payloadType)
+    assertEquals("Authenticator", customScheme.fields["App"])
+
+    val universalSpotify = CameraEngine.analyzeScannedPayload(
+      "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+      CameraBarcodeFormat.QR_CODE,
+      106L,
+    )
+    assertEquals(CameraScanPayloadType.APP_LINK, universalSpotify.payloadType)
+    assertEquals("Open in Spotify", universalSpotify.primaryAction?.label)
+    assertEquals("com.spotify.music", universalSpotify.primaryAction?.packageName)
+
+    // Dangerous schemes must never be classified as APP_LINK
+    val jsPayload = CameraEngine.analyzeScannedPayload("javascript:alert(1)", CameraBarcodeFormat.QR_CODE, 107L)
+    assertEquals(CameraScanPayloadType.TEXT, jsPayload.payloadType)
+    val filePayload = CameraEngine.analyzeScannedPayload("file:///etc/passwd", CameraBarcodeFormat.QR_CODE, 108L)
+    assertEquals(CameraScanPayloadType.TEXT, filePayload.payloadType)
+
+    // 3. Bare email, mailto with subject/body, and MATMSG
+    val bareEmail = CameraEngine.analyzeScannedPayload("support@toolbox.dev", CameraBarcodeFormat.QR_CODE, 109L)
+    assertEquals(CameraScanPayloadType.EMAIL, bareEmail.payloadType)
+    assertEquals("support@toolbox.dev", bareEmail.fields["Email"])
+    assertEquals("mailto:support@toolbox.dev", bareEmail.primaryAction?.targetUri)
+
+    val mailtoWithQuery = CameraEngine.analyzeScannedPayload(
+      "mailto:alice@example.com?subject=Hello%20World&body=Quick%20note",
+      CameraBarcodeFormat.QR_CODE,
+      110L,
+    )
+    assertEquals(CameraScanPayloadType.EMAIL, mailtoWithQuery.payloadType)
+    assertEquals("Hello World", mailtoWithQuery.fields["Subject"])
+    assertEquals("Quick note", mailtoWithQuery.fields["Body"])
+    assertTrue(mailtoWithQuery.primaryAction?.targetUri?.contains("subject=Hello%20World") == true)
+
+    // 4. Bare phone numbers (and non-phone dates/IPs rejected)
+    val barePhone = CameraEngine.analyzeScannedPayload("+1 (555) 123-4567", CameraBarcodeFormat.QR_CODE, 111L)
+    assertEquals(CameraScanPayloadType.PHONE, barePhone.payloadType)
+    assertEquals(CameraScanActionKind.DIAL_PHONE, barePhone.primaryAction?.kind)
+    assertEquals("tel:+15551234567", barePhone.primaryAction?.targetUri)
+    assertTrue(barePhone.detectedActions.any { it.kind == CameraScanActionKind.SEND_SMS })
+
+    val isoDate = CameraEngine.analyzeScannedPayload("2026-12-08", CameraBarcodeFormat.QR_CODE, 112L)
+    assertEquals(CameraScanPayloadType.TEXT, isoDate.payloadType)
+    val ipAddr = CameraEngine.analyzeScannedPayload("192.168.1.1", CameraBarcodeFormat.QR_CODE, 113L)
+    assertEquals(CameraScanPayloadType.TEXT, ipAddr.payloadType)
+
+    // 5. SMS query syntax
+    val smsQuery = CameraEngine.analyzeScannedPayload("sms:+15550199?body=On%20my%20way", CameraBarcodeFormat.QR_CODE, 114L)
+    assertEquals(CameraScanPayloadType.SMS, smsQuery.payloadType)
+    assertEquals("+15550199", smsQuery.fields["Recipient"])
+    assertEquals("On my way", smsQuery.fields["Message"])
+    assertEquals(CameraScanActionKind.SEND_SMS, smsQuery.primaryAction?.kind)
+    assertEquals("On my way", smsQuery.primaryAction?.secondaryText)
+
+    // 6. Plain text with embedded link, email, and phone number
+    val mixedText = CameraEngine.analyzeScannedPayload(
+      "Need help? Visit https://acme.example.com/help, email help@acme.example.com, or call +1-555-0199.",
+      CameraBarcodeFormat.QR_CODE,
+      115L,
+    )
+    assertEquals(CameraScanPayloadType.TEXT, mixedText.payloadType)
+    assertTrue(mixedText.detectedActions.any { it.kind == CameraScanActionKind.OPEN_URL && it.targetUri == "https://acme.example.com/help" })
+    assertTrue(mixedText.detectedActions.any { it.kind == CameraScanActionKind.SEND_EMAIL && it.value == "help@acme.example.com" })
+    assertTrue(mixedText.detectedActions.any { it.kind == CameraScanActionKind.DIAL_PHONE && it.targetUri == "tel:+15550199" })
+  }
+
+  @Test
   fun upcEChecksum_codabarGuards_andValidateBarcodeInput_enforceSpecsAndPreventBlankPng() {
     // 1. UPC-E "04252614" expands to UPC-A stem "04210000526" with GS1 check digit 4
     assertTrue(CameraEngine.verifyLinearBarcodeChecksum("04252614"))
