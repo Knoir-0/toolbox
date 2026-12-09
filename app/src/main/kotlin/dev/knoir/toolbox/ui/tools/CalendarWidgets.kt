@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -1141,12 +1142,22 @@ object CalendarWidgets {
     views.setTextColor(R.id.widget_calendar_agenda_list, palette.onSurfaceVariantArgb)
 
     // Scrollable Schedule ListView adapter & empty view
-    val serviceIntent = Intent(context, CalendarScheduleWidgetRemoteViewsService::class.java).apply {
-      putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-      data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      Api31CalendarScheduleCollectionAdapter.setRemoteCollectionAdapter(
+        context = context,
+        views = views,
+        listViewId = R.id.widget_calendar_schedule_list_view,
+        items = state.scheduleItems,
+        palette = palette,
+      )
+    } else {
+      val serviceIntent = Intent(context, CalendarScheduleWidgetRemoteViewsService::class.java).apply {
+        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+        data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+      }
+      @Suppress("DEPRECATION")
+      views.setRemoteAdapter(R.id.widget_calendar_schedule_list_view, serviceIntent)
     }
-    @Suppress("DEPRECATION")
-    views.setRemoteAdapter(R.id.widget_calendar_schedule_list_view, serviceIntent)
     views.setEmptyView(R.id.widget_calendar_schedule_list_view, R.id.widget_calendar_empty_view)
 
     val itemTemplatePendingIntent = buildDayActionBroadcastPendingIntent(
@@ -1527,10 +1538,21 @@ object CalendarWidgets {
         appWidgetManager.updateAppWidget(appWidgetId, views)
       } catch (_: Throwable) {}
     }
-    try {
-      @Suppress("DEPRECATION")
-      appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_calendar_schedule_list_view)
-    } catch (_: Throwable) {}
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      try {
+        @Suppress("DEPRECATION")
+        appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_calendar_schedule_list_view)
+      } catch (_: Throwable) {}
+    }
+  }
+
+  internal fun computeScheduleItemId(
+    item: CalendarWidgetScheduleItem?,
+    position: Int,
+    palette: ToolboxWidgetPalette,
+  ): Long {
+    val itemHash = item?.itemId?.hashCode()?.toLong() ?: position.toLong()
+    return (itemHash shl 32) xor (palette.hashCode().toLong() and 0xFFFFFFFFL)
   }
 
   fun updateCalendarMonthWidgets(
@@ -1659,11 +1681,43 @@ internal class CalendarScheduleWidgetRemoteViewsFactory(
   override fun getViewTypeCount(): Int = 1
 
   override fun getItemId(position: Int): Long {
-    val itemHash = scheduleItems.getOrNull(position)?.itemId?.hashCode()?.toLong() ?: position.toLong()
-    return (itemHash shl 32) xor (palette.hashCode().toLong() and 0xFFFFFFFFL)
+    return CalendarWidgets.computeScheduleItemId(
+      item = scheduleItems.getOrNull(position),
+      position = position,
+      palette = palette,
+    )
   }
 
   override fun hasStableIds(): Boolean = true
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private object Api31CalendarScheduleCollectionAdapter {
+  fun setRemoteCollectionAdapter(
+    context: Context,
+    views: RemoteViews,
+    listViewId: Int,
+    items: List<CalendarWidgetScheduleItem>,
+    palette: ToolboxWidgetPalette,
+  ) {
+    val builder = RemoteViews.RemoteCollectionItems.Builder()
+      .setHasStableIds(true)
+      .setViewTypeCount(1)
+    items.forEachIndexed { index, item ->
+      val itemViews = CalendarWidgets.buildScheduleItemRemoteViews(
+        context = context,
+        item = item,
+        palette = palette,
+      )
+      val itemId = CalendarWidgets.computeScheduleItemId(
+        item = item,
+        position = index,
+        palette = palette,
+      )
+      builder.addItem(itemId, itemViews)
+    }
+    views.setRemoteAdapter(listViewId, builder.build())
+  }
 }
 
 /**

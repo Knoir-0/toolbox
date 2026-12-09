@@ -139,7 +139,7 @@ toolbox/
 ### Building & Running
 
 ```bash
-# Build the minified debug APK (also synced to ./app-debug.apk)
+# Build the minified debug APK
 ./gradlew assembleDebug
 
 # Build the debug apk when shit's fucked

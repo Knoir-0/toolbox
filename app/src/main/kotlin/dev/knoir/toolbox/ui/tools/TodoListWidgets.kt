@@ -20,6 +20,7 @@ import android.widget.RemoteViewsService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -983,12 +984,22 @@ object TodoListWidgets {
     views.setTextColor(R.id.widget_todo_empty_subtitle, palette.onSurfaceVariantArgb)
 
     // Scrollable ListView adapter & empty view
-    val serviceIntent = Intent(context, TodoWidgetRemoteViewsService::class.java).apply {
-      putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-      data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      Api31TodoCollectionAdapter.setRemoteCollectionAdapter(
+        context = context,
+        views = views,
+        listViewId = R.id.widget_todo_list_view,
+        tasks = state.visibleTasks,
+        palette = palette,
+      )
+    } else {
+      val serviceIntent = Intent(context, TodoWidgetRemoteViewsService::class.java).apply {
+        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+        data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+      }
+      @Suppress("DEPRECATION")
+      views.setRemoteAdapter(R.id.widget_todo_list_view, serviceIntent)
     }
-    @Suppress("DEPRECATION")
-    views.setRemoteAdapter(R.id.widget_todo_list_view, serviceIntent)
     views.setEmptyView(R.id.widget_todo_list_view, R.id.widget_todo_empty_view)
 
     val itemTemplatePendingIntent = buildWidgetBroadcastPendingIntent(
@@ -1161,10 +1172,21 @@ object TodoListWidgets {
         appWidgetManager.updateAppWidget(appWidgetId, views)
       } catch (_: Throwable) {}
     }
-    try {
-      @Suppress("DEPRECATION")
-      appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_todo_list_view)
-    } catch (_: Throwable) {}
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      try {
+        @Suppress("DEPRECATION")
+        appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_todo_list_view)
+      } catch (_: Throwable) {}
+    }
+  }
+
+  internal fun computeTaskItemId(
+    task: TodoItem?,
+    position: Int,
+    palette: ToolboxWidgetPalette,
+  ): Long {
+    val itemHash = task?.id?.hashCode()?.toLong() ?: position.toLong()
+    return (itemHash shl 32) xor (palette.hashCode().toLong() and 0xFFFFFFFFL)
   }
 }
 
@@ -1282,11 +1304,43 @@ internal class TodoWidgetRemoteViewsFactory(
   override fun getViewTypeCount(): Int = 1
 
   override fun getItemId(position: Int): Long {
-    val itemHash = tasks.getOrNull(position)?.id?.hashCode()?.toLong() ?: position.toLong()
-    return (itemHash shl 32) xor (palette.hashCode().toLong() and 0xFFFFFFFFL)
+    return TodoListWidgets.computeTaskItemId(
+      task = tasks.getOrNull(position),
+      position = position,
+      palette = palette,
+    )
   }
 
   override fun hasStableIds(): Boolean = true
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private object Api31TodoCollectionAdapter {
+  fun setRemoteCollectionAdapter(
+    context: Context,
+    views: RemoteViews,
+    listViewId: Int,
+    tasks: List<TodoItem>,
+    palette: ToolboxWidgetPalette,
+  ) {
+    val builder = RemoteViews.RemoteCollectionItems.Builder()
+      .setHasStableIds(true)
+      .setViewTypeCount(1)
+    tasks.forEachIndexed { index, task ->
+      val itemViews = TodoListWidgets.buildTaskItemRemoteViews(
+        context = context,
+        task = task,
+        palette = palette,
+      )
+      val itemId = TodoListWidgets.computeTaskItemId(
+        task = task,
+        position = index,
+        palette = palette,
+      )
+      builder.addItem(itemId, itemViews)
+    }
+    views.setRemoteAdapter(listViewId, builder.build())
+  }
 }
 
 /**

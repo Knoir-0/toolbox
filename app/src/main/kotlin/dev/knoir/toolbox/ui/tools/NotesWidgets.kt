@@ -15,6 +15,7 @@ import android.widget.RemoteViewsService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -979,16 +980,27 @@ object NotesWidgets {
     views.setTextColor(R.id.widget_notes_empty_subtitle, palette.onSurfaceVariantArgb)
 
     // Scrollable ListView adapter & empty view
-    val serviceIntent = Intent(context, NotesWidgetRemoteViewsService::class.java).apply {
-      putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-      putExtra(EXTRA_FILTER_MODE, config.effectiveFilterMode.storageValue)
-      if (config.normalizedLabelName != null) {
-        putExtra(EXTRA_FILTER_LABEL, config.normalizedLabelName)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      Api31NotesCollectionAdapter.setRemoteCollectionAdapter(
+        context = context,
+        views = views,
+        listViewId = R.id.widget_notes_list_view,
+        noteRows = state.noteRows,
+        config = config,
+        palette = palette,
+      )
+    } else {
+      val serviceIntent = Intent(context, NotesWidgetRemoteViewsService::class.java).apply {
+        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+        putExtra(EXTRA_FILTER_MODE, config.effectiveFilterMode.storageValue)
+        if (config.normalizedLabelName != null) {
+          putExtra(EXTRA_FILTER_LABEL, config.normalizedLabelName)
+        }
+        data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
       }
-      data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+      @Suppress("DEPRECATION")
+      views.setRemoteAdapter(R.id.widget_notes_list_view, serviceIntent)
     }
-    @Suppress("DEPRECATION")
-    views.setRemoteAdapter(R.id.widget_notes_list_view, serviceIntent)
     views.setEmptyView(R.id.widget_notes_list_view, R.id.widget_notes_empty_view)
 
     val itemTemplatePendingIntent = buildWidgetBroadcastPendingIntent(
@@ -1209,10 +1221,22 @@ object NotesWidgets {
         appWidgetManager.updateAppWidget(appWidgetId, views)
       } catch (_: Throwable) {}
     }
-    try {
-      @Suppress("DEPRECATION")
-      appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_notes_list_view)
-    } catch (_: Throwable) {}
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      try {
+        @Suppress("DEPRECATION")
+        appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_notes_list_view)
+      } catch (_: Throwable) {}
+    }
+  }
+
+  internal fun computeNoteRowItemId(
+    row: List<NoteItem>?,
+    position: Int,
+    palette: ToolboxWidgetPalette,
+  ): Long {
+    val nonNullRow = row ?: return position.toLong()
+    val rowHash = nonNullRow.joinToString("|") { "${it.id}:${it.color.name}:${it.updatedAt}" }.hashCode().toLong()
+    return (rowHash shl 32) xor (palette.hashCode().toLong() and 0xFFFFFFFFL)
   }
 }
 
@@ -1333,12 +1357,48 @@ internal class NotesWidgetRemoteViewsFactory(
   override fun getViewTypeCount(): Int = 1
 
   override fun getItemId(position: Int): Long {
-    val row = noteRows.getOrNull(position) ?: return position.toLong()
-    val rowHash = row.joinToString("|") { "${it.id}:${it.color.name}:${it.updatedAt}" }.hashCode().toLong()
-    return (rowHash shl 32) xor (palette.hashCode().toLong() and 0xFFFFFFFFL)
+    return NotesWidgets.computeNoteRowItemId(
+      row = noteRows.getOrNull(position),
+      position = position,
+      palette = palette,
+    )
   }
 
   override fun hasStableIds(): Boolean = true
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private object Api31NotesCollectionAdapter {
+  fun setRemoteCollectionAdapter(
+    context: Context,
+    views: RemoteViews,
+    listViewId: Int,
+    noteRows: List<List<NoteItem>>,
+    config: NotesWidgetConfig,
+    palette: ToolboxWidgetPalette,
+  ) {
+    val builder = RemoteViews.RemoteCollectionItems.Builder()
+      .setHasStableIds(true)
+      .setViewTypeCount(1)
+    noteRows.forEachIndexed { index, row ->
+      val firstNote = row.firstOrNull() ?: return@forEachIndexed
+      val secondNote = row.getOrNull(1)
+      val itemViews = NotesWidgets.buildNoteItemRemoteViews(
+        context = context,
+        note = firstNote,
+        secondNote = secondNote,
+        config = config,
+        palette = palette,
+      )
+      val itemId = NotesWidgets.computeNoteRowItemId(
+        row = row,
+        position = index,
+        palette = palette,
+      )
+      builder.addItem(itemId, itemViews)
+    }
+    views.setRemoteAdapter(listViewId, builder.build())
+  }
 }
 
 /**

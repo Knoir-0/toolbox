@@ -8887,10 +8887,8 @@ object MusicPlayerEngine {
           }
           val configReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-              refreshAllWidgetsForMediaStateChange(
-                context = appCtx,
-                forceThemeWidgetsRefresh = true,
-              )
+              dev.knoir.toolbox.ui.main.NavigationPreferencesBridge
+                .refreshAllWidgetsIfThemeChanged(appCtx)
             }
           }
           ContextCompat.registerReceiver(

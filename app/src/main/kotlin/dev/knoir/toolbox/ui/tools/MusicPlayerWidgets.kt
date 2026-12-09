@@ -2227,7 +2227,7 @@ object MusicPlayerWidgets {
         else -> false
       }
       if (handledExternal) {
-        if (context != null) TodoListWidgets.refreshAllToolboxWidgets(context)
+        if (context != null) MusicPlayerEngine.refreshAllWidgetsForMediaStateChange(context)
         return true
       }
     }
@@ -2250,14 +2250,14 @@ object MusicPlayerWidgets {
       )
     ) {
       if (context != null) {
-        TodoListWidgets.refreshAllToolboxWidgets(context)
+        MusicPlayerEngine.refreshAllWidgetsForMediaStateChange(context)
       }
       return false
     }
 
     val handled = session.handleMediaControlAction(action)
     if (context != null) {
-      TodoListWidgets.refreshAllToolboxWidgets(context)
+      MusicPlayerEngine.refreshAllWidgetsForMediaStateChange(context)
     }
     return handled
   }

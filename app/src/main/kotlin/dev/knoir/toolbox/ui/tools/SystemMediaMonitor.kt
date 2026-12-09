@@ -224,10 +224,8 @@ class ToolboxMediaListenerService : NotificationListenerService() {
 
   override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
     super.onConfigurationChanged(newConfig)
-    MusicPlayerEngine.refreshAllWidgetsForMediaStateChange(
-      context = applicationContext,
-      forceThemeWidgetsRefresh = true,
-    )
+    dev.knoir.toolbox.ui.main.NavigationPreferencesBridge
+      .refreshAllWidgetsIfThemeChanged(applicationContext)
   }
 
   override fun onDestroy() {

@@ -37,6 +37,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -197,6 +199,8 @@ object NavigationPreferencesBridge {
   var errorLogs by mutableStateOf<List<ErrorLogEntry>>(emptyList())
   var activeRepository: NavigationPreferencesRepository? = null
 
+  private const val WIDGET_REFRESH_DEBOUNCE_MS = 120L
+
   private val widgetRefreshLock = Any()
   private val widgetRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private var pendingWidgetRefreshJob: Job? = null
@@ -210,7 +214,7 @@ object NavigationPreferencesBridge {
   /**
    * Refreshes all pinned Home Screen AppWidgets only when the resolved [ToolboxWidgetPalette]
    * (colors, background texture, or Hexagonify state) has actually changed since the last refresh,
-   * coalescing widget Bitmap rendering and AppWidgetManager IPC onto a background coroutine.
+   * coalescing widget Bitmap rendering and AppWidgetManager IPC onto a debounced background coroutine.
    */
   fun refreshAllWidgetsIfThemeChanged(context: Context?) {
     val ctx = context?.applicationContext ?: context ?: return
@@ -219,14 +223,16 @@ object NavigationPreferencesBridge {
     } catch (_: Throwable) {
       null
     }
-    if (currentPalette != null && currentPalette == lastRefreshedWidgetPalette) {
-      return
+    synchronized(widgetRefreshLock) {
+      if (currentPalette != null && currentPalette == lastRefreshedWidgetPalette) {
+        return
+      }
+      if (currentPalette != null) {
+        lastRefreshedWidgetPalette = currentPalette
+        dev.knoir.toolbox.ui.tools.MusicPlayerEngine.lastSyncedMediaWidgetPalette = currentPalette
+      }
+      dispatchAllWidgetsRefreshLocked(ctx)
     }
-    if (currentPalette != null) {
-      lastRefreshedWidgetPalette = currentPalette
-      dev.knoir.toolbox.ui.tools.MusicPlayerEngine.lastSyncedMediaWidgetPalette = currentPalette
-    }
-    dispatchAllWidgetsRefresh(ctx)
   }
 
   /**
@@ -236,34 +242,54 @@ object NavigationPreferencesBridge {
    */
   fun refreshAllWidgets(context: Context?) {
     val ctx = context?.applicationContext ?: context ?: return
-    try {
-      val resolved = TodoListWidgets.resolveWidgetPalette(ctx)
-      lastRefreshedWidgetPalette = resolved
-      dev.knoir.toolbox.ui.tools.MusicPlayerEngine.lastSyncedMediaWidgetPalette = resolved
-    } catch (_: Throwable) {}
-    dispatchAllWidgetsRefresh(ctx)
+    val resolved = try {
+      TodoListWidgets.resolveWidgetPalette(ctx)
+    } catch (_: Throwable) {
+      null
+    }
+    synchronized(widgetRefreshLock) {
+      if (resolved != null) {
+        lastRefreshedWidgetPalette = resolved
+        dev.knoir.toolbox.ui.tools.MusicPlayerEngine.lastSyncedMediaWidgetPalette = resolved
+      }
+      dispatchAllWidgetsRefreshLocked(ctx)
+    }
   }
 
-  private fun dispatchAllWidgetsRefresh(ctx: Context) {
-    synchronized(widgetRefreshLock) {
-      pendingWidgetRefreshJob?.cancel()
-      pendingWidgetRefreshJob = widgetRefreshScope.launch {
-        MusicPlayerWidgets.updateAllWidgets(ctx)
-        TodoListWidgets.updateAllWidgets(ctx)
-        NotesWidgets.updateAllWidgets(ctx)
-        AudioRecorderWidgets.updateAllWidgets(ctx)
-        ScreenRecorderWidgets.updateAllWidgets(ctx)
-        PlantScheduleWidgets.updateAllWidgets(ctx)
-        CameraWidgets.updateAllWidgets(ctx)
-        DiceRollerWidgets.updateAllWidgets(ctx)
-        BackgroundTextureWidgets.updateAllWidgets(ctx)
-        GoodWidgets.updateAllWidgets(ctx)
-        StarsWidgets.updateAllWidgets(ctx)
-        CalendarWidgets.updateAllWidgets(ctx)
-        ElementsWidgets.updateAllWidgets(ctx)
-        GuitarTunerWidgets.updateAllWidgets(ctx)
-        RecipeBookWidgets.updateAllWidgets(ctx)
-      }
+  private fun dispatchAllWidgetsRefreshLocked(ctx: Context) {
+    pendingWidgetRefreshJob?.cancel()
+    pendingWidgetRefreshJob = widgetRefreshScope.launch {
+      delay(WIDGET_REFRESH_DEBOUNCE_MS)
+      ensureActive()
+      MusicPlayerWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      TodoListWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      NotesWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      AudioRecorderWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      ScreenRecorderWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      PlantScheduleWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      CameraWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      DiceRollerWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      BackgroundTextureWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      GoodWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      StarsWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      CalendarWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      ElementsWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      GuitarTunerWidgets.updateAllWidgets(ctx)
+      ensureActive()
+      RecipeBookWidgets.updateAllWidgets(ctx)
     }
   }
 }
