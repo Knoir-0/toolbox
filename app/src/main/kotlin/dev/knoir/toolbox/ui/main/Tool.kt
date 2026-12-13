@@ -61,6 +61,7 @@ enum class ToolCategory(
   DEVICES(title = "Devices"),
   INSTRUMENTS(title = "Instruments"),
   LIFESTYLE(title = "Lifestyle"),
+  GAMES(title = "Games"),
   MISCELLANEOUS(title = "Miscellaneous"),
   SYSTEM(title = "System"),
 }
@@ -175,6 +176,24 @@ enum class Tool(
     title = "Good",
     icon = Icons.Default.Mood,
     category = ToolCategory.MISCELLANEOUS,
+    screenOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+  ),
+  CHESS(
+    title = "Chess",
+    icon = ChessIcon,
+    category = ToolCategory.GAMES,
+    screenOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+  ),
+  CHECKERS(
+    title = "Checkers",
+    icon = CheckersIcon,
+    category = ToolCategory.GAMES,
+    screenOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+  ),
+  TIC_TAC_TOE(
+    title = "Tic-Tac-Toe",
+    icon = TicTacToeIcon,
+    category = ToolCategory.GAMES,
     screenOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
   ),
   SEARCH(
@@ -455,6 +474,169 @@ val StarsMoonSparklesIcon: ImageVector by lazy {
       lineTo(12.85f, 4.15f)
       lineTo(11.5f, 3.5f)
       lineTo(12.85f, 2.85f)
+      close()
+    }
+  }.build()
+}
+
+/**
+ * Custom vector icon representing a classic chess knight on a pedestal base.
+ */
+val ChessIcon: ImageVector by lazy {
+  ImageVector.Builder(
+    name = "ChessKnight",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+  ).apply {
+    // Pedestal base
+    path(fill = SolidColor(Color.Black)) {
+      moveTo(5.5f, 19.2f)
+      horizontalLineTo(18.5f)
+      curveTo(19.05f, 19.2f, 19.5f, 19.65f, 19.5f, 20.2f)
+      verticalLineTo(21.2f)
+      horizontalLineTo(4.5f)
+      verticalLineTo(20.2f)
+      curveTo(4.5f, 19.65f, 4.95f, 19.2f, 5.5f, 19.2f)
+      close()
+    }
+    // Knight head and neck silhouette
+    path(fill = SolidColor(Color.Black)) {
+      moveTo(6.8f, 18f)
+      lineTo(7.4f, 15.4f)
+      curveTo(7.7f, 14.1f, 8.8f, 13.1f, 10.1f, 12.7f)
+      lineTo(11.2f, 12.3f)
+      lineTo(8.2f, 12.8f)
+      curveTo(7.4f, 12.95f, 6.65f, 12.55f, 6.3f, 11.85f)
+      lineTo(5.85f, 10.95f)
+      curveTo(5.55f, 10.35f, 5.7f, 9.6f, 6.2f, 9.15f)
+      lineTo(9.2f, 6.4f)
+      lineTo(9.7f, 4.2f)
+      curveTo(9.85f, 3.55f, 10.6f, 3.25f, 11.15f, 3.6f)
+      lineTo(12.6f, 4.55f)
+      curveTo(15.8f, 5.15f, 18.2f, 8.0f, 18.2f, 11.45f)
+      curveTo(18.2f, 13.85f, 17.7f, 16.1f, 17.2f, 18f)
+      close()
+    }
+  }.build()
+}
+
+/**
+ * Custom vector icon representing a ridged checkers king disc with an inner crown emblem.
+ */
+val CheckersIcon: ImageVector by lazy {
+  ImageVector.Builder(
+    name = "CheckersPiece",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+  ).apply {
+    path(
+      fill = SolidColor(Color.Black),
+      pathFillType = PathFillType.EvenOdd,
+    ) {
+      // Outer disc (r = 9.5)
+      moveTo(12f, 2.5f)
+      arcTo(9.5f, 9.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 21.5f)
+      arcTo(9.5f, 9.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 2.5f)
+      close()
+      // Concentric groove outer cutout (r = 7.2)
+      moveTo(12f, 4.8f)
+      arcTo(7.2f, 7.2f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 19.2f)
+      arcTo(7.2f, 7.2f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 4.8f)
+      close()
+      // Inner raised medallion (r = 5.8)
+      moveTo(12f, 6.2f)
+      arcTo(5.8f, 5.8f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 17.8f)
+      arcTo(5.8f, 5.8f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12f, 6.2f)
+      close()
+      // Centered 3-point crown cutout
+      moveTo(8.8f, 14.2f)
+      lineTo(8.4f, 10.2f)
+      lineTo(10.4f, 11.8f)
+      lineTo(12f, 9.0f)
+      lineTo(13.6f, 11.8f)
+      lineTo(15.6f, 10.2f)
+      lineTo(15.2f, 14.2f)
+      close()
+    }
+  }.build()
+}
+
+/**
+ * Custom vector icon representing a Tic-Tac-Toe grid with X and O marks.
+ */
+val TicTacToeIcon: ImageVector by lazy {
+  ImageVector.Builder(
+    name = "TicTacToeGrid",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+  ).apply {
+    path(
+      fill = SolidColor(Color.Black),
+      pathFillType = PathFillType.EvenOdd,
+    ) {
+      // Center vertical grid bar
+      moveTo(11.2f, 3f)
+      horizontalLineTo(12.8f)
+      verticalLineTo(21f)
+      horizontalLineTo(11.2f)
+      close()
+      // Center horizontal grid bar
+      moveTo(3f, 11.2f)
+      horizontalLineTo(21f)
+      verticalLineTo(12.8f)
+      horizontalLineTo(3f)
+      close()
+      // Top-left X
+      moveTo(5.1f, 4.1f)
+      lineTo(7.0f, 6.0f)
+      lineTo(8.9f, 4.1f)
+      lineTo(9.9f, 5.1f)
+      lineTo(8.0f, 7.0f)
+      lineTo(9.9f, 8.9f)
+      lineTo(8.9f, 9.9f)
+      lineTo(7.0f, 8.0f)
+      lineTo(5.1f, 9.9f)
+      lineTo(4.1f, 8.9f)
+      lineTo(6.0f, 7.0f)
+      lineTo(4.1f, 5.1f)
+      close()
+      // Bottom-right X
+      moveTo(15.1f, 14.1f)
+      lineTo(17.0f, 16.0f)
+      lineTo(18.9f, 14.1f)
+      lineTo(19.9f, 15.1f)
+      lineTo(18.0f, 17.0f)
+      lineTo(19.9f, 18.9f)
+      lineTo(18.9f, 19.9f)
+      lineTo(17.0f, 18.0f)
+      lineTo(15.1f, 19.9f)
+      lineTo(14.1f, 18.9f)
+      lineTo(16.0f, 17.0f)
+      lineTo(14.1f, 15.1f)
+      close()
+      // Top-right O
+      moveTo(17f, 4.2f)
+      arcTo(2.8f, 2.8f, 0f, isMoreThanHalf = true, isPositiveArc = false, 17f, 9.8f)
+      arcTo(2.8f, 2.8f, 0f, isMoreThanHalf = true, isPositiveArc = false, 17f, 4.2f)
+      close()
+      moveTo(17f, 5.6f)
+      arcTo(1.4f, 1.4f, 0f, isMoreThanHalf = true, isPositiveArc = false, 17f, 8.4f)
+      arcTo(1.4f, 1.4f, 0f, isMoreThanHalf = true, isPositiveArc = false, 17f, 5.6f)
+      close()
+      // Bottom-left O
+      moveTo(7f, 14.2f)
+      arcTo(2.8f, 2.8f, 0f, isMoreThanHalf = true, isPositiveArc = false, 7f, 19.8f)
+      arcTo(2.8f, 2.8f, 0f, isMoreThanHalf = true, isPositiveArc = false, 7f, 14.2f)
+      close()
+      moveTo(7f, 15.6f)
+      arcTo(1.4f, 1.4f, 0f, isMoreThanHalf = true, isPositiveArc = false, 7f, 18.4f)
+      arcTo(1.4f, 1.4f, 0f, isMoreThanHalf = true, isPositiveArc = false, 7f, 15.6f)
       close()
     }
   }.build()

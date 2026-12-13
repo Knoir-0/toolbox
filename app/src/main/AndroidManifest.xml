@@ -682,6 +682,48 @@
         </activity-alias>
 
         <activity-alias
+            android:name=".MainActivityToolChess"
+            android:targetActivity=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_tool_chess"
+            android:roundIcon="@mipmap/ic_tool_chess"
+            android:label="Chess">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityToolCheckers"
+            android:targetActivity=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_tool_checkers"
+            android:roundIcon="@mipmap/ic_tool_checkers"
+            android:label="Checkers">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityToolTicTacToe"
+            android:targetActivity=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_tool_tic_tac_toe"
+            android:roundIcon="@mipmap/ic_tool_tic_tac_toe"
+            android:label="Tic-Tac-Toe">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
             android:name=".MainActivityToolStars"
             android:targetActivity=".MainActivity"
             android:enabled="true"

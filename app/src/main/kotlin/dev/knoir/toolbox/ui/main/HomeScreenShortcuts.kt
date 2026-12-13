@@ -153,6 +153,9 @@ fun resolveToolShortcutAliasClassName(tool: Tool): String {
     Tool.OBD2_SCANNER -> "dev.knoir.toolbox.MainActivityToolObd2Scanner"
     Tool.ELEMENTS -> "dev.knoir.toolbox.MainActivityToolElements"
     Tool.GOOD -> "dev.knoir.toolbox.MainActivityToolGood"
+    Tool.CHESS -> "dev.knoir.toolbox.MainActivityToolChess"
+    Tool.CHECKERS -> "dev.knoir.toolbox.MainActivityToolCheckers"
+    Tool.TIC_TAC_TOE -> "dev.knoir.toolbox.MainActivityToolTicTacToe"
     Tool.STARS -> "dev.knoir.toolbox.MainActivityToolStars"
     Tool.CALENDAR -> "dev.knoir.toolbox.MainActivityToolCalendar"
     Tool.SEARCH -> "dev.knoir.toolbox.MainActivityToolSearch"
@@ -200,6 +203,9 @@ fun resolveToolShortcutMipmapResId(tool: Tool): Int {
     Tool.OBD2_SCANNER -> R.mipmap.ic_tool_obd2_scanner
     Tool.ELEMENTS -> R.mipmap.ic_tool_elements
     Tool.GOOD -> R.mipmap.ic_tool_good
+    Tool.CHESS -> R.mipmap.ic_tool_chess
+    Tool.CHECKERS -> R.mipmap.ic_tool_checkers
+    Tool.TIC_TAC_TOE -> R.mipmap.ic_tool_tic_tac_toe
     Tool.STARS -> R.mipmap.ic_tool_stars
     Tool.CALENDAR -> R.mipmap.ic_tool_calendar
     Tool.SEARCH -> R.mipmap.ic_tool_search

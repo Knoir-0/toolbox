@@ -406,6 +406,9 @@ class SettingsScreenTest {
     assertEquals(ToolCategory.DEVICES, Tool.OBD2_SCANNER.category)
     assertEquals(ToolCategory.MATH, Tool.ELEMENTS.category)
     assertEquals(ToolCategory.MISCELLANEOUS, Tool.GOOD.category)
+    assertEquals(ToolCategory.GAMES, Tool.CHESS.category)
+    assertEquals(ToolCategory.GAMES, Tool.CHECKERS.category)
+    assertEquals(ToolCategory.GAMES, Tool.TIC_TAC_TOE.category)
     assertEquals(ToolCategory.PRODUCTIVITY, Tool.CALENDAR.category)
     assertEquals(ToolCategory.SYSTEM, Tool.SEARCH.category)
     assertEquals(ToolCategory.SYSTEM, Tool.TERMINAL.category)
@@ -480,6 +483,7 @@ class SettingsScreenTest {
         "Design",
         "Devices",
         "Files",
+        "Games",
         "Instruments",
         "Lifestyle",
         "Math",

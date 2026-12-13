@@ -26,6 +26,7 @@ enum class SearchCategoryFilter(
   DEVICES(ToolCategory.DEVICES.title, ToolCategory.DEVICES),
   INSTRUMENTS(ToolCategory.INSTRUMENTS.title, ToolCategory.INSTRUMENTS),
   LIFESTYLE(ToolCategory.LIFESTYLE.title, ToolCategory.LIFESTYLE),
+  GAMES(ToolCategory.GAMES.title, ToolCategory.GAMES),
   MISCELLANEOUS(ToolCategory.MISCELLANEOUS.title, ToolCategory.MISCELLANEOUS),
   SYSTEM(ToolCategory.SYSTEM.title, ToolCategory.SYSTEM),
 }
@@ -396,6 +397,56 @@ object SearchEngine {
       keywords = listOf("good", "positive", "affirmation", "kindness", "encouragement", "quote", "vibes", "mindfulness", "motivation", "love"),
       sampleQueries = listOf("Good", "Positive", "Kindness"),
     ),
+    Tool.CHESS to ToolSearchMetadata(
+      tool = Tool.CHESS,
+      summary = "Full-rules offline chess with 3-tier AI bot, 2-player pass-and-play, castling, en passant & move history",
+      description = "Play standard chess offline against a 3-level alpha-beta AI bot or a friend on the same device, with full legal move highlighting, castling, en passant, pawn promotion picker, SAN move log, captured material tracker, board flip, and undo.",
+      capabilities = listOf(
+        "Complete Chess Rules (Castling, En Passant, Promotion, Check, Checkmate & Stalemate)",
+        "Offline AI Bot (Easy, Medium & Hard Alpha-Beta Engine) & 2-Player Pass-and-Play",
+        "Play as White or Black with Instant Board Flip",
+        "Standard Algebraic Notation (SAN) Move History & Material Advantage",
+        "Legal Move Dots, Capture Rings, Last Move & Check Highlights + Undo",
+      ),
+      keywords = listOf(
+        "chess", "game", "games", "board game", "king", "queen", "rook", "bishop", "knight", "pawn",
+        "checkmate", "stalemate", "castling", "en passant", "promotion", "bot", "ai", "pass and play",
+      ),
+      sampleQueries = listOf("Chess", "Board Game", "Checkmate"),
+    ),
+    Tool.CHECKERS to ToolSearchMetadata(
+      tool = Tool.CHECKERS,
+      summary = "Classic 8×8 checkers (draughts) with mandatory multi-jumps, kinging, 3-tier AI bot & 2-player mode",
+      description = "Play classic 8×8 American checkers offline against a 3-level AI bot or in 2-player pass-and-play mode, featuring mandatory multi-jump chains, king crowning, forced-capture indicators, board flip, undo, and session score tracking.",
+      capabilities = listOf(
+        "Classic 8×8 American Checkers with Mandatory Jumps & Multi-Jump Chains",
+        "King Crowning & Bidirectional Diagonal Movement",
+        "Offline AI Bot (Easy, Medium & Hard) & 2-Player Pass-and-Play",
+        "Forced-Jump Indicators, Move Highlights, Board Flip & Undo",
+        "Live Remaining Piece Counts & Session Scoreboard",
+      ),
+      keywords = listOf(
+        "checkers", "draughts", "game", "games", "board game", "king", "jump", "multi-jump",
+        "capture", "bot", "ai", "two player", "pass and play",
+      ),
+      sampleQueries = listOf("Checkers", "Draughts", "Games"),
+    ),
+    Tool.TIC_TAC_TOE to ToolSearchMetadata(
+      tool = Tool.TIC_TAC_TOE,
+      summary = "Classic & Infinity 3×3 Tic-Tac-Toe with unbeatable AI bot, 2-player mode & animated win lines",
+      description = "Play classic 3×3 Tic-Tac-Toe or no-draw Infinity mode (where your oldest mark vanishes after 3 marks) against an Easy, Medium, or Unbeatable AI bot or a friend, with animated X/O strokes, winning strike-through lines, undo, and scoreboard.",
+      capabilities = listOf(
+        "Classic 3×3 & Infinity (3-Piece Vanishing, Zero-Draw) Game Variants",
+        "Offline AI Bot (Easy, Medium & Unbeatable Minimax) & 2-Player Mode",
+        "Play as X or O with Animated Strokes & Winning Strike-Through Line",
+        "Move Undo & Persistent Session Scoreboard (X, Draws, O)",
+      ),
+      keywords = listOf(
+        "tic-tac-toe", "tic tac toe", "tictactoe", "noughts and crosses", "xs and os",
+        "game", "games", "board game", "infinity", "minimax", "bot", "ai", "two player",
+      ),
+      sampleQueries = listOf("Tic-Tac-Toe", "Noughts and Crosses", "Games"),
+    ),
     Tool.STARS to ToolSearchMetadata(
       tool = Tool.STARS,
       summary = "Daily horoscopes, Big Three natal chart calculator, Night Sky constellation camera, synastry & lunar tracker",
@@ -554,6 +605,7 @@ object SearchEngine {
       ToolCategory.DEVICES -> SearchCategoryFilter.DEVICES
       ToolCategory.INSTRUMENTS -> SearchCategoryFilter.INSTRUMENTS
       ToolCategory.LIFESTYLE -> SearchCategoryFilter.LIFESTYLE
+      ToolCategory.GAMES -> SearchCategoryFilter.GAMES
       ToolCategory.MISCELLANEOUS -> SearchCategoryFilter.MISCELLANEOUS
       ToolCategory.SYSTEM -> SearchCategoryFilter.SYSTEM
     }

@@ -476,6 +476,9 @@ class MainScreenViewModelTest {
       Tool.COLOR_PICKER,
       Tool.OBD2_SCANNER,
       Tool.GOOD,
+      Tool.CHESS,
+      Tool.CHECKERS,
+      Tool.TIC_TAC_TOE,
       Tool.STARS,
       Tool.SETTINGS,
     )

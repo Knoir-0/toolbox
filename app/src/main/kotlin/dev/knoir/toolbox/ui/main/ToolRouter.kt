@@ -131,6 +131,8 @@ import dev.knoir.toolbox.ui.tools.BluetoothRemoteScreen
 import dev.knoir.toolbox.ui.tools.CalculatorScreen
 import dev.knoir.toolbox.ui.tools.CalendarScreen
 import dev.knoir.toolbox.ui.tools.CameraScreen
+import dev.knoir.toolbox.ui.tools.CheckersScreen
+import dev.knoir.toolbox.ui.tools.ChessScreen
 import dev.knoir.toolbox.ui.tools.ChordBookScreen
 import dev.knoir.toolbox.ui.tools.ColorPickerScreen
 import dev.knoir.toolbox.ui.tools.DecibelMeterScreen
@@ -157,6 +159,7 @@ import dev.knoir.toolbox.ui.tools.SearchScreen
 import dev.knoir.toolbox.ui.tools.SettingsScreen
 import dev.knoir.toolbox.ui.tools.StarsScreen
 import dev.knoir.toolbox.ui.tools.TerminalScreen
+import dev.knoir.toolbox.ui.tools.TicTacToeScreen
 import dev.knoir.toolbox.ui.tools.TodoListScreen
 import dev.knoir.toolbox.ui.tools.UnitConverterScreen
 import dev.knoir.toolbox.ui.tools.VideoEditorScreen
@@ -469,6 +472,15 @@ fun ToolContentView(
         modifier = Modifier.padding(bottom = bottomPadding),
       )
       Tool.GOOD -> GoodScreen(
+        modifier = Modifier.padding(bottom = bottomPadding),
+      )
+      Tool.CHESS -> ChessScreen(
+        modifier = Modifier.padding(bottom = bottomPadding),
+      )
+      Tool.CHECKERS -> CheckersScreen(
+        modifier = Modifier.padding(bottom = bottomPadding),
+      )
+      Tool.TIC_TAC_TOE -> TicTacToeScreen(
         modifier = Modifier.padding(bottom = bottomPadding),
       )
       Tool.STARS -> StarsScreen(

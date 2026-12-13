@@ -2,13 +2,13 @@
 
 A modern, offline-first multi-tool utility app for Android built with **Jetpack Compose**, **Material 3**, and **Kotlin**.
 
-Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar planning to media editing, music playback, measurement, and hardware tools—into a single private, customizable app with zero analytics or network requests.
+Toolbox consolidates 39 everyday utilities—from notes, tasks, and calendar planning to media editing, music playback, measurement, board games, and hardware tools—into a single private, customizable app with zero analytics or network requests.
 
 ---
 
 ## 🛠️ Included Tools
 
-36 tools organized into 11 categories. Tools marked `†` are hidden by default and can be enabled in **Settings** (or launched anytime via **Search**).
+39 tools organized into 12 categories. Tools marked `†` are hidden by default and can be enabled in **Settings** (or launched anytime via **Search**).
 
 | Tool | Category | Summary |
 | :--- | :--- | :--- |
@@ -37,6 +37,9 @@ Toolbox consolidates 36 everyday utilities—from notes, tasks, and calendar pla
 | **🍽️ Recipes** | Lifestyle | Offline recipe book (38+ preloaded recipes) with time-of-day meal suggestions, serving scaler, ingredient checklists, and AppWidget. |
 | **🌱 Plants** | Lifestyle | 12-month planting & harvest schedule (48+ preloaded plants) with care guides, custom entries, and AppWidget. |
 | **🌙 Stars** `†` | Lifestyle | Offline astrology & daily horoscopes, Big Three natal chart wheel, AR **Night Sky** constellation camera overlay, lunar phases, synastry, and AppWidget. |
+| **♟️ Chess** | Games | Full-rules offline chess (castling, en passant, pawn promotion, check/checkmate/stalemate & draw detection) with 3-tier alpha-beta AI bot, 2-player pass-and-play, SAN move history, captured material tracker, board flip, and undo. |
+| **🔴 Checkers** | Games | Classic 8×8 American checkers (draughts) with mandatory jumps, multi-jump chains, king crowning, 3-tier AI bot, 2-player pass-and-play, board flip, undo, and session scoreboard. |
+| **❌ Tic-Tac-Toe** | Games | Classic 3×3 and zero-draw **Infinity** (3-piece vanishing) Tic-Tac-Toe with Easy, Medium, and Unbeatable Minimax AI, 2-player mode, animated strokes & win lines, undo, and scoreboard. |
 | **🎸 Tuner** | Instruments | Real-time chromatic pitch detector with autocorrelation DSP, reference tone generator, 22 tuning presets, and AppWidget. |
 | **🎼 Chords** | Instruments | Algorithmic chord voicing & fingering solver across 7 instruments, reverse chord finder, 20 scale/mode diagrams, strum synthesis, and songbook. |
 | **⏱️ Metronome** `†` | Instruments | Low-latency PCM metronome (10–300 BPM) with pendulum visual, tap tempo, time signatures, subdivisions, and haptic pulse. |
@@ -115,7 +118,7 @@ toolbox/
 │       │   │   └── ui/
 │       │   │       ├── main/               # MainScreen, bottom drawer, shortcuts & preferences
 │       │   │       ├── theme/              # Material 3 theme, dynamic colors & textures
-│       │   │       └── tools/              # 36 tool screens, engines, AppWidgets & shared UI
+│       │   │       └── tools/              # 39 tool screens, engines, AppWidgets & shared UI
 │       │   └── res/                        # Drawables, adaptive icons, AppWidget layouts & XML
 │       ├── test/                           # Local unit tests
 │       └── androidTest/                    # Instrumented Compose UI tests
