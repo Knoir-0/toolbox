@@ -1749,8 +1749,7 @@ class SettingsScreenTest {
     assertEquals(2_000L, DONATE_EASTER_EGG_VIEW_DURATION_MS)
     assertEquals(2_000L, DONATE_EASTER_EGG_DISPLAY_DURATION_MS)
     assertEquals(30L * 60L * 1_000L, DONATE_EASTER_EGG_COOLDOWN_MS)
-    assertEquals("404 Not Found", DONATE_404_TITLE)
-    assertEquals("¯\\_(ツ)_/¯", DONATE_404_SHRUG_EMOTE)
+    assertEquals("https://buymeacoffee.com/knoir.0", DONATE_URL)
 
     // Verify exact approved easter egg message list (including additions and removals)
     val expectedMessages = listOf(

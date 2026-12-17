@@ -246,6 +246,7 @@ internal fun sanitizeCustomHexFieldInput(input: String): String {
 const val GITHUB_NEW_ISSUE_URL = "https://github.com/Knoir-0/toolbox/issues/new"
 const val GITHUB_REPORT_BUG_URL = GITHUB_NEW_ISSUE_URL
 const val GITHUB_REQUEST_FEATURE_URL = GITHUB_NEW_ISSUE_URL
+const val DONATE_URL = "https://buymeacoffee.com/knoir.0"
 
 fun openExternalUrl(context: Context, url: String) {
   try {
@@ -334,8 +335,6 @@ fun SettingsScreen(
   initialBackupRestoreExpanded: Boolean = false,
   initialErrorLogsDialogVisible: Boolean = false,
   initialLicenseDialogVisible: Boolean = false,
-  initialDonate404Visible: Boolean = false,
-  donate404AutoReturnDelayMs: Long = DONATE_404_TEMP_DURATION_MS,
   feedbackIconsRandom: Random = Random.Default,
   donatePositionRandom: Random = Random.Default,
   donateEasterEggRandom: Random = Random.Default,
@@ -372,11 +371,11 @@ fun SettingsScreen(
   var isBackupRestoreExpanded by rememberSaveable { mutableStateOf(initialBackupRestoreExpanded) }
   var showErrorLogsDialog by rememberSaveable { mutableStateOf(initialErrorLogsDialogVisible) }
   var showLicenseDialog by rememberSaveable { mutableStateOf(initialLicenseDialogVisible) }
-  var showDonate404View by rememberSaveable { mutableStateOf(initialDonate404Visible) }
   val moveDonateButtonToTop = rememberSaveable {
     shouldMoveDonateButtonToTop(donatePositionRandom)
   }
   val haptic = LocalHapticFeedback.current
+  val context = LocalContext.current
 
   if (showErrorLogsDialog) {
     ErrorLogsFullScreenView(
@@ -391,15 +390,6 @@ fun SettingsScreen(
   if (showLicenseDialog) {
     LicenseFullScreenView(
       onNavigateBack = { showLicenseDialog = false },
-      modifier = modifier,
-    )
-    return
-  }
-
-  if (showDonate404View) {
-    Donate404FullScreenView(
-      onNavigateBack = { showDonate404View = false },
-      autoReturnDelayMs = donate404AutoReturnDelayMs,
       modifier = modifier,
     )
     return
@@ -442,7 +432,7 @@ fun SettingsScreen(
           preferencesRepository = preferencesRepository,
           onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            showDonate404View = true
+            onOpenUrl?.invoke(DONATE_URL) ?: openExternalUrl(context, DONATE_URL)
           },
           donateEasterEggRandom = donateEasterEggRandom,
           nowTimestampProvider = nowTimestampProvider,
@@ -2624,7 +2614,6 @@ fun SettingsScreen(
     val hiddenCount = configurableTools.count { it in hiddenTools }
     val visibleCount = configurableTools.size - hiddenCount
     val totalToolUses = toolUsageCounts.values.sum()
-    val context = LocalContext.current
     val sortedCategories = remember { ToolCategory.entries.sortedBy { it.title } }
     var collapsedCategories by rememberSaveable { mutableStateOf(initialCollapsedCategories) }
 
@@ -3881,13 +3870,13 @@ fun SettingsScreen(
       }
     }
 
-    // Donate button at the very bottom of Settings (unless the 1% top-position easter egg moved it to the top)
+    // Donate button at the very bottom of Settings (unless the 5% top-position easter egg moved it to the top)
     if (!moveDonateButtonToTop) {
       SettingsDonateButton(
         preferencesRepository = preferencesRepository,
         onClick = {
           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          showDonate404View = true
+          onOpenUrl?.invoke(DONATE_URL) ?: openExternalUrl(context, DONATE_URL)
         },
         donateEasterEggRandom = donateEasterEggRandom,
         nowTimestampProvider = nowTimestampProvider,

@@ -213,9 +213,6 @@ const val DONATE_TOP_POSITION_EASTER_EGG_CHANCE = 0.05f
 const val DONATE_EASTER_EGG_VIEW_DURATION_MS = 2_000L
 const val DONATE_EASTER_EGG_DISPLAY_DURATION_MS = 2_000L
 const val DONATE_EASTER_EGG_COOLDOWN_MS = 30L * 60L * 1_000L // 0.5 hours / 30 minutes (1,800,000 ms)
-const val DONATE_404_TITLE = "404 Not Found"
-const val DONATE_404_SHRUG_EMOTE = "¯\\_(ツ)_/¯"
-const val DONATE_404_TEMP_DURATION_MS = 2_500L
 
 val DONATE_EASTER_EGG_MESSAGES: List<String> = listOf(
   "pretty please?",
@@ -507,101 +504,6 @@ fun tryTriggerDonateEasterEgg(
     messages = messages,
     positiveMessages = positiveMessages,
   )
-}
-
-
-
-@Composable
-fun Donate404FullScreenView(
-  onNavigateBack: () -> Unit,
-  modifier: Modifier = Modifier,
-  autoReturnDelayMs: Long = DONATE_404_TEMP_DURATION_MS,
-) {
-  BackHandler {
-    onNavigateBack()
-  }
-
-  LaunchedEffect(autoReturnDelayMs) {
-    if (autoReturnDelayMs > 0L) {
-      delay(autoReturnDelayMs)
-      onNavigateBack()
-    }
-  }
-
-  Column(
-    modifier = modifier
-      .fillMaxSize()
-      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
-      .testTag("donate_404_screen"),
-  ) {
-    ToolboxTopBar(
-      title = DONATE_DEFAULT_BUTTON_TEXT,
-      subtext = DONATE_404_TITLE,
-      icon = Icons.Default.FavoriteBorder,
-      onNavigateBack = onNavigateBack,
-      backContentDescription = "Back",
-      backButtonTestTag = "action_navigate_back",
-      additionalBackButtonTestTag = "donate_404_back_button",
-      titleTestTag = "donate_404_toolbar_title",
-      subtextTestTag = "donate_404_toolbar_subtext",
-    )
-
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 24.dp, vertical = 20.dp),
-      contentAlignment = Alignment.Center,
-    ) {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("donate_404_card"),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        ),
-        border = BorderStroke(
-          1.dp,
-          MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-        ),
-      ) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Text(
-            text = DONATE_404_SHRUG_EMOTE,
-            style = MaterialTheme.typography.headlineLarge,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.testTag("donate_404_shrug_emote"),
-          )
-          Text(
-            text = DONATE_404_TITLE,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.testTag("donate_404_title"),
-          )
-          Text(
-            text = "Donate page not found.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.testTag("donate_404_message"),
-          )
-        }
-      }
-    }
-  }
 }
 
 @Composable
