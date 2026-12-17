@@ -115,6 +115,63 @@ object ElementsWidgets {
   const val COMPACT_HEIGHT_THRESHOLD_DP = 115f
   const val SHOW_BOHR_WIDTH_THRESHOLD_DP = 230f
 
+  const val TABLE_PERIOD_COL_UNITS = 0.65f
+  const val TABLE_GROUP_HEADER_ROW_UNITS = 0.55f
+  const val TABLE_F_BLOCK_GAP_UNITS = 0.35f
+  const val TABLE_TOTAL_COL_UNITS = 18f + TABLE_PERIOD_COL_UNITS
+  const val TABLE_TOTAL_ROW_UNITS = TABLE_GROUP_HEADER_ROW_UNITS + 7f + TABLE_F_BLOCK_GAP_UNITS + 2f
+  const val TABLE_BASE_PADDING_DP = 6f
+  const val TABLE_MIN_TILE_ASPECT = 0.88f
+  const val TABLE_MAX_TILE_ASPECT = 1.22f
+
+  data class ElementsTableViewport(
+    val fittedWidthDp: Float,
+    val fittedHeightDp: Float,
+    val padHorizontalDp: Float,
+    val padVerticalDp: Float,
+  )
+
+  /**
+   * Computes a centered viewport inside the widget bounds so the 18-column Periodic Table keeps
+   * natural tile proportions across any launcher resize (e.g. 4×2, 4×3, 5×2, 4×4) while keeping
+   * the rendered bitmap and proportional hit grid aligned 1:1.
+   */
+  fun resolvePeriodicTableViewport(
+    widthDp: Float,
+    heightDp: Float,
+  ): ElementsTableViewport {
+    val availW = (widthDp - TABLE_BASE_PADDING_DP * 2f).coerceAtLeast(80f)
+    val availH = (heightDp - TABLE_BASE_PADDING_DP * 2f).coerceAtLeast(48f)
+    val slotW = availW / TABLE_TOTAL_COL_UNITS
+    val slotH = availH / TABLE_TOTAL_ROW_UNITS
+    val rawAspect = slotH / slotW
+
+    val fittedW: Float
+    val fittedH: Float
+    when {
+      rawAspect > TABLE_MAX_TILE_ASPECT -> {
+        fittedW = availW
+        fittedH = slotW * TABLE_MAX_TILE_ASPECT * TABLE_TOTAL_ROW_UNITS
+      }
+      rawAspect < TABLE_MIN_TILE_ASPECT -> {
+        fittedH = availH
+        fittedW = (slotH / TABLE_MIN_TILE_ASPECT) * TABLE_TOTAL_COL_UNITS
+      }
+      else -> {
+        fittedW = availW
+        fittedH = availH
+      }
+    }
+    val extraH = ((availW - fittedW) * 0.5f).coerceAtLeast(0f)
+    val extraV = ((availH - fittedH) * 0.5f).coerceAtLeast(0f)
+    return ElementsTableViewport(
+      fittedWidthDp = fittedW,
+      fittedHeightDp = fittedH,
+      padHorizontalDp = TABLE_BASE_PADDING_DP + extraH,
+      padVerticalDp = TABLE_BASE_PADDING_DP + extraV,
+    )
+  }
+
   private const val REQUEST_CODE_OPEN_TABLE_BASE = 9500
   private const val REQUEST_CODE_OPEN_INSPECTOR_BASE = 9520
   private const val REQUEST_CODE_OPEN_SEARCH_BASE = 9540
@@ -739,10 +796,11 @@ object ElementsWidgets {
   }
 
   /**
-   * Renders the full 18-column IUPAC Periodic Table [Bitmap] (Periods 1–7 plus Lanthanides &
-   * Actinides f-block rows) aligned 1:1 with the 18-column × 9.35-row proportional hit grid in
-   * `R.layout.widget_elements` (`@+id/widget_elements_table_hit_grid`) so tapping any element
-   * tile selects that exact element and transitions to its information & suborbitals view.
+   * Renders the standard 18-column IUPAC Periodic Table [Bitmap] (Group `1..18` header,
+   * Period `1..7` & `6f`/`7f` labels, plus Lanthanides & Actinides f-block rows) aligned 1:1 with
+   * the `18.65 × 9.90` proportional hit grid in `R.layout.widget_elements`
+   * (`@+id/widget_elements_table_hit_grid`) so tapping any element tile selects that exact element
+   * and transitions to its information & suborbitals view.
    */
   fun renderPeriodicTableMapBitmap(
     state: ElementsWidgetState,
@@ -759,35 +817,36 @@ object ElementsWidgets {
       val w = safeW.toFloat()
       val h = safeH.toFloat()
 
-      val cols = 18
-      val totalRowUnits = 9.35f // 7 main rows + 0.35 gap + 2 f-block rows
-      val slotW = w / cols.toFloat()
-      val slotH = h / totalRowUnits
+      val slotW = w / TABLE_TOTAL_COL_UNITS
+      val slotH = h / TABLE_TOTAL_ROW_UNITS
+      val periodColW = TABLE_PERIOD_COL_UNITS * slotW
+      val groupHeaderH = TABLE_GROUP_HEADER_ROW_UNITS * slotH
       val gapPx = max(1f, min(slotW, slotH) * 0.08f)
       val halfGap = gapPx * 0.5f
 
       val cellW = (slotW - gapPx).coerceAtLeast(2f)
       val cellH = (slotH - gapPx).coerceAtLeast(2f)
-      val cellRadius = min(cellW, cellH) * 0.20f
+      val cellRadius = min(cellW, cellH) * 0.16f
 
       val cellFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
       }
       val cellStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = max(0.8f, min(cellW, cellH) * 0.075f)
+        strokeWidth = max(0.8f, min(cellW, cellH) * 0.065f)
       }
+      val baseSymTextSize = (min(cellW, cellH) * 0.46f).coerceAtLeast(4.5f)
       val symPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textSize = (min(cellW, cellH) * 0.48f).coerceAtLeast(4.5f)
+        textSize = baseSymTextSize
       }
       val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.LEFT
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        textSize = (min(cellW, cellH) * 0.23f).coerceAtLeast(3.5f)
+        textSize = (min(cellW, cellH) * 0.24f).coerceAtLeast(3.5f)
       }
-      val showAtomicNumbers = cellH >= 22f && cellW >= 18f
+      val showAtomicNumbers = cellH >= 20f && cellW >= 18f
 
       val categoryColorMap = ElementCategory.entries.associateWith { cat ->
         resolveCategoryColors(cat, palette)
@@ -795,83 +854,84 @@ object ElementsWidgets {
 
       fun slotRect(gridRow: Int, gridCol: Int): RectF {
         val rowUnitTop = if (gridRow <= 7) {
-          (gridRow - 1).toFloat()
+          TABLE_GROUP_HEADER_ROW_UNITS + (gridRow - 1).toFloat()
         } else {
-          // gridRow 9 -> Lanthanides (7.35), gridRow 10 -> Actinides (8.35)
-          7.35f + (gridRow - 9).toFloat()
+          // gridRow 9 -> Lanthanides, gridRow 10 -> Actinides
+          TABLE_GROUP_HEADER_ROW_UNITS + 7f + TABLE_F_BLOCK_GAP_UNITS + (gridRow - 9).toFloat()
         }
-        val left = (gridCol - 1) * slotW + halfGap
+        val left = periodColW + (gridCol - 1) * slotW + halfGap
         val top = rowUnitTop * slotH + halfGap
         return RectF(left, top, left + cellW, top + cellH)
       }
 
-      // 1. Top-center header legend in the open area between Group 2 and Group 13 (Periods 1–3)
-      val bannerLeft = 2f * slotW + slotW * 0.25f
-      val bannerRight = 12f * slotW - slotW * 0.25f
-      val bannerTop = 0.15f * slotH
-      val bannerBottom = 2.85f * slotH
-      if (bannerRight > bannerLeft + 40f && bannerBottom > bannerTop + 16f) {
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          color = palette.onSurfaceArgb
-          textAlign = Paint.Align.CENTER
-          typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-          textSize = (slotH * 0.48f).coerceIn(8f, 22f)
-        }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          color = palette.onSurfaceVariantArgb
-          textAlign = Paint.Align.CENTER
-          typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-          textSize = (slotH * 0.34f).coerceIn(6.5f, 15f)
-        }
-        val centerX = (bannerLeft + bannerRight) * 0.5f
-        canvas.drawText("Periodic Table of Elements", centerX, bannerTop + titlePaint.textSize * 1.05f, titlePaint)
-        canvas.drawText(
-          "Tap any element for details & suborbitals",
-          centerX,
-          bannerTop + titlePaint.textSize * 1.25f + subPaint.textSize * 1.15f,
-          subPaint,
-        )
-
-        // Orbital block legend pills (s-block, p-block, d-block, f-block) in Period 2-3 gap
-        val blockEntries = ElementBlock.entries
-        val pillAreaY = bannerTop + titlePaint.textSize * 1.35f + subPaint.textSize * 1.65f
-        val pillH = (slotH * 0.56f).coerceIn(10f, 26f)
-        if (pillAreaY + pillH <= bannerBottom) {
-          val pillGap = max(3f, slotW * 0.14f)
-          val totalBannerW = bannerRight - bannerLeft
-          val pillW = ((totalBannerW - pillGap * (blockEntries.size - 1)) / blockEntries.size).coerceAtMost(slotW * 2.1f)
-          val totalPillsW = pillW * blockEntries.size + pillGap * (blockEntries.size - 1)
-          var pillX = centerX - totalPillsW * 0.5f
-          val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            textSize = (pillH * 0.54f).coerceIn(6f, 14f)
-          }
-          for (blk in blockEntries) {
-            val blkColors = resolveBlockColors(blk, palette)
-            val pRect = RectF(pillX, pillAreaY, pillX + pillW, pillAreaY + pillH)
-            cellFillPaint.color = withAlpha(blkColors.containerArgb, 0.88f)
-            canvas.drawRoundRect(pRect, pillH * 0.5f, pillH * 0.5f, cellFillPaint)
-            cellStrokePaint.color = blkColors.borderArgb
-            canvas.drawRoundRect(pRect, pillH * 0.5f, pillH * 0.5f, cellStrokePaint)
-            pillTextPaint.color = blkColors.onContainerArgb
-            val fm = pillTextPaint.fontMetrics
-            val bl = pRect.centerY() - (fm.ascent + fm.descent) * 0.5f
-            canvas.drawText(blk.label, pRect.centerX(), bl, pillTextPaint)
-            pillX += pillW + pillGap
-          }
-        }
+      // 1. Standard Group Header Numbers (1..18) across the top row
+      val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.onSurfaceVariantArgb
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textSize = (min(slotW * 0.48f, groupHeaderH * 0.68f)).coerceIn(4.5f, 16f)
+      }
+      val headerFm = headerPaint.fontMetrics
+      val headerBaseline = groupHeaderH * 0.52f - (headerFm.ascent + headerFm.descent) * 0.5f
+      for (col in 1..18) {
+        val cx = periodColW + (col - 0.5f) * slotW
+        canvas.drawText(col.toString(), cx, headerBaseline, headerPaint)
       }
 
-      // 2. Lanthanide (57-71) & Actinide (89-103) placeholder cells at (6, 3) and (7, 3)
+      // 2. Standard Period Numbers (1..7) & F-block row badges (6f, 7f) along the left column
+      val periodPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.onSurfaceVariantArgb
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textSize = (min(periodColW * 0.62f, cellH * 0.40f)).coerceIn(4.5f, 16f)
+      }
+      val periodFm = periodPaint.fontMetrics
+      val periodCenterX = periodColW * 0.48f
+      for (period in 1..7) {
+        val rowCenterY = (TABLE_GROUP_HEADER_ROW_UNITS + (period - 0.5f)) * slotH
+        val bl = rowCenterY - (periodFm.ascent + periodFm.descent) * 0.5f
+        canvas.drawText(period.toString(), periodCenterX, bl, periodPaint)
+      }
+
+      val fBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.primaryArgb
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textSize = (min(periodColW * 0.56f, cellH * 0.36f)).coerceIn(4f, 14f)
+      }
+      val fBadgeFm = fBadgePaint.fontMetrics
+      val fSeriesLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.onSurfaceVariantArgb
+        textAlign = Paint.Align.RIGHT
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textSize = (min(slotW * 0.42f, cellH * 0.32f)).coerceIn(4f, 13f)
+      }
+      val fSeriesFm = fSeriesLabelPaint.fontMetrics
+      listOf(
+        Triple(9, "6f", "La–Lu"),
+        Triple(10, "7f", "Ac–Lr"),
+      ).forEach { (fRow, badge, rangeLabel) ->
+        val rowCenterY = (TABLE_GROUP_HEADER_ROW_UNITS + 7f + TABLE_F_BLOCK_GAP_UNITS + (fRow - 9) + 0.5f) * slotH
+        canvas.drawText(badge, periodCenterX, rowCenterY - (fBadgeFm.ascent + fBadgeFm.descent) * 0.5f, fBadgePaint)
+        val labelRightX = periodColW + 2f * slotW - max(2f, gapPx * 1.4f)
+        canvas.drawText(
+          rangeLabel,
+          labelRightX,
+          rowCenterY - (fSeriesFm.ascent + fSeriesFm.descent) * 0.5f,
+          fSeriesLabelPaint,
+        )
+      }
+
+      // 3. Lanthanide (57–71) & Actinide (89–103) placeholder cells at (6, 3) and (7, 3)
       val placeholders = listOf(
-        Triple(6, ElementCategory.LANTHANIDE, "57-71"),
-        Triple(7, ElementCategory.ACTINIDE, "89-103"),
+        Triple(6, ElementCategory.LANTHANIDE, "57–71"),
+        Triple(7, ElementCategory.ACTINIDE, "89–103"),
       )
+      val basePlaceholderSize = (min(cellW, cellH) * 0.28f).coerceAtLeast(3.5f)
       val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        textSize = (min(cellW, cellH) * 0.28f).coerceAtLeast(3.5f)
+        textSize = basePlaceholderSize
       }
       for ((pRow, pCat, pLabel) in placeholders) {
         val pRect = slotRect(pRow, 3)
@@ -881,12 +941,18 @@ object ElementsWidgets {
         cellStrokePaint.color = withAlpha(pColors.borderArgb, 0.65f)
         canvas.drawRoundRect(pRect, cellRadius, cellRadius, cellStrokePaint)
         placeholderPaint.color = pColors.onContainerArgb
+        placeholderPaint.textSize = basePlaceholderSize
+        val measured = placeholderPaint.measureText(pLabel)
+        val maxTextW = cellW * 0.88f
+        if (measured > maxTextW && measured > 0f) {
+          placeholderPaint.textSize = (basePlaceholderSize * (maxTextW / measured)).coerceAtLeast(3f)
+        }
         val fm = placeholderPaint.fontMetrics
         val bl = pRect.centerY() - (fm.ascent + fm.descent) * 0.5f
         canvas.drawText(pLabel, pRect.centerX(), bl, placeholderPaint)
       }
 
-      // 3. Draw all 118 element tiles
+      // 4. Draw all 118 element tiles
       var selectedRect: RectF? = null
       for (el in PeriodicTableEngine.ALL_ELEMENTS) {
         val rect = slotRect(el.gridRow, el.gridCol)
@@ -912,24 +978,30 @@ object ElementsWidgets {
           numPaint.color = withAlpha(catColors.onContainerArgb, 0.78f)
           canvas.drawText(
             el.atomicNumber.toString(),
-            rect.left + cellW * 0.10f,
-            rect.top + numPaint.textSize * 1.02f,
+            rect.left + cellW * 0.09f,
+            rect.top + numPaint.textSize * 1.00f,
             numPaint,
           )
         }
 
         symPaint.color = catColors.onContainerArgb
+        symPaint.textSize = baseSymTextSize
+        val symWidth = symPaint.measureText(el.symbol)
+        val maxSymW = cellW * 0.86f
+        if (symWidth > maxSymW && symWidth > 0f) {
+          symPaint.textSize = (baseSymTextSize * (maxSymW / symWidth)).coerceAtLeast(4f)
+        }
         val fm = symPaint.fontMetrics
-        val centerYOffset = if (showAtomicNumbers) rect.centerY() + cellH * 0.10f else rect.centerY()
+        val centerYOffset = if (showAtomicNumbers) rect.centerY() + cellH * 0.11f else rect.centerY()
         val baseline = centerYOffset - (fm.ascent + fm.descent) * 0.5f
         canvas.drawText(el.symbol, rect.centerX(), baseline, symPaint)
       }
 
-      // 4. Subtle highlight ring around the last-selected element tile
+      // 5. Subtle highlight ring around the last-selected element tile
       if (selectedRect != null) {
         val hiBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
           style = Paint.Style.STROKE
-          strokeWidth = max(1.5f, min(cellW, cellH) * 0.11f)
+          strokeWidth = max(1.5f, min(cellW, cellH) * 0.09f)
           color = palette.primaryArgb
         }
         canvas.drawRoundRect(selectedRect, cellRadius, cellRadius, hiBorderPaint)
@@ -1169,8 +1241,18 @@ object ElementsWidgets {
     val innerCornerPx = INNER_CARD_CORNER_RADIUS_DP * density * scaleFactor
 
     // 3. Render Main Periodic Table Bitmap & Wire Per-Element Tap Listeners (1..118)
-    val tableMapW = (bgWidthPx - (12f * density * scaleFactor).roundToInt()).coerceIn(140, 1000)
-    val tableMapH = (bgHeightPx - (12f * density * scaleFactor).roundToInt()).coerceIn(72, 700)
+    val tableViewport = resolvePeriodicTableViewport(widthDp = widthDp, heightDp = heightDp)
+    val padHPx = (tableViewport.padHorizontalDp * density).roundToInt().coerceAtLeast(0)
+    val padVPx = (tableViewport.padVerticalDp * density).roundToInt().coerceAtLeast(0)
+    views.setViewPadding(R.id.widget_elements_table_view, padHPx, padVPx, padHPx, padVPx)
+
+    val rawTableW = (tableViewport.fittedWidthDp * density).coerceAtLeast(140f)
+    val rawTableH = (tableViewport.fittedHeightDp * density).coerceAtLeast(72f)
+    val tableMaxDim = 1080f
+    val tableMaxRaw = max(rawTableW, rawTableH)
+    val tableScale = if (tableMaxRaw > tableMaxDim) tableMaxDim / tableMaxRaw else 1f
+    val tableMapW = (rawTableW * tableScale).roundToInt().coerceIn(140, 1080)
+    val tableMapH = (rawTableH * tableScale).roundToInt().coerceIn(72, 900)
     renderPeriodicTableMapBitmap(
       state = state,
       widthPx = tableMapW,

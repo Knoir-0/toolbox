@@ -114,7 +114,12 @@ class MusicPlayerScreenTest {
     )
     assertEquals(MusicLibraryTab.HOME, session.tabOrder.first())
     assertEquals(6, session.homePlaylists.size)
-    val initialFirstMixName = session.homePlaylists.first().name
+    val initialFirstMixName = MusicPlayerEngine.sortPlaylists(
+      playlists = session.homePlaylists,
+      sortOrder = session.sortOrder,
+      playStats = session.homePlayStats,
+      randomSeed = session.randomSortSeed,
+    ).first().name
     composeTestRule.onNodeWithText(initialFirstMixName).assertIsDisplayed()
 
     // Pull down to refresh on Home tab -> generates 6 fresh playlists
@@ -915,7 +920,12 @@ class MusicPlayerScreenTest {
     assertNotNull(session)
 
     // 1. Home playlists do not have Delete in their context menu
-    val firstHomeMix = session!!.homePlaylists.first()
+    val firstHomeMix = MusicPlayerEngine.sortPlaylists(
+      playlists = session!!.homePlaylists,
+      sortOrder = session.sortOrder,
+      playStats = session.homePlayStats,
+      randomSeed = session.randomSortSeed,
+    ).first()
     composeTestRule.onNodeWithTag("playlist_more_${firstHomeMix.name}").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("playlist_menu_${firstHomeMix.name}").assertIsDisplayed()
@@ -1239,6 +1249,19 @@ class MusicPlayerScreenTest {
     composeTestRule.waitForIdle()
     assertEquals(2, session.preferredMusicApps.size)
     assertTrue(session.preferredMusicApps.none { it.id == "youtube_music" })
+
+    // 7. Floating preferred music app bar stays visible across all other library tabs and detail views
+    composeTestRule.onNodeWithTag("music_tab_SONGS").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("music_home_floating_app_bar").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("music_home_app_chip_spotify").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("music_tab_ALBUMS").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("music_home_floating_app_bar").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Synthwave Sessions").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("music_home_floating_app_bar").assertIsDisplayed()
   }
 
   @Test
@@ -1895,7 +1918,13 @@ class MusicPlayerScreenTest {
     composeTestRule.onNodeWithTag("music_view_mode_toggle").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("home_card_view").assertIsDisplayed()
-    val firstHomeMix = MusicPlayerEngine.getActivePlaybackSession()!!.homePlaylists.first()
+    val activeSession = MusicPlayerEngine.getActivePlaybackSession()!!
+    val firstHomeMix = MusicPlayerEngine.sortPlaylists(
+      playlists = activeSession.homePlaylists,
+      sortOrder = activeSession.sortOrder,
+      playStats = activeSession.homePlayStats,
+      randomSeed = activeSession.randomSortSeed,
+    ).first()
     composeTestRule.onNodeWithTag("playlist_time_badge_${firstHomeMix.name}").assertIsDisplayed()
     composeTestRule.onNodeWithTag("playlist_more_${firstHomeMix.name}").assertIsDisplayed()
     composeTestRule.onNodeWithTag("play_playlist_${firstHomeMix.name}").assertIsDisplayed()

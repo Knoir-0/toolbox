@@ -2110,25 +2110,18 @@ object MusicPlayerEngine {
 
   /**
    * Sorts a list of [MusicPlaylist]s according to [sortOrder].
-   * When [preserveOriginalOnRandom] is `true` (such as on the Home view where mixes are already
-   * randomly generated), `MusicSortOrder.RANDOM` preserves the generated mix order.
    */
   fun sortPlaylists(
     playlists: List<MusicPlaylist>,
     sortOrder: MusicSortOrder,
     playStats: Map<String, TrackPlayStats> = emptyMap(),
     randomSeed: Long = 0L,
-    preserveOriginalOnRandom: Boolean = false,
   ): List<MusicPlaylist> {
     if (playlists.size <= 1) return playlists
     return when (sortOrder) {
       MusicSortOrder.RANDOM -> {
-        if (preserveOriginalOnRandom) {
-          playlists
-        } else {
-          val rng = kotlin.random.Random(if (randomSeed != 0L) randomSeed else 1L)
-          playlists.shuffled(rng)
-        }
+        val rng = kotlin.random.Random(if (randomSeed != 0L) randomSeed else 1L)
+        playlists.shuffled(rng)
       }
       MusicSortOrder.TITLE_ASC, MusicSortOrder.ARTIST_ASC, MusicSortOrder.ALBUM_ASC ->
         playlists.sortedBy { it.name.lowercase(Locale.ROOT) }

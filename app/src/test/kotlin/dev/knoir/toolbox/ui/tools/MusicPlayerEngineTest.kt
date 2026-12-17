@@ -312,6 +312,16 @@ class MusicPlayerEngineTest {
     assertEquals(tracks.size, sortedRandom.size)
     assertEquals(tracks.map { it.id }.toSet(), sortedRandom.map { it.id }.toSet())
     assertNotEquals(tracks.map { it.id }, sortedRandom.map { it.id })
+
+    val homeMixes = MusicPlayerEngine.generateHomePlaylists(tracks)
+    assertEquals(HOME_PLAYLIST_COUNT, homeMixes.size)
+    val shuffledMixesA = MusicPlayerEngine.sortPlaylists(homeMixes, MusicSortOrder.RANDOM, randomSeed = 42L)
+    val shuffledMixesARepeat = MusicPlayerEngine.sortPlaylists(homeMixes, MusicSortOrder.RANDOM, randomSeed = 42L)
+    val shuffledMixesB = MusicPlayerEngine.sortPlaylists(homeMixes, MusicSortOrder.RANDOM, randomSeed = 99L)
+    assertEquals(homeMixes.map { it.id }.toSet(), shuffledMixesA.map { it.id }.toSet())
+    assertEquals(shuffledMixesA.map { it.id }, shuffledMixesARepeat.map { it.id })
+    assertNotEquals(homeMixes.map { it.id }, shuffledMixesA.map { it.id })
+    assertNotEquals(shuffledMixesA.map { it.id }, shuffledMixesB.map { it.id })
   }
 
   @Test

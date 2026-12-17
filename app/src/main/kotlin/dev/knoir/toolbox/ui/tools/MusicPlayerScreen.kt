@@ -782,7 +782,6 @@ fun MusicPlayerScreen(
       sortOrder = sortOrder,
       playStats = homePlayStats,
       randomSeed = randomSortSeed,
-      preserveOriginalOnRandom = true,
     )
   }
 
@@ -2063,23 +2062,6 @@ fun MusicPlayerScreen(
                   currentTrackId = currentTrack?.id,
                   isPlaying = isPlaying,
                   refreshGeneration = homeRefreshGeneration,
-                  preferredMusicApps = session.preferredMusicApps,
-                  activeExternalMedia = externalSystemMedia,
-                  onOpenPreferredAppPicker = {
-                    showAddMusicAppDialog = true
-                  },
-                  onLaunchPreferredApp = { app ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    MusicPlayerEngine.launchPreferredMusicApp(context, app)
-                  },
-                  onMovePreferredApp = { appId, delta ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    session.movePreferredMusicApp(appId, delta)
-                  },
-                  onRemovePreferredApp = { appId ->
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    session.removePreferredMusicApp(appId)
-                  },
                   onRefresh = {
                     session.refreshHomePlaylistsAsync()
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2355,6 +2337,30 @@ fun MusicPlayerScreen(
             }
           }
         }
+
+        // Compact floating Preferred Music Apps icon dock fixed to the bottom-center across all views
+        HomePreferredMusicAppsFloatingBar(
+          preferredApps = session.preferredMusicApps,
+          activeExternalMedia = externalSystemMedia,
+          onOpenAddAppDialog = {
+            showAddMusicAppDialog = true
+          },
+          onLaunchApp = { app ->
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            MusicPlayerEngine.launchPreferredMusicApp(context, app)
+          },
+          onMoveApp = { appId, delta ->
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            session.movePreferredMusicApp(appId, delta)
+          },
+          onRemoveApp = { appId ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            session.removePreferredMusicApp(appId)
+          },
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        )
       }
 
       // 4. Docked Collapsible Mini-Player Bar (follows current track or external Android media player)
@@ -4075,12 +4081,6 @@ internal fun HomeTabContent(
   currentTrackId: String?,
   isPlaying: Boolean,
   refreshGeneration: Int = 0,
-  preferredMusicApps: List<PreferredMusicAppLink> = emptyList(),
-  activeExternalMedia: SystemMediaPlayingInfo? = null,
-  onOpenPreferredAppPicker: () -> Unit = {},
-  onLaunchPreferredApp: (PreferredMusicAppLink) -> Unit = {},
-  onMovePreferredApp: (String, Int) -> Unit = { _, _ -> },
-  onRemovePreferredApp: (String) -> Unit = {},
   onRefresh: () -> Unit,
   onPlayAll: () -> Unit,
   onShuffleAll: () -> Unit,
@@ -4517,19 +4517,6 @@ internal fun HomeTabContent(
       }
     }
     }
-
-    // Compact floating Preferred Music Apps icon dock fixed to the bottom-center of the Home view
-    HomePreferredMusicAppsFloatingBar(
-      preferredApps = preferredMusicApps,
-      activeExternalMedia = activeExternalMedia,
-      onOpenAddAppDialog = onOpenPreferredAppPicker,
-      onLaunchApp = onLaunchPreferredApp,
-      onMoveApp = onMovePreferredApp,
-      onRemoveApp = onRemovePreferredApp,
-      modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .padding(horizontal = 14.dp, vertical = 12.dp),
-    )
   }
 }
 
@@ -5449,7 +5436,7 @@ internal fun ArtistsTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("artist_list_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         itemsIndexed(artists, key = { _, it -> it.name }) { index, artist ->
@@ -5593,7 +5580,7 @@ internal fun ArtistsTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("artist_card_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -5933,7 +5920,7 @@ internal fun AlbumsTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("album_list_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         groupedAlbums.forEach { group ->
@@ -6102,7 +6089,7 @@ internal fun AlbumsTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("album_card_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -6389,7 +6376,7 @@ internal fun SongsTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("song_list_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         groupedTracks.forEach { group ->
@@ -6444,7 +6431,7 @@ internal fun SongsTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("song_card_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -6601,7 +6588,7 @@ internal fun GenresTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("genre_list_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         itemsIndexed(genres, key = { _, it -> it.name }) { index, genre ->
@@ -6745,7 +6732,7 @@ internal fun GenresTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("genre_card_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -6985,7 +6972,7 @@ internal fun PlaylistsTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("playlist_list_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         items(playlists, key = { it.id }) { playlist ->
@@ -7131,7 +7118,7 @@ internal fun PlaylistsTabContent(
         modifier = Modifier
           .fillMaxSize()
           .testTag("playlist_card_view"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -7456,7 +7443,7 @@ internal fun ArtistDetailContent(
       LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         items(artist.tracks, key = { it.id }) { track ->
@@ -7484,7 +7471,7 @@ internal fun ArtistDetailContent(
         state = gridState,
         columns = GridCells.Fixed(cardsPerRow),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -7610,7 +7597,7 @@ internal fun AlbumDetailContent(
       LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         items(album.tracks, key = { it.id }) { track ->
@@ -7638,7 +7625,7 @@ internal fun AlbumDetailContent(
         state = gridState,
         columns = GridCells.Fixed(cardsPerRow),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -7764,7 +7751,7 @@ internal fun GenreDetailContent(
       LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         items(genre.tracks, key = { it.id }) { track ->
@@ -7792,7 +7779,7 @@ internal fun GenreDetailContent(
         state = gridState,
         columns = GridCells.Fixed(cardsPerRow),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -7928,7 +7915,7 @@ internal fun PlaylistDetailContent(
       LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         items(playlist.tracks, key = { it.id }) { track ->
@@ -7989,7 +7976,7 @@ internal fun PlaylistDetailContent(
         state = gridState,
         columns = GridCells.Fixed(cardsPerRow),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 88.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {

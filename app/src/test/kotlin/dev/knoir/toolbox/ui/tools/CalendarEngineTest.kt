@@ -1038,4 +1038,113 @@ class CalendarEngineTest {
       ),
     )
   }
+
+  @Test
+  fun calendarNotificationHelper_computesUpcomingAlarmsDeduplicatesAndFormats() {
+    val now = CalendarDay(2026, 12, 17).withTime(9, 0)
+    val soonEvent = CalendarEvent(
+      id = "device_cal_1_ev_101_${CalendarDay(2026, 12, 17).withTime(10, 0)}",
+      title = "Team Standup",
+      location = "Room 4B",
+      startMillis = CalendarDay(2026, 12, 17).withTime(10, 0),
+      endMillis = CalendarDay(2026, 12, 17).withTime(10, 30),
+      reminderMinutesBefore = 30,
+      deviceCalendarId = 1L,
+      deviceEventId = 101L,
+      deviceCalendarName = "Work",
+    )
+    val laterEvent = CalendarEvent(
+      id = "device_cal_1_ev_102_${CalendarDay(2026, 12, 17).withTime(14, 0)}",
+      title = "Dentist",
+      startMillis = CalendarDay(2026, 12, 17).withTime(14, 0),
+      endMillis = CalendarDay(2026, 12, 17).withTime(15, 0),
+      reminderMinutesBefore = 60,
+      deviceCalendarId = 1L,
+      deviceEventId = 102L,
+      deviceCalendarName = "Personal",
+    )
+    val noReminderEvent = soonEvent.copy(
+      id = "device_cal_1_ev_103_${soonEvent.startMillis}",
+      deviceEventId = 103L,
+      reminderMinutesBefore = CalendarReminderOption.NONE.minutesBefore,
+    )
+    val disabledCalEvent = soonEvent.copy(
+      id = "device_cal_2_ev_104_${soonEvent.startMillis}",
+      deviceCalendarId = 2L,
+      deviceEventId = 104L,
+    )
+    val todoEvent = CalendarEvent(
+      id = "todo_1",
+      title = "Buy milk",
+      startMillis = CalendarDay(2026, 12, 17).withTime(11, 0),
+      endMillis = CalendarDay(2026, 12, 17).withTime(11, 30),
+      reminderMinutesBefore = 10,
+      linkedTodoTaskId = "task_1",
+    )
+
+    val soonTrigger = soonEvent.startMillis - 30 * 60_000L
+    val laterTrigger = laterEvent.startMillis - 60 * 60_000L
+
+    // 1. Filters out disabled calendars, NONE reminders, and To Do tasks; sorts by soonest trigger
+    val alarms = CalendarNotificationHelper.computeUpcomingReminderAlarms(
+      events = listOf(laterEvent, noReminderEvent, disabledCalEvent, todoEvent, soonEvent),
+      enabledCalendarIds = setOf(1L),
+      notifiedKeys = emptySet(),
+      nowMillis = now,
+    )
+    assertEquals(2, alarms.size)
+    assertEquals(101L, alarms[0].deviceEventId)
+    assertEquals(soonTrigger, alarms[0].triggerAtMillis)
+    assertEquals(102L, alarms[1].deviceEventId)
+    assertEquals(laterTrigger, alarms[1].triggerAtMillis)
+
+    // 2. Deduplicates occurrences already marked as notified
+    val dedupKey = CalendarNotificationHelper.buildDedupKey(101L, soonEvent.startMillis, soonTrigger)
+    val afterDedup = CalendarNotificationHelper.computeUpcomingReminderAlarms(
+      events = listOf(soonEvent, laterEvent),
+      enabledCalendarIds = setOf(1L),
+      notifiedKeys = setOf(dedupKey),
+      nowMillis = now,
+    )
+    assertEquals(1, afterDedup.size)
+    assertEquals(102L, afterDedup[0].deviceEventId)
+
+    // 3. Prunes notified keys to maxEntries keeping the newest entries
+    val manyKeys = (1..250).map { "key_$it" }
+    val pruned = CalendarNotificationHelper.pruneNotifiedKeys(manyKeys, maxEntries = 200)
+    assertEquals(200, pruned.size)
+    assertEquals("key_51", pruned.first())
+    assertEquals("key_250", pruned.last())
+
+    // 4. Formats notification body and summary cleanly
+    val body = CalendarNotificationHelper.formatNotificationBody(
+      startMillis = soonEvent.startMillis,
+      endMillis = soonEvent.endMillis,
+      isAllDay = false,
+      location = "Room 4B",
+    )
+    assertTrue("Expected location in notification body: $body", body.contains("Room 4B"))
+    assertEquals(
+      "Work • In 30 min",
+      CalendarNotificationHelper.formatNotificationSummary("Work", 30, isSnoozed = false),
+    )
+    assertEquals(
+      "Work • Starting now",
+      CalendarNotificationHelper.formatNotificationSummary("Work", 0, isSnoozed = false),
+    )
+    assertEquals(
+      "Work • In 1 hour",
+      CalendarNotificationHelper.formatNotificationSummary("Work", 60, isSnoozed = false),
+    )
+    assertEquals(
+      "Work • Snoozed",
+      CalendarNotificationHelper.formatNotificationSummary("Work", 30, isSnoozed = true),
+    )
+
+    // 5. Repository defaults eventNotificationsEnabled to false and persists updates
+    val repo = InMemoryCalendarRepository()
+    assertFalse(repo.getEventNotificationsEnabled())
+    repo.setEventNotificationsEnabled(true)
+    assertTrue(repo.getEventNotificationsEnabled())
+  }
 }

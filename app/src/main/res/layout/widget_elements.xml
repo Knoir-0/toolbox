@@ -35,33 +35,41 @@
             android:scaleType="fitXY"
             android:src="@drawable/bg_todo_widget_item" />
 
-        <!-- 18-Column x 9.35-Row Proportional Hit Grid for all 118 Elements -->
+        <!-- 18.65-Column (0.65 Period + 18 Groups) x 9.90-Row (0.55 Header + 7 Periods + 0.35 Gap + 2 F-Block) Hit Grid -->
         <LinearLayout
             android:id="@+id/widget_elements_table_hit_grid"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:orientation="vertical"
-            android:weightSum="9.35">
+            android:weightSum="9.90">
 
-            <!-- Period 1: H (1), [spacer 16], He (2) -->
+            <!-- Group Header Row (1..18) -->
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="0.55" />
+
+            <!-- Period 1: [period 0.65], H (1), [spacer 16], He (2) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:id="@+id/widget_element_cell_1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Hydrogen (H, #1)" />
                 <FrameLayout android:id="@+id/widget_elements_table_header_banner" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="16" android:contentDescription="Open Periodic Table of Elements" />
                 <FrameLayout android:id="@+id/widget_element_cell_2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Helium (He, #2)" />
             </LinearLayout>
 
-            <!-- Period 2: Li (3), Be (4), [spacer 10], B (5)..Ne (10) -->
+            <!-- Period 2: [period 0.65], Li (3), Be (4), [spacer 10], B (5)..Ne (10) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:id="@+id/widget_element_cell_3" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Lithium (Li, #3)" />
                 <FrameLayout android:id="@+id/widget_element_cell_4" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Beryllium (Be, #4)" />
                 <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="10" />
@@ -73,13 +81,14 @@
                 <FrameLayout android:id="@+id/widget_element_cell_10" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Neon (Ne, #10)" />
             </LinearLayout>
 
-            <!-- Period 3: Na (11), Mg (12), [spacer 10], Al (13)..Ar (18) -->
+            <!-- Period 3: [period 0.65], Na (11), Mg (12), [spacer 10], Al (13)..Ar (18) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:id="@+id/widget_element_cell_11" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Sodium (Na, #11)" />
                 <FrameLayout android:id="@+id/widget_element_cell_12" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Magnesium (Mg, #12)" />
                 <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="10" />
@@ -91,13 +100,14 @@
                 <FrameLayout android:id="@+id/widget_element_cell_18" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Argon (Ar, #18)" />
             </LinearLayout>
 
-            <!-- Period 4: K (19)..Kr (36) -->
+            <!-- Period 4: [period 0.65], K (19)..Kr (36) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:id="@+id/widget_element_cell_19" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Potassium (K, #19)" />
                 <FrameLayout android:id="@+id/widget_element_cell_20" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Calcium (Ca, #20)" />
                 <FrameLayout android:id="@+id/widget_element_cell_21" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Scandium (Sc, #21)" />
@@ -118,13 +128,14 @@
                 <FrameLayout android:id="@+id/widget_element_cell_36" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Krypton (Kr, #36)" />
             </LinearLayout>
 
-            <!-- Period 5: Rb (37)..Xe (54) -->
+            <!-- Period 5: [period 0.65], Rb (37)..Xe (54) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:id="@+id/widget_element_cell_37" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Rubidium (Rb, #37)" />
                 <FrameLayout android:id="@+id/widget_element_cell_38" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Strontium (Sr, #38)" />
                 <FrameLayout android:id="@+id/widget_element_cell_39" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Yttrium (Y, #39)" />
@@ -145,13 +156,14 @@
                 <FrameLayout android:id="@+id/widget_element_cell_54" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Xenon (Xe, #54)" />
             </LinearLayout>
 
-            <!-- Period 6: Cs (55), Ba (56), [57-71 La-Lu placeholder], Hf (72)..Rn (86) -->
+            <!-- Period 6: [period 0.65], Cs (55), Ba (56), [57-71 La-Lu placeholder], Hf (72)..Rn (86) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:id="@+id/widget_element_cell_55" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Caesium (Cs, #55)" />
                 <FrameLayout android:id="@+id/widget_element_cell_56" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Barium (Ba, #56)" />
                 <FrameLayout android:id="@+id/widget_element_cell_lanthanides" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Lanthanides (57-71)" />
@@ -172,13 +184,14 @@
                 <FrameLayout android:id="@+id/widget_element_cell_86" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Radon (Rn, #86)" />
             </LinearLayout>
 
-            <!-- Period 7: Fr (87), Ra (88), [89-103 Ac-Lr placeholder], Rf (104)..Og (118) -->
+            <!-- Period 7: [period 0.65], Fr (87), Ra (88), [89-103 Ac-Lr placeholder], Rf (104)..Og (118) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:id="@+id/widget_element_cell_87" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Francium (Fr, #87)" />
                 <FrameLayout android:id="@+id/widget_element_cell_88" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Radium (Ra, #88)" />
                 <FrameLayout android:id="@+id/widget_element_cell_actinides" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Actinides (89-103)" />
@@ -205,13 +218,14 @@
                 android:layout_height="0dp"
                 android:layout_weight="0.35" />
 
-            <!-- Row 9 (Lanthanides 4f): [spacer 2], La (57)..Lu (71), [spacer 1] -->
+            <!-- Row 9 (Lanthanides 4f): [period 0.65], [spacer 2], La (57)..Lu (71), [spacer 1] -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="2" />
                 <FrameLayout android:id="@+id/widget_element_cell_57" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Lanthanum (La, #57)" />
                 <FrameLayout android:id="@+id/widget_element_cell_58" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Cerium (Ce, #58)" />
@@ -231,13 +245,14 @@
                 <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
             </LinearLayout>
 
-            <!-- Row 10 (Actinides 5f): [spacer 2], Ac (89)..Lr (103), [spacer 1] -->
+            <!-- Row 10 (Actinides 5f): [period 0.65], [spacer 2], Ac (89)..Lr (103), [spacer 1] -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:orientation="horizontal"
-                android:weightSum="18">
+                android:weightSum="18.65">
+                <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.65" />
                 <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="2" />
                 <FrameLayout android:id="@+id/widget_element_cell_89" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Actinium (Ac, #89)" />
                 <FrameLayout android:id="@+id/widget_element_cell_90" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Thorium (Th, #90)" />

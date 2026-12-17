@@ -358,4 +358,34 @@ class ElementsEngineTest {
       assertTrue(decimalRes is MolarMassResult.Error)
     }
   }
+
+  @Test
+  fun elementsWidgets_resolvePeriodicTableViewport_preservesStandardTileProportions() {
+    // 4x2 default widget: fits naturally with base padding
+    val standard = ElementsWidgets.resolvePeriodicTableViewport(widthDp = 280f, heightDp = 150f)
+    assertEquals(ElementsWidgets.TABLE_BASE_PADDING_DP, standard.padHorizontalDp, 0.01f)
+    assertEquals(ElementsWidgets.TABLE_BASE_PADDING_DP, standard.padVerticalDp, 0.01f)
+    val standardTileAspect =
+      (standard.fittedHeightDp / ElementsWidgets.TABLE_TOTAL_ROW_UNITS) /
+        (standard.fittedWidthDp / ElementsWidgets.TABLE_TOTAL_COL_UNITS)
+    assertTrue(standardTileAspect in ElementsWidgets.TABLE_MIN_TILE_ASPECT..ElementsWidgets.TABLE_MAX_TILE_ASPECT)
+
+    // Tall 4x4 widget: clamps tile aspect ratio to TABLE_MAX_TILE_ASPECT and centers vertically
+    val tall = ElementsWidgets.resolvePeriodicTableViewport(widthDp = 320f, heightDp = 320f)
+    assertEquals(ElementsWidgets.TABLE_BASE_PADDING_DP, tall.padHorizontalDp, 0.01f)
+    assertTrue(tall.padVerticalDp > ElementsWidgets.TABLE_BASE_PADDING_DP)
+    val tallTileAspect =
+      (tall.fittedHeightDp / ElementsWidgets.TABLE_TOTAL_ROW_UNITS) /
+        (tall.fittedWidthDp / ElementsWidgets.TABLE_TOTAL_COL_UNITS)
+    assertEquals(ElementsWidgets.TABLE_MAX_TILE_ASPECT, tallTileAspect, 0.01f)
+
+    // Ultra-wide widget: clamps tile aspect ratio to TABLE_MIN_TILE_ASPECT and centers horizontally
+    val ultraWide = ElementsWidgets.resolvePeriodicTableViewport(widthDp = 440f, heightDp = 120f)
+    assertTrue(ultraWide.padHorizontalDp > ElementsWidgets.TABLE_BASE_PADDING_DP)
+    assertEquals(ElementsWidgets.TABLE_BASE_PADDING_DP, ultraWide.padVerticalDp, 0.01f)
+    val wideTileAspect =
+      (ultraWide.fittedHeightDp / ElementsWidgets.TABLE_TOTAL_ROW_UNITS) /
+        (ultraWide.fittedWidthDp / ElementsWidgets.TABLE_TOTAL_COL_UNITS)
+    assertEquals(ElementsWidgets.TABLE_MIN_TILE_ASPECT, wideTileAspect, 0.01f)
+  }
 }

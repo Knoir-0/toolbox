@@ -1155,6 +1155,10 @@ class MusicPlaybackSession(
     homePlayStats = playStats
     viewPlayStats = playStats
     homeRefreshGeneration += 1
+    if (sortOrder == MusicSortOrder.RANDOM) {
+      val nextSeed = System.currentTimeMillis() + randomSortSeed + 1L
+      randomSortSeed = if (nextSeed != 0L) nextSeed else 1L
+    }
     val nextMostPlayed = MusicPlayerEngine.buildMostPlayedPlaylist(
       playStats = viewPlayStats,
       allTracks = allTracks,
@@ -1197,6 +1201,10 @@ class MusicPlaybackSession(
     homePlayStats = playStats
     viewPlayStats = playStats
     homeRefreshGeneration += 1
+    if (sortOrder == MusicSortOrder.RANDOM) {
+      val nextSeed = System.currentTimeMillis() + randomSortSeed + 1L
+      randomSortSeed = if (nextSeed != 0L) nextSeed else 1L
+    }
     val tracksSnapshot = allTracks
     val homeStatsSnapshot = homePlayStats
     val viewStatsSnapshot = viewPlayStats

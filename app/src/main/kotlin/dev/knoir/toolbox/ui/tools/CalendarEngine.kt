@@ -1,11 +1,9 @@
 package dev.knoir.toolbox.ui.tools
 
 import android.Manifest
-import android.content.BroadcastReceiver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.provider.CalendarContract
@@ -42,6 +40,9 @@ const val KEY_CALENDAR_ENABLED_DEVICE_CALENDAR_IDS = "calendar_enabled_device_ca
 const val KEY_CALENDAR_DEFAULT_DEVICE_CALENDAR_ID = "calendar_default_device_calendar_id"
 const val KEY_CALENDAR_HAS_PROMPTED_PERMISSION = "calendar_has_prompted_permission"
 const val KEY_CALENDAR_DEVICE_ACCESS_GRANTED = "calendar_device_access_granted"
+const val KEY_CALENDAR_EVENT_NOTIFICATIONS_ENABLED = "calendar_event_notifications_enabled"
+const val KEY_CALENDAR_NOTIFIED_EVENT_KEYS = "calendar_notified_event_keys"
+const val KEY_CALENDAR_SCHEDULED_ALARM_IDS = "calendar_scheduled_alarm_ids"
 
 /**
  * Google Calendar-inspired view modes supported by the Calendar tool.
@@ -797,6 +798,9 @@ interface CalendarRepository {
 
   fun hasPromptedDeviceCalendarPermission(): Boolean = false
   fun setHasPromptedDeviceCalendarPermission(prompted: Boolean) {}
+
+  fun getEventNotificationsEnabled(): Boolean = false
+  fun setEventNotificationsEnabled(enabled: Boolean) {}
 }
 
 /**
@@ -812,6 +816,7 @@ class InMemoryCalendarRepository(
   initialFavoriteEventKeys: Set<String> = emptySet(),
   initialDeviceCalendarAccessGranted: Boolean = true,
   initialDeviceEventColorOverrides: Map<String, DeviceEventColorOverride> = emptyMap(),
+  initialEventNotificationsEnabled: Boolean = false,
 ) : CalendarRepository {
   private var events: List<CalendarEvent> = initialEvents
   private var viewMode: CalendarViewMode = initialViewMode
@@ -823,6 +828,7 @@ class InMemoryCalendarRepository(
   private var deviceEventColorOverrides: Map<String, DeviceEventColorOverride> = initialDeviceEventColorOverrides
   private var deviceAccessGranted: Boolean = initialDeviceCalendarAccessGranted
   private var promptedDevicePermission: Boolean = false
+  private var eventNotificationsEnabled: Boolean = initialEventNotificationsEnabled
 
   override fun loadEvents(): List<CalendarEvent> = events
 
@@ -882,6 +888,12 @@ class InMemoryCalendarRepository(
 
   override fun setHasPromptedDeviceCalendarPermission(prompted: Boolean) {
     this.promptedDevicePermission = prompted
+  }
+
+  override fun getEventNotificationsEnabled(): Boolean = eventNotificationsEnabled
+
+  override fun setEventNotificationsEnabled(enabled: Boolean) {
+    this.eventNotificationsEnabled = enabled
   }
 }
 
@@ -1036,6 +1048,13 @@ class SharedPreferencesCalendarRepository(
 
   override fun setHasPromptedDeviceCalendarPermission(prompted: Boolean) {
     prefs.edit().putBoolean(KEY_CALENDAR_HAS_PROMPTED_PERMISSION, prompted).apply()
+  }
+
+  override fun getEventNotificationsEnabled(): Boolean =
+    prefs.getBoolean(KEY_CALENDAR_EVENT_NOTIFICATIONS_ENABLED, false)
+
+  override fun setEventNotificationsEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_CALENDAR_EVENT_NOTIFICATIONS_ENABLED, enabled).apply()
   }
 
   companion object {
@@ -2114,30 +2133,6 @@ object CalendarEngine {
     }
     repository.saveEvents(updated)
     return notifiedEvent
-  }
-}
-
-/**
- * BroadcastReceiver that refreshes Calendar widgets on device boot, time/timezone changes, or app updates.
- */
-class CalendarAlarmReceiver : BroadcastReceiver() {
-  override fun onReceive(context: Context, intent: Intent?) {
-    val action = intent?.action ?: return
-
-    if (
-      action == Intent.ACTION_BOOT_COMPLETED ||
-      action == Intent.ACTION_TIME_CHANGED ||
-      action == Intent.ACTION_TIMEZONE_CHANGED ||
-      action == Intent.ACTION_MY_PACKAGE_REPLACED
-    ) {
-      CalendarWidgets.updateAllWidgets(context)
-      if (action == Intent.ACTION_BOOT_COMPLETED) {
-        NavigationPreferencesBridge.activeRepository?.recordPermissionUsage(
-          AppPermission.RECEIVE_BOOT_COMPLETED,
-          Tool.CALENDAR,
-        )
-      }
-    }
   }
 }
 

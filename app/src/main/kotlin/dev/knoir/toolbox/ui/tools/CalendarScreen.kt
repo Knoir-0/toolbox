@@ -368,6 +368,16 @@ fun CalendarScreen(
   var awaitingSystemSettingsGrant by rememberSaveable { mutableStateOf(false) }
 
   var syncDeviceCalendars by remember { mutableStateOf(repo.getSyncDeviceCalendars()) }
+  var eventNotificationsEnabled by remember { mutableStateOf(repo.getEventNotificationsEnabled()) }
+  var hasNotificationPermission by remember {
+    mutableStateOf(
+      if (isInspection || isInMemoryTestOrPreview) {
+        true
+      } else {
+        CalendarNotificationHelper.hasNotificationPermission(context)
+      }
+    )
+  }
   var storedEnabledDeviceCalendarIds by remember { mutableStateOf(repo.getEnabledDeviceCalendarIds()) }
   var preferredTargetCalendarId by remember { mutableStateOf(repo.getPreferredTargetCalendarId()) }
   var favoriteEventKeys by remember { mutableStateOf(repo.getFavoriteEventKeys()) }
@@ -409,6 +419,39 @@ fun CalendarScreen(
         awaitingSystemSettingsGrant = true
         openAppPermissionSystemSettings(context, AppPermission.CALENDAR)
       }
+    }
+  }
+
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    hasNotificationPermission = granted || CalendarNotificationHelper.hasNotificationPermission(context)
+    if (!hasNotificationPermission && !isInspection && !isInMemoryTestOrPreview) {
+      openAppPermissionSystemSettings(context, AppPermission.POST_NOTIFICATIONS)
+    }
+  }
+
+  fun requestNotificationPermission() {
+    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    if (isInspection || isInMemoryTestOrPreview) {
+      hasNotificationPermission = true
+      return
+    }
+    if (!NavigationPreferencesBridge.isPermissionGranted(AppPermission.POST_NOTIFICATIONS)) {
+      NavigationPreferencesBridge.activeRepository?.grantPermission(AppPermission.POST_NOTIFICATIONS)
+    }
+    if (CalendarNotificationHelper.hasNotificationPermission(context)) {
+      hasNotificationPermission = true
+      return
+    }
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+      try {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      } catch (_: Throwable) {
+        openAppPermissionSystemSettings(context, AppPermission.POST_NOTIFICATIONS)
+      }
+    } else {
+      hasNotificationPermission = CalendarNotificationHelper.hasNotificationPermission(context)
     }
   }
 
@@ -477,6 +520,7 @@ fun CalendarScreen(
           val writeGranted = DeviceCalendarHelper.hasWritePermission(context)
           hasReadCalendarPermission = readGranted
           hasWriteCalendarPermission = writeGranted
+          hasNotificationPermission = CalendarNotificationHelper.hasNotificationPermission(context)
           if (readGranted && awaitingSystemSettingsGrant) {
             completeGrantCalendarAccess()
           } else {
@@ -517,6 +561,24 @@ fun CalendarScreen(
   var inMemoryEvents by remember { mutableStateOf(repo.loadEvents()) }
   var viewMode by remember { mutableStateOf(repo.getViewMode()) }
   var showTodos by remember { mutableStateOf(repo.getShowTodos()) }
+
+  // Synchronize Toolbox event reminder alarms whenever calendar state or notification toggle changes
+  LaunchedEffect(
+    isInspection,
+    isInMemoryTestOrPreview,
+    isCalendarAccessGranted,
+    hasReadCalendarPermission,
+    hasNotificationPermission,
+    syncDeviceCalendars,
+    eventNotificationsEnabled,
+    storedEnabledDeviceCalendarIds,
+    deviceCalendarRefreshTick,
+  ) {
+    if (isInspection || isInMemoryTestOrPreview) return@LaunchedEffect
+    withContext(Dispatchers.IO) {
+      CalendarNotificationHelper.syncEventAlarms(context)
+    }
+  }
 
   // Load device calendars & expanded event instances off the main thread whenever permission, year, or filter changes
   LaunchedEffect(
@@ -1949,13 +2011,18 @@ fun CalendarScreen(
       showTodos = showTodos,
       hasWriteCalendarPermission = hasWriteCalendarPermission,
       syncDeviceCalendars = syncDeviceCalendars,
+      eventNotificationsEnabled = eventNotificationsEnabled,
+      hasNotificationPermission = hasNotificationPermission,
       deviceCalendars = deviceCalendars,
       enabledDeviceCalendarIds = activeDeviceCalendarIds,
       onRequestWritePermission = {
         requestDeviceCalendarAccess(openSettingsIfAlreadyDenied = true)
       },
+      onRequestNotificationPermission = {
+        requestNotificationPermission()
+      },
       onDismiss = { showFilterCalendarsDialog = false },
-      onApply = { updatedTodos, updatedSyncDevice, updatedDeviceIds ->
+      onApply = { updatedTodos, updatedSyncDevice, updatedDeviceIds, updatedEventNotifications ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         showTodos = updatedTodos
         repo.setShowTodos(updatedTodos)
@@ -1965,6 +2032,12 @@ fun CalendarScreen(
         if (deviceCalendars.isNotEmpty()) {
           storedEnabledDeviceCalendarIds = updatedDeviceIds
           repo.setEnabledDeviceCalendarIds(updatedDeviceIds)
+        }
+        val wasNotificationsEnabled = eventNotificationsEnabled
+        eventNotificationsEnabled = updatedEventNotifications
+        repo.setEventNotificationsEnabled(updatedEventNotifications)
+        if (updatedEventNotifications && !wasNotificationsEnabled && !hasNotificationPermission) {
+          requestNotificationPermission()
         }
         if (!isInspection) {
           CalendarWidgets.updateAllWidgets(context)
@@ -3178,19 +3251,24 @@ private fun CalendarFilterCategoriesDialog(
   showTodos: Boolean,
   hasWriteCalendarPermission: Boolean = false,
   syncDeviceCalendars: Boolean = true,
+  eventNotificationsEnabled: Boolean = false,
+  hasNotificationPermission: Boolean = true,
   deviceCalendars: List<DeviceCalendarInfo> = emptyList(),
   enabledDeviceCalendarIds: Set<Long> = emptySet(),
   onRequestWritePermission: () -> Unit = {},
+  onRequestNotificationPermission: () -> Unit = {},
   onDismiss: () -> Unit,
-  onApply: (Boolean, Boolean, Set<Long>) -> Unit,
+  onApply: (Boolean, Boolean, Set<Long>, Boolean) -> Unit,
 ) {
   var todosChecked by remember { mutableStateOf(showTodos) }
   var syncDeviceChecked by remember(syncDeviceCalendars) { mutableStateOf(syncDeviceCalendars) }
   var selectedDeviceIds by remember(enabledDeviceCalendarIds) { mutableStateOf(enabledDeviceCalendarIds) }
+  var notificationsChecked by remember(eventNotificationsEnabled) { mutableStateOf(eventNotificationsEnabled) }
 
   val isUnchanged = todosChecked == showTodos &&
     syncDeviceChecked == syncDeviceCalendars &&
-    selectedDeviceIds == enabledDeviceCalendarIds
+    selectedDeviceIds == enabledDeviceCalendarIds &&
+    notificationsChecked == eventNotificationsEnabled
 
   val activeDeviceCount = if (syncDeviceChecked) {
     deviceCalendars.count { it.id in selectedDeviceIds }
@@ -3510,11 +3588,77 @@ private fun CalendarFilterCategoriesDialog(
             )
           }
         }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+        // 3. Event Notifications Section (Toolbox Calendar client alerts)
+        Text(
+          text = "Notifications",
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+          ),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.NotificationsActive,
+              contentDescription = null,
+              tint = if (notificationsChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Event Notifications",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = if (notificationsChecked && !hasNotificationPermission) {
+                  "Grant notification permission to receive Toolbox event alerts"
+                } else {
+                  "Post Toolbox alerts for device calendar reminders. Turn off alerts in other calendar apps to avoid duplicates."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = notificationsChecked,
+              onCheckedChange = { notificationsChecked = it },
+              modifier = Modifier.testTag("calendar_event_notifications_switch"),
+            )
+          }
+        }
+
+        if (notificationsChecked && !hasNotificationPermission) {
+          TextButton(
+            onClick = onRequestNotificationPermission,
+            shape = CircleShape,
+          ) {
+            Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Grant Notification Access")
+          }
+        }
       }
     },
     confirmButton = {
       Button(
-        onClick = { onApply(todosChecked, syncDeviceChecked, selectedDeviceIds) },
+        onClick = { onApply(todosChecked, syncDeviceChecked, selectedDeviceIds, notificationsChecked) },
         enabled = !isUnchanged,
         shape = CircleShape,
       ) {
