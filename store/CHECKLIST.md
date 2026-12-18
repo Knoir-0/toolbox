@@ -1,0 +1,115 @@
+# Unified Publishing Checklist — Toolbox (Google Play Store & F-Droid)
+
+Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both the **Google Play Store** and **F-Droid** from a **single unified codebase and build**.
+
+> **Strategy Decisions:**
+> 1. **OCR:** Replace proprietary `com.google.mlkit:text-recognition` with a FOSS OCR engine everywhere.
+> 2. **Wireless ADB:** Reimplement Wireless ADB in pure Kotlin and remove the prebuilt `libadb.so` binary everywhere.
+> 3. **`REQUEST_INSTALL_PACKAGES`:** Keep for now (see **Known Watch Item** in Phase 4 — may need to drop or flavor-gate later if Google Play rejects it).
+
+---
+
+## Phase 1: Unified Code & FOSS Engineering
+
+- [ ] **Replace ML Kit OCR with a FOSS OCR engine**
+  - Remove `com.google.mlkit:text-recognition:16.0.1` from `gradle/libs.versions.toml` and `app/build.gradle.kts` (eliminates proprietary Google SDK & Play Services transitive deps).
+  - Integrate a FOSS OCR engine (e.g., Tesseract / `tesseract4android` or Apache-2.0 ONNX PaddleOCR) behind a clean OCR interface.
+  - Wire into all existing OCR consumers: **Camera** (Document Scanner), **Gallery** (smart tag indexing), **Viewer** (pull-up OCR inspector), and **Convert** (image/PDF OCR).
+  - Remove `com.google.mlkit.**` / `com.google.android.gms.**` keep rules from `app/proguard-rules-release.pro`.
+- [ ] **Reimplement Wireless ADB in pure Kotlin & remove `libadb.so`**
+  - Implement mDNS discovery (`_adb-tls-pairing._tcp`, `_adb-tls-connect._tcp`), SPAKE2+/TLS pairing, and ADB socket protocol in pure Kotlin.
+  - Delete `app/src/main/jniLibs/arm64-v8a/libadb.so` (4.9 MB, currently 4 KB aligned — removing it solves **both** F-Droid's prebuilt-binary ban and Play Store's 16 KB alignment blocker).
+  - Switch `jniLibs { useLegacyPackaging = false }` in `app/build.gradle.kts` (reduces on-device install size and supports uncompressed 16 KB `.so` mapping).
+- [ ] **Disable AGP's encrypted Google `DEPENDENCY_INFO_BLOCK`**
+  - Add to `android { ... }` in `app/build.gradle.kts` (required by F-Droid; zero downside on Play Store):
+    ```kotlin
+    dependenciesInfo {
+      includeInApk = false
+      includeInBundle = false
+    }
+    ```
+- [ ] **Remove `USE_EXACT_ALARM` from `AndroidManifest.xml`**
+  - Strictly restricted by Google Play to Alarm Clock and Calendar apps. `SCHEDULE_EXACT_ALARM` is already declared and handles To Do & Calendar reminders cleanly on both stores.
+- [ ] **Make `StripUnusedMaterialIconsTask` 100% deterministic**
+  - Already pins zip entry timestamps (`347155260000L`) in `app/build.gradle.kts`; sort zip entries by name before writing so builds are byte-identical for F-Droid Reproducible Builds.
+- [ ] **Audit remaining native/ML dependencies for FOSS, licensing & 16 KB alignment**
+  - Run `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` to confirm zero `com.google.android.gms` or proprietary transitive dependencies (especially from `com.google.mediapipe:tasks-vision:1.2.3`).
+  - Confirm `ffmpeg-kit-16kb` (6.1.1) and `whisper-android` (1.0.0) licenses are GPL v3.0 compatible and accepted by `fdroid scanner`.
+  - Document exact upstream URLs, licenses, and SHA-256 checksums for bundled models (`whisper/ggml-base-q5_1.bin` [57 MB, MIT], `models/efficientdet_lite2.tflite` [12 MB, Apache 2.0], `models/efficientnet_lite2.tflite` [23 MB, Apache 2.0], plus any new FOSS OCR model weights).
+
+---
+
+## Phase 2: Release Build, Signing & QA
+
+- [ ] **Confirm permanent `applicationId` (`dev.knoir.toolbox`) & ABI strategy**
+  - Verify `knoir.dev` ownership (`applicationId` cannot change after first Play upload).
+  - Confirm `arm64-v8a`-only (`abiFilters += listOf("arm64-v8a")`) is intentional.
+- [ ] **Configure release signing (`signingConfigs.release`)**
+  - Generate release/upload keystore with `keytool` (store securely outside git; back up offline).
+  - Load keystore credentials from `local.properties` or environment variables in `app/build.gradle.kts`.
+  - Establish `versionCode` / `versionName` bump and git tag (`v1.0.0`) workflow.
+- [ ] **Verify AAB/APK size & 16 KB ELF alignment**
+  - Build `./gradlew bundleRelease` and check compressed download size with `bundletool get-size total` (must be **< 200 MB** for Play Store; current assets are ~92 MB before FOSS OCR weights).
+  - Verify **every** `.so` file inside the release `.aab` / `.apk` has 16 KB ELF `PT_LOAD` alignment (`0x4000`).
+- [ ] **Verify F-Droid offline build & scanner compliance**
+  - Pin `distributionSha256Sum` in `gradle/wrapper/gradle-wrapper.properties`.
+  - Verify `./gradlew assembleRelease --offline` works on Linux with system JDK 17 (`JAVA_HOME`, no Foojay JDK download required).
+  - Run `fdroid scanner` (via `fdroidserver` / Docker) on the source repo and release APK and resolve all errors/warnings.
+- [ ] **End-to-end release QA on physical devices**
+  - Test the R8-minified release build (`isMinifyEnabled = true`, `isShrinkResources = true`) across all 39 tools, FOSS OCR, MediaPipe Vision, Whisper transcription, FFmpeg conversions, Kotlin Wireless ADB, Bluetooth HID/BLE, and all 16 AppWidgets.
+  - Keep R8 `mapping.txt` for Play Console crash symbolication.
+
+---
+
+## Phase 3: Shared Store Metadata, Privacy & Legal
+
+- [ ] **Host a public Privacy Policy URL**
+  - Publish a public page (e.g., GitHub Pages) stating 100% on-device processing, zero analytics/telemetry, and explaining why each permission is requested.
+  - Link in Play Console and inside **Settings → About**.
+- [ ] **Verify GPL v3.0 & third-party attributions**
+  - Confirm public Git repository URL + issue tracker.
+  - Ensure in-app attributions cover GPL v3.0, FFmpeg, Whisper, MediaPipe, the new FOSS OCR engine, ZXing, and SRD 5.2.1 (CC-BY-4.0 for Dice).
+- [ ] **Clean up repo hygiene**
+  - Remove tracked `.DS_Store` files if any and ensure `.gitignore` excludes `.DS_Store`, `*.jks`, `*.keystore`, and signing configs.
+- [ ] **Create Fastlane metadata & store assets** *(reused by F-Droid, IzzyOnDroid, and Google Play)*
+  - [ ] `fastlane/metadata/android/en-US/title.txt` (≤ 30 chars for Play)
+  - [ ] `fastlane/metadata/android/en-US/short_description.txt` (≤ 80 chars)
+  - [ ] `fastlane/metadata/android/en-US/full_description.txt` (≤ 4,000 chars)
+  - [ ] `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` (≤ 500 chars)
+  - [ ] `fastlane/metadata/android/en-US/images/icon.png` (`512 × 512` PNG, 32-bit, no alpha)
+  - [ ] `fastlane/metadata/android/en-US/images/featureGraphic.png` (`1024 × 500` PNG)
+  - [ ] `fastlane/metadata/android/en-US/images/phoneScreenshots/*.png` (4–8 screenshots: drawer/themes, productivity, camera/gallery/music, files/editors, AppWidgets)
+  - [ ] Optional tablet/foldable screenshots for Play large-screen eligibility.
+
+---
+
+## Phase 4: Google Play Store Submission
+
+- [ ] **Register Google Play Developer Account**
+  - \$25 one-time fee + identity verification (D-U-N-S number if Organization).
+- [ ] **Complete Play Console Policy Declarations & Demo Videos**
+  - [ ] **`MANAGE_EXTERNAL_STORAGE` (All Files Access)**: Declaration form + unlisted YouTube video demonstrating the **Files** tool and why SAF/Scoped Storage is insufficient. *(Watch item: if Play rejects All Files Access for a multi-tool app, revisit whether to split a Play flavor or fall back to SAF.)*
+  - [ ] **Foreground Service Permissions**: Declarations + short videos for `dataSync` (`BackgroundProcessForegroundService`), `mediaProjection` (`ScreenRecorderForegroundService`), and `microphone` (`GuitarTunerWidgetService`).
+  - [ ] **`REQUEST_INSTALL_PACKAGES` *(Deferred / Watch Item)***: Kept in `AndroidManifest.xml` for now to allow installing `.apk` files from **Files**. **Note:** High risk of Play Store rejection for multi-tool apps — be prepared to remove it or introduce a minimal `play` manifest overlay if rejected during review.
+  - [ ] **Reviewer Notes**: Explain optional `BIND_NOTIFICATION_LISTENER_SERVICE` (local media controls & album-art theming only), local `INTERNET` usage (LAN/loopback sockets for Wireless ADB), local Terminal, and hidden `†` tools.
+- [ ] **Complete Play Console App Content Forms**
+  - [ ] **Data Safety** (No data collected, no data shared, 100% on-device).
+  - [ ] **Content Rating (IARC)**, **Target Audience**, **Ads** (No), **App Access** (No login required), **Gov/Finance/Health** (None).
+- [ ] **Enroll in Play App Signing & Run Testing Tracks**
+  - [ ] Upload signed `.aab` + `mapping.txt` to **Internal Testing** and resolve any Pre-Launch Report issues.
+  - [ ] **Closed Testing** *(required for new Personal accounts)*: 12+ opted-in testers for **14 consecutive days**.
+  - [ ] Apply for Production access and roll out v1.0.
+
+---
+
+## Phase 5: F-Droid (& Optional IzzyOnDroid) Submission
+
+- [ ] **(Optional Fast Track) Submit to IzzyOnDroid first**
+  - Uses signed FOSS APKs from GitHub Releases and runs `fdroid scanner` automatically—fast dry run before official F-Droid.
+- [ ] **Create F-Droid build recipe (`metadata/dev.knoir.toolbox.yml`)**
+  - Configure `Categories`, `License: GPL-3.0-only`, `SourceCode`, `IssueTracker`, `Builds`, `AutoUpdateMode: Version`, and `UpdateCheckMode: Tags`.
+  - Choose between **F-Droid signing** (default) or **Reproducible Builds** (`Binaries:` pointing to your GitHub Release APK, verified byte-for-byte). *(Note: Play Store APKs will still carry Google Play App Signing's key, so cross-store in-place updates aren't possible regardless.)*
+- [ ] **Verify build in F-Droid buildserver Docker container**
+  - Run `fdroid build -v -l dev.knoir.toolbox` locally to confirm clean Debian container build.
+- [ ] **Open Merge Request on `gitlab.com/fdroid/fdroiddata`**
+  - Submit `metadata/dev.knoir.toolbox.yml`, respond to maintainer review, and verify live listing + automatic tag updates.
