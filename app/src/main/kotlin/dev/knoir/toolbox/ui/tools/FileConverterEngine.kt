@@ -578,7 +578,7 @@ object FileConverterEngine {
     ConvertibleFormat.XML,
   )
 
-  const val WHISPER_BUNDLED_MODEL_ASSET_PATH = "whisper/ggml-small-q5_1.bin"
+  const val WHISPER_BUNDLED_MODEL_ASSET_PATH = "whisper/ggml-base-q5_1.bin"
   private val whisperInferenceMutex = Mutex()
 
   /**
@@ -3300,7 +3300,7 @@ object FileConverterEngine {
 
   /**
    * Runs on-device Whisper speech recognition on a PCM `.wav` file using the bundled
-   * `ggml-small-q5_1.bin` quantized model, releasing native model memory once transcription finishes.
+   * `ggml-base-q5_1.bin` quantized model, releasing native model memory once transcription finishes.
    */
   suspend fun transcribeWavWithWhisper(
     context: Context,

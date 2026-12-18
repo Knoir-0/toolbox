@@ -1690,7 +1690,7 @@ internal fun ExpandedPlayerSyncedLyricsCard(
           color = Color.White.copy(alpha = 0.14f),
         ) {
           val badgeLabel = when {
-            isTranscribing -> "Whisper STT • Generating…"
+            isTranscribing -> "Whisper STT (Experimental) • Generating…"
             lyrics != null && lyrics.isInstrumental -> "${lyrics.sourceFormat} • Instrumental"
             lyrics != null && lyrics.lines.isNotEmpty() -> {
               val lineCount = lyrics.lines.size
@@ -1724,7 +1724,7 @@ internal fun ExpandedPlayerSyncedLyricsCard(
             ) {
               Icon(
                 imageVector = Icons.Default.Refresh,
-                contentDescription = "Regenerate lyrics with Whisper",
+                contentDescription = "Regenerate lyrics with Whisper (Experimental)",
                 tint = Color.White.copy(alpha = 0.85f),
                 modifier = Modifier.size(16.dp),
               )
@@ -1789,6 +1789,19 @@ internal fun ExpandedPlayerSyncedLyricsCard(
                 tint = accentColor,
                 modifier = Modifier.size(32.dp),
               )
+              Surface(
+                shape = if (currentHexagonIconButtons()) HorizontalHexagonShape else CircleShape,
+                color = accentColor.copy(alpha = 0.22f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+              ) {
+                Text(
+                  text = "Experimental",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = Color.White.copy(alpha = 0.92f),
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+              }
               Text(
                 text = "Generating synced .lrc lyrics with Whisper…",
                 style = MaterialTheme.typography.bodyMedium,
@@ -1797,7 +1810,7 @@ internal fun ExpandedPlayerSyncedLyricsCard(
                 textAlign = TextAlign.Center,
               )
               Text(
-                text = "Runs completely offline on device • This may take a while",
+                text = "Runs completely offline on device • Accuracy may vary and this may take a while",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.7f),
                 textAlign = TextAlign.Center,
@@ -1948,8 +1961,21 @@ internal fun ExpandedPlayerSyncedLyricsCard(
                 textAlign = TextAlign.Center,
               )
               if (canGenerateLyrics) {
+                Surface(
+                  shape = if (currentHexagonIconButtons()) HorizontalHexagonShape else CircleShape,
+                  color = accentColor.copy(alpha = 0.22f),
+                  border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                ) {
+                  Text(
+                    text = "Experimental",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                  )
+                }
                 Text(
-                  text = "No .lrc or .srt file found • Runs offline with Whisper (may take a while)",
+                  text = "No .lrc or .srt file found • Runs offline with Whisper (accuracy may vary and this may take a while)",
                   style = MaterialTheme.typography.bodySmall,
                   color = Color.White.copy(alpha = 0.7f),
                   textAlign = TextAlign.Center,
