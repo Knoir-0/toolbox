@@ -560,20 +560,23 @@ fun ColorPickerScreen(
     lastCopiedLabel = "$label ($text)"
   }
 
-  Column(
+  Box(
     modifier = modifier
       .fillMaxSize()
       .toolboxScreenBackground(MaterialTheme.colorScheme.background)
       .testTag("color_picker_screen"),
   ) {
-    if (onNavigateBack != null) {
-      ToolboxTopBar(
-        title = "Colors",
-        subtext = "$hexCode • $colorName",
-        icon = Icons.Default.Palette,
-        onNavigateBack = onNavigateBack,
-      )
-    }
+    Column(
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      if (onNavigateBack != null) {
+        ToolboxTopBar(
+          title = "Colors",
+          subtext = "$hexCode • $colorName",
+          icon = Icons.Default.Palette,
+          onNavigateBack = onNavigateBack,
+        )
+      }
 
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
@@ -701,6 +704,15 @@ fun ColorPickerScreen(
           onClearSaved = { savedPalette.clear() },
         )
       }
+    }
+    }
+
+    if (onNavigateBack == null) {
+      ToolboxCornerSettingsButton(
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .padding(top = 10.dp, end = 12.dp),
+      )
     }
   }
 }

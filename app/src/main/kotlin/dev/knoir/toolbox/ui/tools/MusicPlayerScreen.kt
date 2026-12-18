@@ -3107,6 +3107,7 @@ internal fun MusicPlayerTopBar(
     onNavigateBack = if (hasDrillDown) onBackClick else onNavigateBack,
     backContentDescription = "Back",
     backButtonTestTag = if (hasDrillDown) "music_back_button" else "action_navigate_back",
+    showSettingsAction = true,
     selectionState = if (isSelectionMode) {
       ToolboxTopBarSelectionState(
         selectedCount = selectedCount,

@@ -110,6 +110,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.knoir.toolbox.ui.main.Tool
 import dev.knoir.toolbox.ui.theme.ToolboxTheme
 import java.util.Locale
 import kotlin.math.PI
@@ -532,6 +533,50 @@ fun ElementsScreen(
         onDismiss = { inspectingAtomicNumber = null },
       )
     } else {
+      val hasUnifiedSettingsHost = LocalOpenToolboxSettings.current != null
+
+      RegisterToolSettings(Tool.ELEMENTS) {
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("elements_tool_settings_card"),
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+          ),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text(
+              text = "Temperature Unit",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              ElementTempUnit.entries.forEach { unit ->
+                ToolboxPillNavigationItem(
+                  selected = tempUnit == unit,
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    tempUnit = unit
+                  },
+                  label = unit.symbol,
+                )
+              }
+            }
+          }
+        }
+      }
+
       Column(
         modifier = Modifier.fillMaxSize(),
       ) {
@@ -544,26 +589,28 @@ fun ElementsScreen(
           titleTestTag = "elements_toolbar_title",
           subtextTestTag = "elements_toolbar_subtext",
           actions = {
-            // Temperature Unit Cycle Pill (K -> °C -> °F)
-            val unitPillShape = if (currentHexagonIconButtons()) HorizontalHexagonShape else RoundedCornerShape(20.dp)
-            Surface(
-              shape = unitPillShape,
-              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-              modifier = Modifier
-                .clip(unitPillShape)
-                .clickable {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  tempUnit = tempUnit.next()
-                }
-                .testTag("elements_temp_unit_toggle"),
-            ) {
-              Text(
-                text = tempUnit.symbol,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-              )
+            // Temperature Unit Cycle Pill (moved into Elements Settings when unified Settings host is active)
+            if (!hasUnifiedSettingsHost) {
+              val unitPillShape = if (currentHexagonIconButtons()) HorizontalHexagonShape else RoundedCornerShape(20.dp)
+              Surface(
+                shape = unitPillShape,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier
+                  .clip(unitPillShape)
+                  .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    tempUnit = tempUnit.next()
+                  }
+                  .testTag("elements_temp_unit_toggle"),
+              ) {
+                Text(
+                  text = tempUnit.symbol,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+              }
             }
 
             // Interactive Temperature Simulator Toggle

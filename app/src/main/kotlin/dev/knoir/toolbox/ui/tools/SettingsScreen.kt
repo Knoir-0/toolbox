@@ -341,6 +341,7 @@ fun SettingsScreen(
   nowTimestampProvider: () -> Long = { System.currentTimeMillis() },
   onOpenUrl: ((String) -> Unit)? = null,
   onSelectTool: ((Tool) -> Unit)? = null,
+  showTopBar: Boolean = true,
 ) {
   val themeSettings by preferencesRepository.themeSettingsFlow.collectAsState()
   val (
@@ -408,16 +409,25 @@ fun SettingsScreen(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .toolboxScreenBackground(MaterialTheme.colorScheme.background, texture = backgroundTexture),
+      .then(
+        if (showTopBar) {
+          Modifier.toolboxScreenBackground(MaterialTheme.colorScheme.background, texture = backgroundTexture)
+        } else {
+          Modifier
+        },
+      ),
   ) {
-    // Standard Tool Header Bar (DESIGN_LANGUAGE.md Section 5.1)
-    ToolboxTopBar(
-      title = "Settings",
-      subtext = "Customize theme, colors, and toolbox tools",
-      icon = Icons.Default.Settings,
-    )
+    if (showTopBar) {
+      // Standard Tool Header Bar (DESIGN_LANGUAGE.md Section 5.1)
+      ToolboxTopBar(
+        title = "Settings",
+        subtext = "Customize theme, colors, and toolbox tools",
+        icon = Icons.Default.Settings,
+        showSettingsAction = false,
+      )
 
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    }
 
     Column(
       modifier = Modifier

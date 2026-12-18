@@ -94,8 +94,9 @@ All tools with a top header bar (including **Settings**, **To Do**, **Calculate*
    - **Title**: `MaterialTheme.typography.titleLarge`, `FontWeight.Bold`, `colorScheme.onSurface`, single-line with `TextOverflow.Ellipsis`. Root toolbars must match `Tool.title` verbatim (except dynamic context titles such as **Calendar**'s active date range and folder/album/archive drill-downs).
    - **Subtext**: `MaterialTheme.typography.bodySmall`, `colorScheme.onSurfaceVariant`, single-line with `TextOverflow.Ellipsis`. Keep copy concise, properly pluralized, and free of internal implementation jargon.
    - **Horizontal Padding & Spacing**: `12.dp` horizontal padding on the toolbar row, `10.dp` spacing between the leading badge/back button and the title column.
-4. **Search Icon Always on the Far Right**:
-   - Whenever a tool supports toolbar search (`searchState != null`), the search trigger `IconButton` (`Icons.Default.Search`, `36.dp` button with `20.dp` icon tinted `colorScheme.onSurfaceVariant`) is rendered **at the very far right** of the toolbar, after all other trailing action buttons, segmented view toggles, or filter capsules.
+4. **Search & Far-Right Settings Anchor**:
+   - Whenever a tool supports toolbar search (`searchState != null`), the search trigger `IconButton` (`Icons.Default.Search`, `36.dp` button with `20.dp` icon tinted `colorScheme.onSurfaceVariant`) is rendered after all tool-specific trailing action buttons, segmented view toggles, or filter capsules.
+   - At the **very far right** of root toolbars (to the right of Search, when `showSettingsAction = true` and `LocalOpenToolboxSettings.current != null`), `ToolboxTopBar` renders a `36.dp` Settings `IconButton` (`Icons.Default.Settings`, `20.dp` icon tinted `colorScheme.onSurfaceVariant`) that opens the unified two-tab Settings overlay (**`<Tool> Settings`** + **`Global Settings`**). Full-canvas tools that intentionally omit `ToolboxTopBar` (**Ruler**, **Metronome**, **Good**, and root-level **Colors**) render `ToolboxCornerSettingsButton` in the top-right corner, while **Camera** routes its viewfinder settings button to the same unified Settings overlay. Because Settings is accessible from every tool, `Tool.SETTINGS` is hidden from the pull-up tool grid.
 
 ```kotlin
 ToolboxTopBar(
@@ -337,7 +338,7 @@ fun SlimDotSlider(
 ### 5.7 Integrated Search Toolbar & Catalog Overlay Pattern (`ToolboxTopBarSearchState`)
 Tools with searchable catalogs, presets, or collections (such as **Files**, **Music Player**, **Notes**, **Archive**, **Planting & Harvest**, **Recipes**, **Guitar Tuner**, **Chord Book**, and **OBD2 Scanner**) must use `ToolboxTopBarSearchState` on `ToolboxTopBar`:
 
-1. **Far-Right Toolbar Search Trigger**: `ToolboxTopBar` automatically places the search `IconButton` (`Icons.Default.Search`, `36.dp` button, `20.dp` icon tinted `colorScheme.onSurfaceVariant`) at the **very far right** of the `68.dp` header, after any custom `actions` (such as view-mode segmented toggles, sort menus, or unit/label pills).
+1. **Trailing Toolbar Search Trigger**: `ToolboxTopBar` automatically places the search `IconButton` (`Icons.Default.Search`, `36.dp` button, `20.dp` icon tinted `colorScheme.onSurfaceVariant`) after any custom `actions` (such as view-mode segmented toggles, sort menus, or unit/label pills) and immediately to the left of the far-right Settings gear button.
 2. **Fixed-Height Animated Horizontal Search Bar**: Inside the `68.dp` header `Box`, `ToolboxTopBar` layers an `AnimatedVisibility` container (`enter = fadeIn(tween(220)) + expandHorizontally(expandFrom = Alignment.End)`, `exit = fadeOut(tween(180)) + shrinkHorizontally(shrinkTowards = Alignment.End)`) with `Modifier.matchParentSize()` and `Surface(color = colorScheme.surface, tonalElevation = 2.dp)`:
    - Because the outer `Box` is locked to `Modifier.height(68.dp)` and the search overlay uses `Modifier.matchParentSize()`, activating or dismissing search **never resizes the toolbar**.
    - Leading back button (`Icons.AutoMirrored.Filled.ArrowBack`) to exit search and reset filters.

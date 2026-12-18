@@ -2796,6 +2796,7 @@ private fun GalleryTopBar(
     onNavigateBack = if (canNavigateBack) onBack else null,
     backContentDescription = "Back",
     backButtonTestTag = "gallery_back_button",
+    showSettingsAction = true,
     titleTestTag = "gallery_header_title",
     subtextTestTag = "gallery_header_subtitle",
     searchState = ToolboxTopBarSearchState(

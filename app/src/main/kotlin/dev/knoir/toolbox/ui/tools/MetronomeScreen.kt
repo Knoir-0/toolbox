@@ -408,13 +408,17 @@ fun MetronomeScreen(modifier: Modifier = Modifier) {
     }
   }
 
-  Column(
+  Box(
     modifier = modifier
       .fillMaxSize()
-      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
-      .padding(horizontal = 16.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background),
   ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 16.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
     MetronomeContent(
       bpm = bpm,
       onBpmChange = { bpm = it.coerceIn(30, 240) },
@@ -464,6 +468,13 @@ fun MetronomeScreen(modifier: Modifier = Modifier) {
           }
         }
       },
+    )
+    }
+
+    ToolboxCornerSettingsButton(
+      modifier = Modifier
+        .align(Alignment.TopEnd)
+        .padding(top = 10.dp, end = 12.dp),
     )
   }
 }

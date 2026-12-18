@@ -631,11 +631,22 @@ fun GoodScreen(
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         currentMessage = repository.refreshMessage(random)
       }
-      .padding(horizontal = 32.dp, vertical = 24.dp)
       .testTag("good_screen"),
     contentAlignment = Alignment.Center,
   ) {
-    AnimatedContent(
+    ToolboxCornerSettingsButton(
+      modifier = Modifier
+        .align(Alignment.TopEnd)
+        .padding(top = 12.dp, end = 12.dp),
+    )
+
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 32.dp, vertical = 24.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      AnimatedContent(
       targetState = currentMessage,
       transitionSpec = {
         (fadeIn(tween(220)) + scaleIn(initialScale = 0.94f, animationSpec = tween(220)))
@@ -651,6 +662,7 @@ fun GoodScreen(
         textAlign = TextAlign.Center,
         modifier = Modifier.testTag("good_message_text"),
       )
+    }
     }
 
     TextButton(

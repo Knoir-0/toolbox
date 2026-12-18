@@ -155,6 +155,11 @@ import dev.knoir.toolbox.ui.tools.RulerScreen
 import dev.knoir.toolbox.ui.tools.ScreenRecorderScreen
 import dev.knoir.toolbox.ui.tools.SearchScreen
 import dev.knoir.toolbox.ui.tools.SettingsScreen
+import dev.knoir.toolbox.ui.tools.LocalOpenToolboxSettings
+import dev.knoir.toolbox.ui.tools.LocalToolboxSettingsController
+import dev.knoir.toolbox.ui.tools.ToolboxSettingsController
+import dev.knoir.toolbox.ui.tools.ToolboxUnifiedSettingsScreen
+import dev.knoir.toolbox.ui.tools.UnifiedSettingsTab
 import dev.knoir.toolbox.ui.tools.StarsScreen
 import dev.knoir.toolbox.ui.tools.TerminalScreen
 import dev.knoir.toolbox.ui.tools.TodoListScreen
@@ -481,9 +486,9 @@ private fun MainScreenContent(
       if (initialDirectory != null) {
         Tool.FILES
       } else {
-        lastOpenedTool
-          ?: toolOrder.firstOrNull { it !in hiddenTools }
-          ?: Tool.SETTINGS
+        lastOpenedTool?.takeIf { it != Tool.SETTINGS }
+          ?: toolOrder.firstOrNull { it !in hiddenTools && it != Tool.SETTINGS }
+          ?: Tool.CALCULATOR
       }
     }
 
@@ -548,7 +553,7 @@ fun ToolboxScaffold(
   }
 
   val visibleTools = remember(allOrderedTools, hiddenTools) {
-    allOrderedTools.filter { it !in hiddenTools || it == Tool.SETTINGS }
+    allOrderedTools.filter { it !in hiddenTools && it != Tool.SETTINGS }
   }
 
   val displayTools = remember(visibleTools, toolSorting, toolSortOrder, toolUsageCounts) {
@@ -596,15 +601,18 @@ fun ToolboxScaffold(
   }
 
   val currentToolBackgroundColor = toolBackgroundColor(selectedTool)
+  val settingsController = remember { ToolboxSettingsController() }
 
   SyncToolScreenOrientation(
-    tool = selectedTool,
+    tool = if (settingsController.isOpen) Tool.SETTINGS else selectedTool,
     enabled = displayRotationOverride == null,
   )
 
   CompositionLocalProvider(
     LocalBackgroundTexture provides backgroundTexture,
     LocalHexagonIconButtons provides hexagonIconButtons,
+    LocalToolboxSettingsController provides settingsController,
+    LocalOpenToolboxSettings provides { settingsController.open(selectedTool) },
   ) {
   BoxWithConstraints(
     modifier = modifier
@@ -713,7 +721,11 @@ fun ToolboxScaffold(
             navigateToLinkedTool(Tool.CALCULATOR, ToolLinkPayload.Calculation(value))
           },
           onSelectTool = { tool ->
-            navigateToLinkedTool(tool, null)
+            if (tool == Tool.SETTINGS) {
+              settingsController.open(selectedTool, initialTabIndex = 1)
+            } else {
+              navigateToLinkedTool(tool, null)
+            }
             if (sheetValue == SheetValue.Expanded) {
               sheetValue = SheetValue.PartiallyExpanded
             }
@@ -855,6 +867,37 @@ fun ToolboxScaffold(
           isDraggingTool = dragging
         },
       )
+    }
+
+    if (settingsController.isOpen) {
+      val settingsTool = settingsController.activeTool ?: selectedTool
+      val initialTab = if (settingsController.initialTab == 1) {
+        UnifiedSettingsTab.GLOBAL
+      } else {
+        UnifiedSettingsTab.TOOL
+      }
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .zIndex(100f)
+          .toolboxScreenBackground(MaterialTheme.colorScheme.background, texture = backgroundTexture)
+          .statusBarsPadding()
+          .navigationBarsPadding(),
+      ) {
+        ToolboxUnifiedSettingsScreen(
+          tool = settingsTool,
+          onDismiss = { settingsController.close() },
+          initialTab = initialTab,
+          toolSettingsContent = settingsController.getToolSettingsContent(settingsTool),
+          preferencesRepository = preferencesRepository ?: rememberNavigationPreferencesRepository(),
+          onSelectTool = { target ->
+            settingsController.close()
+            if (target != Tool.SETTINGS) {
+              onSelectTool(target)
+            }
+          },
+        )
+      }
     }
   }
   }

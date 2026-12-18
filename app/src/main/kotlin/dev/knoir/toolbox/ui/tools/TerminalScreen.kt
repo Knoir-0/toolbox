@@ -123,6 +123,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.knoir.toolbox.ui.main.Tool
 import dev.knoir.toolbox.ui.theme.Button
 import dev.knoir.toolbox.ui.theme.CircleShape
 import dev.knoir.toolbox.ui.theme.FilledTonalButton
@@ -196,6 +197,55 @@ fun TerminalScreen(
   // Full-screen drill-down & dialog states
   var showAdbSetupScreen by rememberSaveable { mutableStateOf(false) }
   var showFontSizeDialog by rememberSaveable { mutableStateOf(false) }
+  val hasUnifiedSettingsHost = LocalOpenToolboxSettings.current != null
+
+  RegisterToolSettings(Tool.TERMINAL) {
+    Card(
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("terminal_tool_settings_card"),
+      shape = RoundedCornerShape(14.dp),
+      colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+      ),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Terminal Font Size",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = "${fontSizeSp.toInt()} sp",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+        SlimDotSlider(
+          value = fontSizeSp.coerceIn(10f, 22f),
+          onValueChange = { controller.setFontSizeSp(it) },
+          valueRange = 10f..22f,
+          steps = 11,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("terminal_settings_font_size_slider"),
+        )
+      }
+    }
+  }
   var showAddCustomCommandScreen by rememberSaveable { mutableStateOf(false) }
 
   val listState = rememberLazyListState()
@@ -378,22 +428,24 @@ fun TerminalScreen(
           )
         }
 
-        // Font size adjustment action button
-        IconButton(
-          onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            showFontSizeDialog = true
-          },
-          modifier = Modifier
-            .size(36.dp)
-            .testTag("action_terminal_font_size"),
-        ) {
-          Icon(
-            imageVector = Icons.Default.FormatSize,
-            contentDescription = "Terminal Font Size",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-          )
+        // Font size adjustment action button (moved into Terminal Settings when unified Settings host is active)
+        if (!hasUnifiedSettingsHost) {
+          IconButton(
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              showFontSizeDialog = true
+            },
+            modifier = Modifier
+              .size(36.dp)
+              .testTag("action_terminal_font_size"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.FormatSize,
+              contentDescription = "Terminal Font Size",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(20.dp),
+            )
+          }
         }
 
         // Copy full transcript button

@@ -168,6 +168,7 @@ import androidx.compose.material3.SliderDefaults
 import dev.knoir.toolbox.ui.theme.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import dev.knoir.toolbox.ui.main.Tool
 import androidx.compose.material3.Text
 import dev.knoir.toolbox.ui.theme.TextButton
 import androidx.compose.runtime.Composable
@@ -1062,6 +1063,127 @@ fun CameraScreen(
   var showCreateCodeDialog by rememberSaveable { mutableStateOf(false) }
   var scannedCodeToInspect by remember { mutableStateOf<CameraScannedCode?>(null) }
   var directoryForGallery by remember { mutableStateOf<File?>(null) }
+  val openToolboxSettings = LocalOpenToolboxSettings.current
+
+  RegisterToolSettings(Tool.CAMERA) {
+    Card(
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("camera_tool_settings_card"),
+      shape = RoundedCornerShape(14.dp),
+      colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+      ),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        Text(
+          text = "Capture & Output",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Photo Format",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            CameraPhotoFormat.entries.forEach { fmt ->
+              ToolboxPillNavigationItem(
+                selected = photoFormat == fmt,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  updatePhotoFormat(fmt)
+                  refreshTrigger++
+                },
+                label = fmt.displayName,
+              )
+            }
+          }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Grid Overlay",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+          ) {
+            CameraGridOverlay.entries.forEach { overlay ->
+              ToolboxPillNavigationItem(
+                selected = gridOverlay == overlay,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  updateGridOverlay(overlay)
+                },
+                label = overlay.displayName,
+              )
+            }
+          }
+        }
+
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Mirror Front Camera",
+              style = MaterialTheme.typography.bodyLarge,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Save selfies as previewed",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = mirrorFrontCamera,
+            onCheckedChange = { enabled ->
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              updateMirrorFrontCamera(enabled)
+              refreshTrigger++
+            },
+          )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = "Save Folder",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = directoryDisplayPath,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+      }
+    }
+  }
 
   // Live autofocus hex color sampling and transformed analysis frame capture.
   // Prefers the background Camera2 ImageReader (YUV_420_888) bitmap so the main UI/vsync thread
@@ -2550,7 +2672,13 @@ fun CameraScreen(
 
             // Camera Settings Button
             IconButton(
-              onClick = { showFolderSettingsDialog = true },
+              onClick = {
+                if (openToolboxSettings != null) {
+                  openToolboxSettings()
+                } else {
+                  showFolderSettingsDialog = true
+                }
+              },
               enabled = !isRecordingVideo,
               modifier = Modifier.testTag("camera_settings_button"),
             ) {

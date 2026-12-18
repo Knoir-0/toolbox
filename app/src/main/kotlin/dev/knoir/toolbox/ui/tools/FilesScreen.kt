@@ -2238,6 +2238,7 @@ private fun FilesHeader(
     onNavigateBack = if (canNavigateUp) onNavigateUp else null,
     backContentDescription = "Up",
     backButtonTestTag = "action_navigate_up",
+    showSettingsAction = true,
     searchState = ToolboxTopBarSearchState(
       isActive = isSearchActive,
       query = searchQuery,

@@ -157,6 +157,11 @@ import dev.knoir.toolbox.ui.tools.RulerScreen
 import dev.knoir.toolbox.ui.tools.ScreenRecorderScreen
 import dev.knoir.toolbox.ui.tools.SearchScreen
 import dev.knoir.toolbox.ui.tools.SettingsScreen
+import dev.knoir.toolbox.ui.tools.LocalOpenToolboxSettings
+import dev.knoir.toolbox.ui.tools.LocalToolboxSettingsController
+import dev.knoir.toolbox.ui.tools.ToolboxSettingsController
+import dev.knoir.toolbox.ui.tools.ToolboxUnifiedSettingsScreen
+import dev.knoir.toolbox.ui.tools.UnifiedSettingsTab
 import dev.knoir.toolbox.ui.tools.StarsScreen
 import dev.knoir.toolbox.ui.tools.TerminalScreen
 import dev.knoir.toolbox.ui.tools.TicTacToeScreen
@@ -241,7 +246,17 @@ fun StandaloneToolScreen(
 
   val bgColor = toolBackgroundColor(tool)
   val backgroundTexture by preferencesRepository.backgroundTextureFlow.collectAsState()
-  CompositionLocalProvider(LocalBackgroundTexture provides backgroundTexture) {
+  val settingsController = remember { ToolboxSettingsController() }
+  val openSettingsCallback: (() -> Unit)? = if (tool != Tool.SETTINGS) {
+    { settingsController.open(tool) }
+  } else {
+    null
+  }
+  CompositionLocalProvider(
+    LocalBackgroundTexture provides backgroundTexture,
+    LocalToolboxSettingsController provides settingsController,
+    LocalOpenToolboxSettings provides openSettingsCallback,
+  ) {
     Box(
       modifier = modifier
         .fillMaxSize()
@@ -281,11 +296,44 @@ fun StandaloneToolScreen(
           }
         },
         onSelectTool = { targetTool ->
-          launchStandaloneTarget(targetTool)
+          if (targetTool == Tool.SETTINGS && tool != Tool.SETTINGS) {
+            settingsController.open(tool, initialTabIndex = 1)
+          } else {
+            launchStandaloneTarget(targetTool)
+          }
         },
         preferencesRepository = preferencesRepository,
         modifier = Modifier.testTag("standalone_tool_screen_${tool.name}"),
       )
+
+      if (settingsController.isOpen && tool != Tool.SETTINGS) {
+        val settingsTool = settingsController.activeTool ?: tool
+        val initialTab = if (settingsController.initialTab == 1) {
+          UnifiedSettingsTab.GLOBAL
+        } else {
+          UnifiedSettingsTab.TOOL
+        }
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .zIndex(100f)
+            .toolboxScreenBackground(MaterialTheme.colorScheme.background, texture = backgroundTexture),
+        ) {
+          ToolboxUnifiedSettingsScreen(
+            tool = settingsTool,
+            onDismiss = { settingsController.close() },
+            initialTab = initialTab,
+            toolSettingsContent = settingsController.getToolSettingsContent(settingsTool),
+            preferencesRepository = preferencesRepository,
+            onSelectTool = { targetTool ->
+              settingsController.close()
+              if (targetTool != Tool.SETTINGS) {
+                launchStandaloneTarget(targetTool)
+              }
+            },
+          )
+        }
+      }
     }
   }
 }

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import dev.knoir.toolbox.ui.theme.FilterChip
@@ -61,14 +62,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import dev.knoir.toolbox.ui.main.Tool
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,6 +116,111 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+
+/**
+ * Shared controller for the unified two-tab Settings overlay (Tool Settings + Global Settings).
+ *
+ * Individual tool screens can register tool-specific settings sections via [RegisterToolSettings],
+ * and any toolbar or corner gear button opens the overlay via [LocalOpenToolboxSettings].
+ */
+class ToolboxSettingsController {
+  var isOpen by mutableStateOf(false)
+    private set
+
+  var activeTool by mutableStateOf<Tool?>(null)
+    private set
+
+  var initialTab by mutableIntStateOf(0)
+    private set
+
+  private val registeredToolSettings = mutableStateMapOf<Tool, @Composable () -> Unit>()
+
+  fun open(tool: Tool, initialTabIndex: Int = 0) {
+    activeTool = tool
+    initialTab = initialTabIndex.coerceIn(0, 1)
+    isOpen = true
+  }
+
+  fun close() {
+    isOpen = false
+  }
+
+  fun registerToolSettings(tool: Tool, content: @Composable () -> Unit) {
+    registeredToolSettings[tool] = content
+  }
+
+  fun unregisterToolSettings(tool: Tool, content: @Composable () -> Unit) {
+    if (registeredToolSettings[tool] === content) {
+      registeredToolSettings.remove(tool)
+    }
+  }
+
+  fun getToolSettingsContent(tool: Tool): (@Composable () -> Unit)? = registeredToolSettings[tool]
+}
+
+val LocalToolboxSettingsController = compositionLocalOf<ToolboxSettingsController?> { null }
+val LocalOpenToolboxSettings = compositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * Registers tool-specific settings UI to be shown in the Tool Settings tab of the unified
+ * Settings view whenever [tool] is active. Automatically unregisters when [tool] leaves composition.
+ */
+@Composable
+fun RegisterToolSettings(
+  tool: Tool,
+  content: @Composable () -> Unit,
+) {
+  val controller = LocalToolboxSettingsController.current ?: return
+  val latestContent by rememberUpdatedState(content)
+  val stableContent: @Composable () -> Unit = remember(tool) {
+    { latestContent() }
+  }
+  DisposableEffect(controller, tool, stableContent) {
+    controller.registerToolSettings(tool, stableContent)
+    onDispose {
+      controller.unregisterToolSettings(tool, stableContent)
+    }
+  }
+}
+
+/**
+ * Compact top-right corner Settings button for full-canvas tools that intentionally omit
+ * [ToolboxTopBar] (e.g. Ruler, Metronome, Good, root Colors, Gamepad).
+ */
+@Composable
+fun ToolboxCornerSettingsButton(
+  modifier: Modifier = Modifier,
+  containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+  iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+  contentDescription: String = "Settings",
+  testTag: String = "action_open_toolbox_settings",
+  onClick: (() -> Unit)? = null,
+) {
+  val openSettings = onClick ?: LocalOpenToolboxSettings.current ?: return
+  val haptic = LocalHapticFeedback.current
+  Surface(
+    onClick = {
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+      openSettings()
+    },
+    shape = CircleShape,
+    color = containerColor,
+    tonalElevation = 2.dp,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    modifier = modifier
+      .size(36.dp)
+      .testTag(testTag),
+  ) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+      Icon(
+        imageVector = Icons.Default.Settings,
+        contentDescription = contentDescription,
+        tint = iconTint,
+        modifier = Modifier.size(18.dp),
+      )
+    }
+  }
+}
 
 /**
  * Configuration state for the integrated expanding search bar inside [ToolboxTopBar].
@@ -182,10 +292,14 @@ fun ToolboxTopBar(
   subtextTestTag: String? = null,
   searchState: ToolboxTopBarSearchState? = null,
   selectionState: ToolboxTopBarSelectionState? = null,
+  showSettingsAction: Boolean = onNavigateBack == null,
+  onOpenSettings: (() -> Unit)? = null,
   actions: @Composable RowScope.() -> Unit = {},
 ) {
   val focusRequester = remember { FocusRequester() }
   val keyboardController = LocalSoftwareKeyboardController.current
+  val haptic = LocalHapticFeedback.current
+  val resolvedOpenSettings = onOpenSettings ?: LocalOpenToolboxSettings.current
   val isSearchActive = searchState?.isActive == true
   val isSelectionMode = selectionState != null
 
@@ -301,12 +415,34 @@ fun ToolboxTopBar(
               if (searchState != null) {
                 IconButton(
                   onClick = searchState.onOpenSearch,
-                  modifier = Modifier.testTag(searchState.toggleButtonTestTag),
+                  modifier = Modifier
+                    .size(36.dp)
+                    .testTag(searchState.toggleButtonTestTag),
                 ) {
                   Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = searchState.searchContentDescription,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                  )
+                }
+              }
+
+              if (showSettingsAction && resolvedOpenSettings != null) {
+                IconButton(
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    resolvedOpenSettings()
+                  },
+                  modifier = Modifier
+                    .size(36.dp)
+                    .testTag("action_open_toolbox_settings"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
                   )
                 }
               }

@@ -406,6 +406,12 @@ fun RulerScreen(
     )
 
     // 2. Center Floating HUD (inset away from all 4 screen edges so edge scales stay unobstructed)
+    ToolboxCornerSettingsButton(
+      modifier = Modifier
+        .align(Alignment.TopEnd)
+        .padding(top = 12.dp, end = 12.dp),
+    )
+
     if (isHudMinimized) {
       MinimizedRulerHudPill(
         primaryUnit = primaryUnit,

@@ -801,6 +801,7 @@ private fun DocumentViewerTopBar(
     onNavigateBack = onNavigateBack,
     backButtonTestTag = "action_navigate_back",
     additionalBackButtonTestTag = "pdf_back_button",
+    showSettingsAction = onNavigateBack == null && !hasDocument,
     actions = {
       if (hasDocument) {
         IconButton(
