@@ -99,12 +99,13 @@ enum class AppPermission(
       "android.permission.READ_EXTERNAL_STORAGE",
       "android.permission.WRITE_EXTERNAL_STORAGE",
     ),
-    description = "Browse and manage all device files in the Files tool, and unlock the /Download folder in Gallery, Audio Recorder, and Music Player",
+    description = "Browse and manage all device files in Files, start Terminal in shared storage, and unlock /Download in Gallery, Audio Recorder, and Music Player",
     toolsUsingPermission = listOf(
       Tool.FILES,
       Tool.GALLERY,
       Tool.AUDIO_RECORDER,
       Tool.MUSIC,
+      Tool.TERMINAL,
     ),
   ),
   BLUETOOTH(

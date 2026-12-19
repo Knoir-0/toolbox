@@ -1572,7 +1572,10 @@ class TerminalController(
 
   private val defaultHomeDirectory: String = run {
     val externalRoot = runCatching {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+      val storageAllowed = dev.knoir.toolbox.ui.main.NavigationPreferencesBridge.isPermissionGranted(
+        dev.knoir.toolbox.ui.main.AppPermission.STORAGE,
+      )
+      if (storageAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
         Environment.getExternalStorageDirectory()?.absolutePath
       } else {
         null

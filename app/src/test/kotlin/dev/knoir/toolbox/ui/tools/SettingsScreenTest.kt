@@ -801,6 +801,7 @@ class SettingsScreenTest {
         Tool.GALLERY,
         Tool.AUDIO_RECORDER,
         Tool.MUSIC,
+        Tool.TERMINAL,
       ),
       dev.knoir.toolbox.ui.main.AppPermission.STORAGE.toolsUsingPermission,
     )

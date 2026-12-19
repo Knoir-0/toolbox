@@ -274,12 +274,20 @@ fun openAppPermissionSystemSettings(context: Context, permission: AppPermission)
       }
       AppPermission.STORAGE -> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-          val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+          val perAppIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
           }
-          context.startActivity(intent)
-          return
+          try {
+            context.startActivity(perAppIntent)
+            return
+          } catch (_: Throwable) {
+            val allAppsIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(allAppsIntent)
+            return
+          }
         }
       }
       AppPermission.SCHEDULE_EXACT_ALARM -> {

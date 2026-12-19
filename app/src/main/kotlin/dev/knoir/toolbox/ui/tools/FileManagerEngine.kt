@@ -1370,7 +1370,7 @@ object FileManagerEngine {
         hasRead && hasWrite
       }
     } catch (_: Throwable) {
-      true
+      false
     }
   }
 
