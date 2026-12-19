@@ -226,9 +226,29 @@ fun ImageEditorScreen(
     }
   }
 
-  BackHandler(enabled = onNavigateBack != null) {
+  fun closeImage() {
+    currentBitmap = null
+    originalBitmap = null
+    originalMetadata = ImageMetadata()
+    currentMetadata = ImageMetadata()
+    draftMetadata = ImageMetadata()
+    sourceFile = null
+    sourceFileName = "image.png"
+    history.clear()
+    historyVersion++
+  }
+
+  fun navigateBackAfterSaveOrClose() {
+    if (onNavigateBack != null) {
+      onNavigateBack()
+    } else {
+      closeImage()
+    }
+  }
+
+  BackHandler(enabled = onNavigateBack != null || currentBitmap != null) {
     performActionWithDiscardCheck {
-      onNavigateBack?.invoke()
+      navigateBackAfterSaveOrClose()
     }
   }
 
@@ -368,19 +388,6 @@ fun ImageEditorScreen(
           }
         }
       },
-      onCloseImage = {
-        performActionWithDiscardCheck {
-          currentBitmap = null
-          originalBitmap = null
-          originalMetadata = ImageMetadata()
-          currentMetadata = ImageMetadata()
-          draftMetadata = ImageMetadata()
-          sourceFile = null
-          sourceFileName = "image.png"
-          history.clear()
-          historyVersion++
-        }
-      },
       onSave = {
         currentBitmap?.let { current ->
           // Auto-commit the active mode's unapplied edits (crop/rotate/tilt/adjust/draw)
@@ -401,6 +408,7 @@ fun ImageEditorScreen(
             sourceFileName = savedFile.name
             Toast.makeText(context, "Saved ${savedFile.name}", Toast.LENGTH_SHORT).show()
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            navigateBackAfterSaveOrClose()
           } else {
             val uri = saveBitmapToGallery(
               context = context,
@@ -415,15 +423,18 @@ fun ImageEditorScreen(
             } else {
               Toast.makeText(context, "Saved image to storage", Toast.LENGTH_SHORT).show()
             }
+            navigateBackAfterSaveOrClose()
           }
         }
       },
-      onNavigateBack = onNavigateBack?.let { navBack ->
+      onNavigateBack = if (onNavigateBack != null || currentBitmap != null) {
         {
           performActionWithDiscardCheck {
-            navBack()
+            navigateBackAfterSaveOrClose()
           }
         }
+      } else {
+        null
       },
     )
 
@@ -431,21 +442,6 @@ fun ImageEditorScreen(
       // First View: Simple + icon with text "tap to open file"
       OpenFileInitialView(
         onOpenFile = { filePickerLauncher.launch("image/*") },
-        onUseSample = {
-          val sampleFile = FileManagerEngine.getOrCreateSampleImageFile(context)
-          val sample = decodeBitmapFromFile(sampleFile) ?: BitmapOperations.createSampleBitmap()
-          val sampleMeta = ImageMetadataOperations.readImageMetadata(sampleFile)
-          originalBitmap = sample
-          currentBitmap = sample
-          originalMetadata = sampleMeta
-          currentMetadata = sampleMeta
-          draftMetadata = sampleMeta
-          sourceFile = sampleFile
-          sourceFileName = sampleFile.name
-          history.clear()
-          historyVersion++
-          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        },
         modifier = Modifier.weight(1f),
       )
     } else {
@@ -496,7 +492,6 @@ private fun ImageEditorTopBar(
   canRedo: Boolean,
   onUndo: () -> Unit,
   onRedo: () -> Unit,
-  onCloseImage: () -> Unit,
   onSave: () -> Unit,
   onNavigateBack: (() -> Unit)? = null,
 ) {
@@ -538,18 +533,6 @@ private fun ImageEditorTopBar(
             modifier = Modifier.size(20.dp),
           )
         }
-        IconButton(
-          onClick = onCloseImage,
-          modifier = Modifier
-            .size(36.dp)
-            .testTag("editor_close_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Default.Close,
-            contentDescription = "Close image",
-            modifier = Modifier.size(20.dp),
-          )
-        }
         Spacer(modifier = Modifier.width(4.dp))
         FilledIconButton(
           onClick = onSave,
@@ -571,16 +554,12 @@ private fun ImageEditorTopBar(
 
 /**
  * The initial view displayed before a media file is opened:
- * simply a + icon with the text "tap to open file" and a bottom sample button.
+ * simply a + icon with the text "tap to open file".
  */
 @Composable
 fun OpenFileInitialView(
   onOpenFile: () -> Unit,
-  onUseSample: () -> Unit,
   modifier: Modifier = Modifier,
-  sampleButtonText: String = "or try sample image",
-  sampleButtonIcon: ImageVector = Icons.Default.Image,
-  sampleButtonTestTag: String = "open_sample_image_button",
   openButtonTestTag: String = "open_file_button",
   isLoading: Boolean = false,
 ) {
@@ -629,24 +608,6 @@ fun OpenFileInitialView(
         textAlign = TextAlign.Center,
         modifier = Modifier.testTag("tap_to_open_file_text"),
       )
-    }
-
-    // Convenient sample option for testing without requiring local files
-    TextButton(
-      onClick = onUseSample,
-      enabled = !isLoading,
-      modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .padding(bottom = 16.dp)
-        .testTag(sampleButtonTestTag),
-    ) {
-      Icon(
-        imageVector = sampleButtonIcon,
-        contentDescription = null,
-        modifier = Modifier.size(18.dp),
-      )
-      Spacer(modifier = Modifier.width(6.dp))
-      Text(sampleButtonText)
     }
   }
 }
@@ -2865,7 +2826,6 @@ fun OpenFileInitialViewPreview() {
   ToolboxTheme {
     OpenFileInitialView(
       onOpenFile = {},
-      onUseSample = {},
     )
   }
 }

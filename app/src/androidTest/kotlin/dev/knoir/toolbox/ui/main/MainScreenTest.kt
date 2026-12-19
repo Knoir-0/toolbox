@@ -1832,18 +1832,13 @@ class MainScreenTest {
       assertEquals(filesScreenBounds.height, shortModalBounds.height, 2f)
       assertTrue(saveBoundsShort.bottom <= inputBoundsShort.top)
 
-      // Edit text and save via the top toolbar Save button
+      // Edit text and save via the top toolbar Save button -> saves and returns to FilesScreen
       inputNode.performTextReplacement("Updated short line")
       composeTestRule.waitForIdle()
       saveButtonNode.assertIsEnabled()
       saveButtonNode.performClick()
       composeTestRule.waitForIdle()
       assertEquals("Updated short line", shortFile.readText())
-      saveButtonNode.assertIsNotEnabled()
-
-      // Close full-screen editor and return to FilesScreen
-      composeTestRule.onNodeWithTag("text_editor_close_button").performClick()
-      composeTestRule.waitForIdle()
       modalNode.assertDoesNotExist()
       composeTestRule.onNodeWithTag("files_screen").assertIsDisplayed()
 

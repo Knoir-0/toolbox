@@ -49,6 +49,7 @@ val DEFAULT_HIDDEN_TOOLS: Set<Tool> = setOf(
   Tool.ELEMENTS,
   Tool.FILE_CONVERTER,
   Tool.PDF_VIEWER,
+  Tool.TEXT_EDITOR,
   Tool.ARCHIVE,
   Tool.IMAGE,
   Tool.IMAGE_EDITOR,

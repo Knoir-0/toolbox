@@ -1567,4 +1567,21 @@ class GalleryEngineTest {
     assertFalse(GalleryEngine.shouldSkipVisualTaggingForPhoto(streetPhoto, "STOP"))
     assertFalse(GalleryEngine.shouldSkipVisualTaggingForPhoto(streetPhoto, ""))
   }
+
+  @Test
+  fun thumbnailSizeBuckets_scaleDownWithColumnCountAndNormalizeIntoDiscreteBuckets() {
+    val size2Col = GalleryEngine.recommendedThumbnailSizePx(2)
+    val size3Col = GalleryEngine.recommendedThumbnailSizePx(3)
+    val size4Col = GalleryEngine.recommendedThumbnailSizePx(4)
+    val size5Col = GalleryEngine.recommendedThumbnailSizePx(5)
+    assertTrue(size2Col > size3Col)
+    assertTrue(size3Col > size4Col)
+    assertTrue(size4Col > size5Col)
+
+    assertEquals(220, GalleryEngine.normalizeThumbnailSizePx(160))
+    assertEquals(220, GalleryEngine.normalizeThumbnailSizePx(200))
+    assertEquals(360, GalleryEngine.normalizeThumbnailSizePx(320))
+    assertEquals(512, GalleryEngine.normalizeThumbnailSizePx(400))
+    assertEquals(1024, GalleryEngine.normalizeThumbnailSizePx(2048))
+  }
 }

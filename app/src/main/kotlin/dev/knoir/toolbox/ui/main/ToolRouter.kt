@@ -477,6 +477,11 @@ fun ToolContentView(
         initialDirectory = effectiveDirectory,
         modifier = Modifier.padding(bottom = bottomPadding),
       )
+      Tool.TEXT_EDITOR -> dev.knoir.toolbox.ui.tools.TextEditorScreen(
+        initialFile = initialFile?.takeIf { it.isFile },
+        initialDirectory = effectiveDirectory,
+        modifier = Modifier.padding(bottom = bottomPadding),
+      )
       Tool.SCREEN_RECORDER -> ScreenRecorderScreen(
         initialDirectory = effectiveDirectory,
         onOpenVideoEditor = { preferencesRepository?.incrementToolUsage(Tool.VIDEO_EDITOR) },

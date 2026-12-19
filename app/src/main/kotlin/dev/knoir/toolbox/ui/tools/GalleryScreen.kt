@@ -330,7 +330,10 @@ fun GalleryScreen(
 
   val prefs = remember(context, isInspection) {
     if (isInspection) null
-    else context.getSharedPreferences(GALLERY_PREFS_NAME, Context.MODE_PRIVATE)
+    else {
+      GalleryEngine.configureThumbnailDiskCache(File(context.cacheDir, "gallery_thumbs"))
+      context.getSharedPreferences(GALLERY_PREFS_NAME, Context.MODE_PRIVATE)
+    }
   }
 
   val effectiveRootDir = remember(rootDirectory, isInspection) {
@@ -715,6 +718,16 @@ fun GalleryScreen(
   }
   val currentAlbum: GalleryAlbum? = albumStack.lastOrNull()
   val currentFolderKey = currentAlbum?.path ?: GALLERY_ROOT_FOLDER_KEY
+  val savedScrollPositions = remember { HashMap<String, Pair<Int, Int>>() }
+  fun albumScrollScopeKey(stack: List<GalleryAlbum>): String =
+    "album:${stack.joinToString(separator = " -> ") { it.path }}"
+  fun openAlbum(album: GalleryAlbum) {
+    val nextScopeKey = albumScrollScopeKey(albumStack + album)
+    savedScrollPositions.remove("$nextScopeKey:${GalleryViewMode.TILE.name}")
+    savedScrollPositions.remove("$nextScopeKey:${GalleryViewMode.LIST.name}")
+    isFabExpanded = false
+    albumStack.add(album)
+  }
 
   var isSortGroupSavedForFolder by remember(currentFolderKey) {
     mutableStateOf(
@@ -1161,9 +1174,12 @@ fun GalleryScreen(
     }
   }
 
+  val albumContentsCache = remember(refreshTrigger) { HashMap<String, AlbumContents>() }
   val currentAlbumContents = remember(currentAlbum, refreshTrigger) {
     currentAlbum?.let { album ->
-      GalleryEngine.loadAlbumContents(album)
+      albumContentsCache.getOrPut(album.path) {
+        GalleryEngine.loadAlbumContents(album)
+      }
     }
   }
 
@@ -1189,25 +1205,53 @@ fun GalleryScreen(
     (rootAlbumViewPhotos + activePhotosList).distinctBy { it.path }
   }
 
-  val allScopePhotos: List<GalleryPhoto> = remember(currentAlbum, selectedDefaultFolder, activeRootContents, currentAlbumContents, rootAlbumViewPhotos, refreshTrigger) {
+  var nestedAlbumScopePhotos by remember(currentAlbum?.path, currentAlbumContents, refreshTrigger) {
+    mutableStateOf(currentAlbumContents?.photos.orEmpty())
+  }
+  LaunchedEffect(currentAlbum?.path, currentAlbumContents, refreshTrigger) {
+    val album = currentAlbum ?: return@LaunchedEffect
+    val contents = currentAlbumContents ?: return@LaunchedEffect
+    if (contents.nestedAlbums.isEmpty()) {
+      nestedAlbumScopePhotos = contents.photos
+    } else {
+      val collected = withContext(Dispatchers.IO) {
+        val subtreeFiles = GalleryEngine.collectMediaFiles(listOf(album), emptyList())
+        subtreeFiles.map { file ->
+          GalleryPhoto(
+            file = file,
+            name = file.name,
+            path = file.absolutePath,
+            sizeBytes = file.length(),
+            lastModifiedMs = file.lastModified(),
+            extension = file.extension.lowercase(Locale.ROOT),
+          )
+        }
+      }
+      nestedAlbumScopePhotos = collected
+    }
+  }
+
+  val allScopePhotos: List<GalleryPhoto> = remember(
+    currentAlbum,
+    selectedDefaultFolder,
+    activeRootContents,
+    currentAlbumContents,
+    nestedAlbumScopePhotos,
+    rootAlbumViewPhotos,
+    refreshTrigger,
+  ) {
     if (currentAlbum == null && selectedDefaultFolder.isNullOrBlank()) {
       rootAlbumViewPhotos
     } else if (currentAlbum == null) {
       GalleryEngine.collectAllGalleryPhotos(activeRootContents)
+    } else if (currentAlbumContents?.nestedAlbums.isNullOrEmpty()) {
+      currentAlbumContents?.photos.orEmpty()
     } else {
-      val subtreeFiles = GalleryEngine.collectMediaFiles(listOf(currentAlbum), emptyList())
-      subtreeFiles.map { file ->
-        GalleryPhoto(
-          file = file,
-          name = file.name,
-          path = file.absolutePath,
-          sizeBytes = file.length(),
-          lastModifiedMs = file.lastModified(),
-          extension = file.extension.lowercase(Locale.ROOT),
-        )
-      }
+      nestedAlbumScopePhotos
     }
   }
+
+  var isGalleryScrolling by remember { mutableStateOf(false) }
 
   var selectedPhotoForViewer by remember(initialPhotoFile?.absolutePath) {
     mutableStateOf(
@@ -1241,6 +1285,7 @@ fun GalleryScreen(
         photos = allGalleryPhotos,
         cacheFile = indexCacheFile,
         context = context,
+        shouldPause = { isGalleryScrolling },
         onProgress = { indexedCount, totalToIndex, snapshot ->
           photoIndexMap = snapshot
           if (totalToIndex > 0 && indexedCount < totalToIndex) {
@@ -1410,10 +1455,15 @@ fun GalleryScreen(
     }
   }
 
-  // Defer album art pre-decoding to a background coroutine on Dispatchers.IO
-  LaunchedEffect(activeAlbums, isInspection) {
+  // Defer album art pre-decoding to a background coroutine on the bounded prefetch pool
+  LaunchedEffect(activeAlbums, albumsPerRow, viewMode, isInspection) {
     if (!isInspection && activeAlbums.isNotEmpty()) {
-      GalleryEngine.prefetchAlbumArt(activeAlbums)
+      val targetThumbPx = if (viewMode == GalleryViewMode.LIST) {
+        160
+      } else {
+        GalleryEngine.recommendedThumbnailSizePx(albumsPerRow)
+      }
+      GalleryEngine.prefetchAlbumArt(activeAlbums, reqSizePx = targetThumbPx)
     }
   }
 
@@ -1518,8 +1568,7 @@ fun GalleryScreen(
     GalleryItemActionDispatcher(
       onOpenAlbum = { album ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        isFabExpanded = false
-        albumStack.add(album)
+        openAlbum(album)
       },
       onArchiveAlbum = { album ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2010,6 +2059,7 @@ fun GalleryScreen(
           pageHasSearchOrTag: Boolean,
           pageSelectedTag: String?,
           pageEmptyFolderName: String,
+          pageScrollScopeKey: String,
           isActivePage: Boolean,
         ) {
           if (pageFolderAwaitingPermission != null) {
@@ -2044,141 +2094,173 @@ fun GalleryScreen(
               )
             }
           } else if (viewMode == GalleryViewMode.TILE) {
-            GalleryTileGridView(
-              albums = pageAlbums,
-              photos = pagePhotos,
-              folderGroups = pageFolderGroups,
-              photoGroups = pagePhotoGroups,
-              collapsedGroupTitles = collapsedGroupTitles,
-              onToggleGroupCollapse = { title ->
-                collapsedGroupTitles = if (title in collapsedGroupTitles) {
-                  collapsedGroupTitles - title
-                } else {
-                  collapsedGroupTitles + title
-                }
-              },
-              albumsPerRow = albumsPerRow,
-              isInsideAlbum = currentAlbum != null && pageFolderGroups.isEmpty(),
-              isSelectionMode = isSelectionMode,
-              selectedAlbumPaths = selectedAlbumPaths,
-              selectedPhotoPaths = selectedPhotoPaths,
-              photoIndexMap = photoIndexMap,
-              matchSnippetsByPath = pageMatchSnippets,
-              isVideoPreviewEnabled = isActivePage && selectedPhotoForViewer == null,
-              videoPreviewScopeKey = "${currentAlbum?.path ?: pageEmptyFolderName}:${groupOption.name}",
-              videoPreviewPlayDurationMs = videoPreviewPlayDurationMs,
-              videoPreviewCyclePauseDurationMs = videoPreviewCyclePauseDurationMs,
-              videoPreviewScrollCooldownMs = videoPreviewScrollCooldownMs,
-              onToggleAlbumSelect = { album -> toggleAlbumSelection(album) },
-              onTogglePhotoSelect = { photo -> togglePhotoSelection(photo) },
-              onAlbumLongClick = { album ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                isFabExpanded = false
-                if (!isSelectionMode) {
-                  isSelectionMode = true
-                  selectedAlbumPaths = setOf(album.path)
-                  selectedPhotoPaths = emptySet()
-                } else {
-                  toggleAlbumSelection(album)
-                }
-              },
-              onPhotoLongClick = { photo ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                isFabExpanded = false
-                if (!isSelectionMode) {
-                  isSelectionMode = true
-                  selectedPhotoPaths = setOf(photo.path)
-                  selectedAlbumPaths = emptySet()
-                } else {
-                  togglePhotoSelection(photo)
-                }
-              },
-              onAlbumClick = { album ->
-                if (isSelectionMode) {
-                  toggleAlbumSelection(album)
-                } else {
+            key(pageScrollScopeKey) {
+              val scrollPositionKey = "$pageScrollScopeKey:${GalleryViewMode.TILE.name}"
+              val initialScroll = savedScrollPositions[scrollPositionKey] ?: (0 to 0)
+              GalleryTileGridView(
+                albums = pageAlbums,
+                photos = pagePhotos,
+                folderGroups = pageFolderGroups,
+                photoGroups = pagePhotoGroups,
+                collapsedGroupTitles = collapsedGroupTitles,
+                onToggleGroupCollapse = { title ->
+                  collapsedGroupTitles = if (title in collapsedGroupTitles) {
+                    collapsedGroupTitles - title
+                  } else {
+                    collapsedGroupTitles + title
+                  }
+                },
+                albumsPerRow = albumsPerRow,
+                isInsideAlbum = currentAlbum != null && pageFolderGroups.isEmpty(),
+                isSelectionMode = isSelectionMode,
+                selectedAlbumPaths = selectedAlbumPaths,
+                selectedPhotoPaths = selectedPhotoPaths,
+                photoIndexMap = photoIndexMap,
+                matchSnippetsByPath = pageMatchSnippets,
+                isVideoPreviewEnabled = isActivePage && selectedPhotoForViewer == null,
+                videoPreviewScopeKey = "${currentAlbum?.path ?: pageEmptyFolderName}:${groupOption.name}",
+                videoPreviewPlayDurationMs = videoPreviewPlayDurationMs,
+                videoPreviewCyclePauseDurationMs = videoPreviewCyclePauseDurationMs,
+                videoPreviewScrollCooldownMs = videoPreviewScrollCooldownMs,
+                initialFirstVisibleItemIndex = initialScroll.first,
+                initialFirstVisibleItemScrollOffset = initialScroll.second,
+                isActivePage = isActivePage,
+                onScrollStateChanged = { scrolling ->
+                  if (isActivePage) {
+                    isGalleryScrolling = scrolling
+                  }
+                },
+                onSaveScrollPosition = { index, offset ->
+                  if (isActivePage) {
+                    savedScrollPositions[scrollPositionKey] = index to offset
+                  }
+                },
+                onToggleAlbumSelect = { album -> toggleAlbumSelection(album) },
+                onTogglePhotoSelect = { photo -> togglePhotoSelection(photo) },
+                onAlbumLongClick = { album ->
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                   isFabExpanded = false
-                  albumStack.add(album)
-                }
-              },
-              onPhotoClick = { photo ->
-                if (isSelectionMode) {
-                  togglePhotoSelection(photo)
-                } else {
-                  selectedPhotoForViewer = photo
-                  onOpenImage?.invoke(photo.file)
-                }
-              },
-              onPhotoEdit = { photo -> openMediaInEditor(photo) },
-            )
+                  if (!isSelectionMode) {
+                    isSelectionMode = true
+                    selectedAlbumPaths = setOf(album.path)
+                    selectedPhotoPaths = emptySet()
+                  } else {
+                    toggleAlbumSelection(album)
+                  }
+                },
+                onPhotoLongClick = { photo ->
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  isFabExpanded = false
+                  if (!isSelectionMode) {
+                    isSelectionMode = true
+                    selectedPhotoPaths = setOf(photo.path)
+                    selectedAlbumPaths = emptySet()
+                  } else {
+                    togglePhotoSelection(photo)
+                  }
+                },
+                onAlbumClick = { album ->
+                  if (isSelectionMode) {
+                    toggleAlbumSelection(album)
+                  } else {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openAlbum(album)
+                  }
+                },
+                onPhotoClick = { photo ->
+                  if (isSelectionMode) {
+                    togglePhotoSelection(photo)
+                  } else {
+                    selectedPhotoForViewer = photo
+                    onOpenImage?.invoke(photo.file)
+                  }
+                },
+                onPhotoEdit = { photo -> openMediaInEditor(photo) },
+              )
+            }
           } else {
-            GalleryListView(
-              albums = pageAlbums,
-              photos = pagePhotos,
-              folderGroups = pageFolderGroups,
-              photoGroups = pagePhotoGroups,
-              collapsedGroupTitles = collapsedGroupTitles,
-              onToggleGroupCollapse = { title ->
-                collapsedGroupTitles = if (title in collapsedGroupTitles) {
-                  collapsedGroupTitles - title
-                } else {
-                  collapsedGroupTitles + title
-                }
-              },
-              isSelectionMode = isSelectionMode,
-              selectedAlbumPaths = selectedAlbumPaths,
-              selectedPhotoPaths = selectedPhotoPaths,
-              photoIndexMap = photoIndexMap,
-              matchSnippetsByPath = pageMatchSnippets,
-              isVideoPreviewEnabled = isActivePage && selectedPhotoForViewer == null,
-              videoPreviewScopeKey = "${currentAlbum?.path ?: pageEmptyFolderName}:${groupOption.name}",
-              videoPreviewPlayDurationMs = videoPreviewPlayDurationMs,
-              videoPreviewCyclePauseDurationMs = videoPreviewCyclePauseDurationMs,
-              videoPreviewScrollCooldownMs = videoPreviewScrollCooldownMs,
-              onToggleAlbumSelect = { album -> toggleAlbumSelection(album) },
-              onTogglePhotoSelect = { photo -> togglePhotoSelection(photo) },
-              onAlbumLongClick = { album ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                isFabExpanded = false
-                if (!isSelectionMode) {
-                  isSelectionMode = true
-                  selectedAlbumPaths = setOf(album.path)
-                  selectedPhotoPaths = emptySet()
-                } else {
-                  toggleAlbumSelection(album)
-                }
-              },
-              onPhotoLongClick = { photo ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                isFabExpanded = false
-                if (!isSelectionMode) {
-                  isSelectionMode = true
-                  selectedPhotoPaths = setOf(photo.path)
-                  selectedAlbumPaths = emptySet()
-                } else {
-                  togglePhotoSelection(photo)
-                }
-              },
-              onAlbumClick = { album ->
-                if (isSelectionMode) {
-                  toggleAlbumSelection(album)
-                } else {
+            key(pageScrollScopeKey) {
+              val scrollPositionKey = "$pageScrollScopeKey:${GalleryViewMode.LIST.name}"
+              val initialScroll = savedScrollPositions[scrollPositionKey] ?: (0 to 0)
+              GalleryListView(
+                albums = pageAlbums,
+                photos = pagePhotos,
+                folderGroups = pageFolderGroups,
+                photoGroups = pagePhotoGroups,
+                collapsedGroupTitles = collapsedGroupTitles,
+                onToggleGroupCollapse = { title ->
+                  collapsedGroupTitles = if (title in collapsedGroupTitles) {
+                    collapsedGroupTitles - title
+                  } else {
+                    collapsedGroupTitles + title
+                  }
+                },
+                isSelectionMode = isSelectionMode,
+                selectedAlbumPaths = selectedAlbumPaths,
+                selectedPhotoPaths = selectedPhotoPaths,
+                photoIndexMap = photoIndexMap,
+                matchSnippetsByPath = pageMatchSnippets,
+                isVideoPreviewEnabled = isActivePage && selectedPhotoForViewer == null,
+                videoPreviewScopeKey = "${currentAlbum?.path ?: pageEmptyFolderName}:${groupOption.name}",
+                videoPreviewPlayDurationMs = videoPreviewPlayDurationMs,
+                videoPreviewCyclePauseDurationMs = videoPreviewCyclePauseDurationMs,
+                videoPreviewScrollCooldownMs = videoPreviewScrollCooldownMs,
+                initialFirstVisibleItemIndex = initialScroll.first,
+                initialFirstVisibleItemScrollOffset = initialScroll.second,
+                isActivePage = isActivePage,
+                onScrollStateChanged = { scrolling ->
+                  if (isActivePage) {
+                    isGalleryScrolling = scrolling
+                  }
+                },
+                onSaveScrollPosition = { index, offset ->
+                  if (isActivePage) {
+                    savedScrollPositions[scrollPositionKey] = index to offset
+                  }
+                },
+                onToggleAlbumSelect = { album -> toggleAlbumSelection(album) },
+                onTogglePhotoSelect = { photo -> togglePhotoSelection(photo) },
+                onAlbumLongClick = { album ->
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                   isFabExpanded = false
-                  albumStack.add(album)
-                }
-              },
-              onPhotoClick = { photo ->
-                if (isSelectionMode) {
-                  togglePhotoSelection(photo)
-                } else {
-                  selectedPhotoForViewer = photo
-                  onOpenImage?.invoke(photo.file)
-                }
-              },
-              onPhotoEdit = { photo -> openMediaInEditor(photo) },
-            )
+                  if (!isSelectionMode) {
+                    isSelectionMode = true
+                    selectedAlbumPaths = setOf(album.path)
+                    selectedPhotoPaths = emptySet()
+                  } else {
+                    toggleAlbumSelection(album)
+                  }
+                },
+                onPhotoLongClick = { photo ->
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  isFabExpanded = false
+                  if (!isSelectionMode) {
+                    isSelectionMode = true
+                    selectedPhotoPaths = setOf(photo.path)
+                    selectedAlbumPaths = emptySet()
+                  } else {
+                    togglePhotoSelection(photo)
+                  }
+                },
+                onAlbumClick = { album ->
+                  if (isSelectionMode) {
+                    toggleAlbumSelection(album)
+                  } else {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openAlbum(album)
+                  }
+                },
+                onPhotoClick = { photo ->
+                  if (isSelectionMode) {
+                    togglePhotoSelection(photo)
+                  } else {
+                    selectedPhotoForViewer = photo
+                    onOpenImage?.invoke(photo.file)
+                  }
+                },
+                onPhotoEdit = { photo -> openMediaInEditor(photo) },
+              )
+            }
           }
         }
 
@@ -2205,6 +2287,7 @@ fun GalleryScreen(
                 pageHasSearchOrTag = hasActiveSearchQueryOrTag,
                 pageSelectedTag = selectedTagFilter,
                 pageEmptyFolderName = currentAlbum?.name ?: "Gallery",
+                pageScrollScopeKey = if (currentAlbum != null) albumScrollScopeKey(albumStack) else "search_root:${selectedTagFilter ?: "__ALL__"}",
                 isActivePage = true,
               )
             } else {
@@ -2278,6 +2361,7 @@ fun GalleryScreen(
                 pageHasSearchOrTag = pageHasSearch,
                 pageSelectedTag = pageTag,
                 pageEmptyFolderName = currentAlbum?.name ?: "Gallery",
+                pageScrollScopeKey = if (currentAlbum != null) albumScrollScopeKey(albumStack) else "search_root:${pageTag ?: "__ALL__"}",
                 isActivePage = false,
               )
             }
@@ -2319,7 +2403,8 @@ fun GalleryScreen(
                 pageHasSearchOrTag = hasActiveSearchQueryOrTag,
                 pageSelectedTag = selectedTagFilter,
                 pageEmptyFolderName = currentAlbum?.name ?: "Gallery",
-                isActivePage = true,
+                pageScrollScopeKey = if (currentAlbum != null) albumScrollScopeKey(albumStack) else "root:$pagePillIdx",
+                isActivePage = pagePillIdx == activeGalleryRootPillIndex,
               )
             } else {
               val pageFolder = if (pagePillIdx > 0) folderPills.getOrNull(pagePillIdx - 1) else null
@@ -2421,6 +2506,7 @@ fun GalleryScreen(
                 pageHasSearchOrTag = false,
                 pageSelectedTag = null,
                 pageEmptyFolderName = pageFolder?.pillLabel ?: "Gallery",
+                pageScrollScopeKey = "root:$pagePillIdx",
                 isActivePage = false,
               )
             }
@@ -4055,6 +4141,11 @@ private fun GalleryTileGridView(
   videoPreviewPlayDurationMs: Long = DEFAULT_VIDEO_PREVIEW_PLAY_DURATION_MS,
   videoPreviewCyclePauseDurationMs: Long = DEFAULT_VIDEO_PREVIEW_CYCLE_PAUSE_DURATION_MS,
   videoPreviewScrollCooldownMs: Long = DEFAULT_VIDEO_PREVIEW_SCROLL_OUT_COOLDOWN_MS,
+  initialFirstVisibleItemIndex: Int = 0,
+  initialFirstVisibleItemScrollOffset: Int = 0,
+  isActivePage: Boolean = true,
+  onScrollStateChanged: (Boolean) -> Unit = {},
+  onSaveScrollPosition: (Int, Int) -> Unit = { _, _ -> },
   onToggleAlbumSelect: (GalleryAlbum) -> Unit = {},
   onTogglePhotoSelect: (GalleryPhoto) -> Unit = {},
   onAlbumLongClick: (GalleryAlbum) -> Unit = {},
@@ -4065,7 +4156,73 @@ private fun GalleryTileGridView(
 ) {
   val coercedColumns = GalleryEngine.coerceAlbumsPerRow(albumsPerRow)
   val isCompactTile = coercedColumns >= 5
-  val gridState = rememberLazyGridState()
+  val thumbnailSizePx = remember(coercedColumns) {
+    GalleryEngine.recommendedThumbnailSizePx(coercedColumns)
+  }
+  val isInspection = LocalInspectionMode.current
+  val gridState = rememberLazyGridState(
+    initialFirstVisibleItemIndex = initialFirstVisibleItemIndex,
+    initialFirstVisibleItemScrollOffset = initialFirstVisibleItemScrollOffset,
+  )
+  val currentOnSaveScrollPosition by rememberUpdatedState(onSaveScrollPosition)
+  val currentOnScrollStateChanged by rememberUpdatedState(onScrollStateChanged)
+  LaunchedEffect(gridState.isScrollInProgress) {
+    currentOnScrollStateChanged(gridState.isScrollInProgress)
+  }
+  DisposableEffect(gridState) {
+    onDispose {
+      currentOnScrollStateChanged(false)
+      currentOnSaveScrollPosition(
+        gridState.firstVisibleItemIndex,
+        gridState.firstVisibleItemScrollOffset,
+      )
+    }
+  }
+
+  // Prefetch 3 rows ahead and 1 row behind once scrolling settles
+  val flatOrderedPhotos = remember(folderGroups, photoGroups, photos) {
+    when {
+      folderGroups.isNotEmpty() -> folderGroups.flatMap { it.photos }
+      photoGroups.isNotEmpty() -> photoGroups.flatMap { it.photos }
+      else -> photos
+    }
+  }
+  val photoIndexByPath = remember(flatOrderedPhotos) {
+    HashMap<String, Int>(flatOrderedPhotos.size).apply {
+      flatOrderedPhotos.forEachIndexed { idx, photo -> put(photo.path, idx) }
+    }
+  }
+  LaunchedEffect(flatOrderedPhotos, gridState.isScrollInProgress, thumbnailSizePx, isActivePage, isInspection) {
+    if (!isInspection && isActivePage && !gridState.isScrollInProgress && flatOrderedPhotos.isNotEmpty()) {
+      val visiblePhotoIndices = gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+        val keyStr = info.key as? String ?: return@mapNotNull null
+        val path = when {
+          keyStr.startsWith("photo_group_") -> keyStr.substringAfter("|", "")
+          keyStr.startsWith("photo_") -> keyStr.removePrefix("photo_")
+          else -> return@mapNotNull null
+        }
+        photoIndexByPath[path]
+      }
+      if (visiblePhotoIndices.isNotEmpty()) {
+        val minVisible = visiblePhotoIndices.min()
+        val maxVisible = visiblePhotoIndices.max()
+        val aheadCount = coercedColumns * 3
+        val behindCount = coercedColumns
+        val upcoming = ArrayList<GalleryPhoto>(aheadCount + behindCount)
+        val aheadEnd = (maxVisible + aheadCount).coerceAtMost(flatOrderedPhotos.lastIndex)
+        for (i in (maxVisible + 1)..aheadEnd) {
+          upcoming.add(flatOrderedPhotos[i])
+        }
+        val behindStart = (minVisible - behindCount).coerceAtLeast(0)
+        for (i in (minVisible - 1) downTo behindStart) {
+          upcoming.add(flatOrderedPhotos[i])
+        }
+        if (upcoming.isNotEmpty()) {
+          GalleryEngine.prefetchPhotoThumbnails(upcoming, reqSizePx = thumbnailSizePx)
+        }
+      }
+    }
+  }
 
   val videoPathsSet = remember(photos) {
     photos.filter { it.supportsInlinePreview }.map { it.path }.toSet()
@@ -4155,6 +4312,7 @@ private fun GalleryTileGridView(
             AlbumTileCard(
               album = album,
               isCompact = isCompactTile,
+              thumbnailSizePx = thumbnailSizePx,
               isSelectionMode = isSelectionMode,
               isSelected = album.path in selectedAlbumPaths,
               onToggleSelect = { onToggleAlbumSelect(album) },
@@ -4169,6 +4327,7 @@ private fun GalleryTileGridView(
             PhotoTileCard(
               photo = photo,
               isCompact = isCompactTile,
+              thumbnailSizePx = thumbnailSizePx,
               isSelectionMode = isSelectionMode,
               isSelected = photo.path in selectedPhotoPaths,
               isPlayingVideoPreview = photo.supportsInlinePreview && photo.path == activePreviewVideoPath,
@@ -4208,6 +4367,7 @@ private fun GalleryTileGridView(
             PhotoTileCard(
               photo = photo,
               isCompact = isCompactTile,
+              thumbnailSizePx = thumbnailSizePx,
               isSelectionMode = isSelectionMode,
               isSelected = photo.path in selectedPhotoPaths,
               isPlayingVideoPreview = photo.supportsInlinePreview && photo.path == activePreviewVideoPath,
@@ -4229,6 +4389,7 @@ private fun GalleryTileGridView(
         AlbumTileCard(
           album = album,
           isCompact = isCompactTile,
+          thumbnailSizePx = thumbnailSizePx,
           isSelectionMode = isSelectionMode,
           isSelected = album.path in selectedAlbumPaths,
           onToggleSelect = { onToggleAlbumSelect(album) },
@@ -4259,6 +4420,7 @@ private fun GalleryTileGridView(
         PhotoTileCard(
           photo = photo,
           isCompact = isCompactTile,
+          thumbnailSizePx = thumbnailSizePx,
           isSelectionMode = isSelectionMode,
           isSelected = photo.path in selectedPhotoPaths,
           isPlayingVideoPreview = photo.supportsInlinePreview && photo.path == activePreviewVideoPath,
@@ -4284,6 +4446,7 @@ private fun GalleryTileGridView(
 private fun AlbumTileCard(
   album: GalleryAlbum,
   isCompact: Boolean,
+  thumbnailSizePx: Int = 360,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onToggleSelect: () -> Unit = {},
@@ -4330,6 +4493,8 @@ private fun AlbumTileCard(
           albumName = album.name,
           photoFile = album.mostRecentPhoto,
           iconSize = if (isCompact) 24.dp else 36.dp,
+          lastModifiedMs = album.lastModifiedMs,
+          reqSizePx = thumbnailSizePx,
           modifier = Modifier.fillMaxSize(),
         )
 
@@ -4446,6 +4611,7 @@ private fun AlbumTileCard(
 private fun PhotoTileCard(
   photo: GalleryPhoto,
   isCompact: Boolean,
+  thumbnailSizePx: Int = 360,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   isPlayingVideoPreview: Boolean = false,
@@ -4486,6 +4652,7 @@ private fun PhotoTileCard(
         iconSize = if (isCompact) 22.dp else 32.dp,
         isPlayingVideoPreview = isPlayingVideoPreview,
         lastModifiedMs = photo.lastModifiedMs,
+        reqSizePx = thumbnailSizePx,
         modifier = Modifier.fillMaxSize(),
       )
 
@@ -4657,6 +4824,11 @@ private fun GalleryListView(
   videoPreviewPlayDurationMs: Long = DEFAULT_VIDEO_PREVIEW_PLAY_DURATION_MS,
   videoPreviewCyclePauseDurationMs: Long = DEFAULT_VIDEO_PREVIEW_CYCLE_PAUSE_DURATION_MS,
   videoPreviewScrollCooldownMs: Long = DEFAULT_VIDEO_PREVIEW_SCROLL_OUT_COOLDOWN_MS,
+  initialFirstVisibleItemIndex: Int = 0,
+  initialFirstVisibleItemScrollOffset: Int = 0,
+  isActivePage: Boolean = true,
+  onScrollStateChanged: (Boolean) -> Unit = {},
+  onSaveScrollPosition: (Int, Int) -> Unit = { _, _ -> },
   onToggleAlbumSelect: (GalleryAlbum) -> Unit = {},
   onTogglePhotoSelect: (GalleryPhoto) -> Unit = {},
   onAlbumLongClick: (GalleryAlbum) -> Unit = {},
@@ -4665,7 +4837,67 @@ private fun GalleryListView(
   onPhotoClick: (GalleryPhoto) -> Unit,
   onPhotoEdit: (GalleryPhoto) -> Unit = {},
 ) {
-  val listState = rememberLazyListState()
+  val isInspection = LocalInspectionMode.current
+  val listState = rememberLazyListState(
+    initialFirstVisibleItemIndex = initialFirstVisibleItemIndex,
+    initialFirstVisibleItemScrollOffset = initialFirstVisibleItemScrollOffset,
+  )
+  val currentOnSaveScrollPosition by rememberUpdatedState(onSaveScrollPosition)
+  val currentOnScrollStateChanged by rememberUpdatedState(onScrollStateChanged)
+  LaunchedEffect(listState.isScrollInProgress) {
+    currentOnScrollStateChanged(listState.isScrollInProgress)
+  }
+  DisposableEffect(listState) {
+    onDispose {
+      currentOnScrollStateChanged(false)
+      currentOnSaveScrollPosition(
+        listState.firstVisibleItemIndex,
+        listState.firstVisibleItemScrollOffset,
+      )
+    }
+  }
+
+  val flatOrderedPhotos = remember(folderGroups, photoGroups, photos) {
+    when {
+      folderGroups.isNotEmpty() -> folderGroups.flatMap { it.photos }
+      photoGroups.isNotEmpty() -> photoGroups.flatMap { it.photos }
+      else -> photos
+    }
+  }
+  val photoIndexByPath = remember(flatOrderedPhotos) {
+    HashMap<String, Int>(flatOrderedPhotos.size).apply {
+      flatOrderedPhotos.forEachIndexed { idx, photo -> put(photo.path, idx) }
+    }
+  }
+  LaunchedEffect(flatOrderedPhotos, listState.isScrollInProgress, isActivePage, isInspection) {
+    if (!isInspection && isActivePage && !listState.isScrollInProgress && flatOrderedPhotos.isNotEmpty()) {
+      val visiblePhotoIndices = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+        val keyStr = info.key as? String ?: return@mapNotNull null
+        val path = when {
+          keyStr.startsWith("list_photo_group_") -> keyStr.substringAfter("|", "")
+          keyStr.startsWith("list_photo_") -> keyStr.removePrefix("list_photo_")
+          else -> return@mapNotNull null
+        }
+        photoIndexByPath[path]
+      }
+      if (visiblePhotoIndices.isNotEmpty()) {
+        val minVisible = visiblePhotoIndices.min()
+        val maxVisible = visiblePhotoIndices.max()
+        val upcoming = ArrayList<GalleryPhoto>(10)
+        val aheadEnd = (maxVisible + 8).coerceAtMost(flatOrderedPhotos.lastIndex)
+        for (i in (maxVisible + 1)..aheadEnd) {
+          upcoming.add(flatOrderedPhotos[i])
+        }
+        val behindStart = (minVisible - 2).coerceAtLeast(0)
+        for (i in (minVisible - 1) downTo behindStart) {
+          upcoming.add(flatOrderedPhotos[i])
+        }
+        if (upcoming.isNotEmpty()) {
+          GalleryEngine.prefetchPhotoThumbnails(upcoming, reqSizePx = 160)
+        }
+      }
+    }
+  }
   val videoPathsSet = remember(photos) {
     photos.filter { it.supportsInlinePreview }.map { it.path }.toSet()
   }
@@ -4914,6 +5146,8 @@ private fun AlbumListRow(
           albumName = album.name,
           photoFile = album.mostRecentPhoto,
           iconSize = 26.dp,
+          lastModifiedMs = album.lastModifiedMs,
+          reqSizePx = 160,
           modifier = Modifier.fillMaxSize(),
         )
       }
@@ -5032,6 +5266,7 @@ private fun PhotoListRow(
           iconSize = 26.dp,
           isPlayingVideoPreview = isPlayingVideoPreview,
           lastModifiedMs = photo.lastModifiedMs,
+          reqSizePx = 160,
           modifier = Modifier.fillMaxSize(),
         )
       }
@@ -5323,18 +5558,29 @@ private fun AlbumCoverPhotoContent(
   albumName: String,
   photoFile: File?,
   iconSize: Dp,
+  lastModifiedMs: Long = 0L,
+  reqSizePx: Int = 360,
   modifier: Modifier = Modifier,
 ) {
   val filePath = photoFile?.absolutePath
-  val fileLastMod = photoFile?.lastModified()
-  var bitmap by remember(filePath, fileLastMod) {
-    mutableStateOf(photoFile?.let { GalleryEngine.getCachedThumbnailBitmap(it) })
+  val fileLastMod = remember(filePath, lastModifiedMs) {
+    when {
+      photoFile == null -> 0L
+      lastModifiedMs > 0L -> lastModifiedMs
+      else -> photoFile.lastModified()
+    }
+  }
+  var bitmap by remember(filePath, fileLastMod, reqSizePx) {
+    mutableStateOf(photoFile?.let { GalleryEngine.getCachedThumbnailBitmap(it, reqSizePx, fileLastMod) })
+  }
+  val imageBitmap = remember(bitmap) {
+    bitmap?.asImageBitmap()
   }
 
-  // Defer decoding album art to a background coroutine on Dispatchers.IO when not yet cached
-  LaunchedEffect(filePath, fileLastMod) {
+  // Defer decoding album art to a background coroutine on the bounded decode pool when not yet cached
+  LaunchedEffect(filePath, fileLastMod, reqSizePx) {
     if (bitmap == null && photoFile != null) {
-      bitmap = GalleryEngine.loadThumbnailBitmapAsync(photoFile)
+      bitmap = GalleryEngine.loadThumbnailBitmapAsync(photoFile, reqSizePx, fileLastMod)
     }
   }
 
@@ -5352,9 +5598,9 @@ private fun AlbumCoverPhotoContent(
       },
     contentAlignment = Alignment.Center,
   ) {
-    if (bitmap != null) {
+    if (imageBitmap != null) {
       Image(
-        bitmap = bitmap!!.asImageBitmap(),
+        bitmap = imageBitmap,
         contentDescription = coverDescription,
         contentScale = ContentScale.Crop,
         modifier = Modifier
@@ -5402,6 +5648,7 @@ internal fun PhotoThumbnailBox(
   iconSize: Dp,
   isPlayingVideoPreview: Boolean = false,
   lastModifiedMs: Long = 0L,
+  reqSizePx: Int = 360,
   modifier: Modifier = Modifier,
 ) {
   val isInspectionMode = LocalInspectionMode.current
@@ -5410,20 +5657,28 @@ internal fun PhotoThumbnailBox(
   val fileLastMod = remember(filePath, lastModifiedMs) {
     if (lastModifiedMs > 0L) lastModifiedMs else photoFile.lastModified()
   }
+  val fileExtension = remember(filePath) { photoFile.extension.lowercase(Locale.ROOT) }
   val isVideoFile = remember(filePath) { VideoEditorEngine.isVideoFile(photoFile) }
-  val isAnimatedImageFile = remember(filePath, fileLastMod) {
-    !isVideoFile && GalleryEngine.isAnimatedImageFile(photoFile)
+  var isAnimatedImageFile by remember(filePath, fileLastMod) {
+    mutableStateOf(!isVideoFile && fileExtension == "gif")
   }
-  var bitmap by remember(filePath, fileLastMod) {
-    mutableStateOf(GalleryEngine.getCachedThumbnailBitmap(photoFile))
+  LaunchedEffect(filePath, fileLastMod, fileExtension, isVideoFile) {
+    if (!isVideoFile && fileExtension == "webp") {
+      isAnimatedImageFile = withContext(Dispatchers.IO) {
+        GalleryEngine.isAnimatedImageFile(photoFile)
+      }
+    }
+  }
+  var bitmap by remember(filePath, fileLastMod, reqSizePx) {
+    mutableStateOf(GalleryEngine.getCachedThumbnailBitmap(photoFile, reqSizePx, fileLastMod))
   }
   val imageBitmap = remember(bitmap) {
     bitmap?.asImageBitmap()
   }
 
-  LaunchedEffect(filePath, fileLastMod) {
+  LaunchedEffect(filePath, fileLastMod, reqSizePx) {
     if (bitmap == null) {
-      bitmap = GalleryEngine.loadThumbnailBitmapAsync(photoFile)
+      bitmap = GalleryEngine.loadThumbnailBitmapAsync(photoFile, reqSizePx, fileLastMod)
     }
   }
 

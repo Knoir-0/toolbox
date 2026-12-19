@@ -395,10 +395,31 @@ fun AudioEditorScreen(
     }
   }
 
-  BackHandler(enabled = onNavigateBack != null) {
-    performWithDiscardCheck {
+  fun closeAudio() {
+    stopPlayback()
+    currentBuffer = null
+    originalBuffer = null
+    originalMetadata = AudioMetadataTags()
+    currentMetadata = AudioMetadataTags()
+    draftMetadata = AudioMetadataTags()
+    sourceFile = null
+    history.clear()
+    statusBannerText = null
+    historyVersion++
+  }
+
+  fun navigateBackAfterSaveOrClose() {
+    if (onNavigateBack != null) {
       stopPlayback()
-      onNavigateBack?.invoke()
+      onNavigateBack()
+    } else {
+      closeAudio()
+    }
+  }
+
+  BackHandler(enabled = onNavigateBack != null || currentBuffer != null) {
+    performWithDiscardCheck {
+      navigateBackAfterSaveOrClose()
     }
   }
 
@@ -603,20 +624,6 @@ fun AudioEditorScreen(
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             systemPickerLauncher.launch("audio/*")
           },
-          onUseSample = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            val sampleFile = FileManagerEngine.getOrCreateSampleAudioFile(context)
-            val sample = AudioEditorEngine.readWavFile(sampleFile) ?: AudioEditorEngine.createSampleAudioBuffer()
-            loadBufferIntoEditor(
-              buffer = sample,
-              name = sampleFile.name,
-              file = sampleFile,
-              banner = "Loaded synthesized C-Major arpeggio sample",
-            )
-          },
-          sampleButtonText = "or try sample audio",
-          sampleButtonIcon = Icons.Default.AudioFile,
-          sampleButtonTestTag = "audio_editor_sample_button",
           openButtonTestTag = "open_audio_button",
           isLoading = isBusy,
           modifier = Modifier.weight(1f),
@@ -633,12 +640,9 @@ fun AudioEditorScreen(
           canUndo = canUndo && !isBusy,
           canRedo = canRedo && !isBusy,
           isBusy = isBusy,
-          onNavigateBack = onNavigateBack?.let { navigateBack ->
-            {
-              performWithDiscardCheck {
-                stopPlayback()
-                navigateBack()
-              }
+          onNavigateBack = {
+            performWithDiscardCheck {
+              navigateBackAfterSaveOrClose()
             }
           },
           onUndo = {
@@ -683,21 +687,6 @@ fun AudioEditorScreen(
               currentMetadata = next.metadata
               draftMetadata = next.metadata
               statusBannerText = "Redid edit"
-              historyVersion++
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-          },
-          onClose = {
-            performWithDiscardCheck {
-              stopPlayback()
-              currentBuffer = null
-              originalBuffer = null
-              originalMetadata = AudioMetadataTags()
-              currentMetadata = AudioMetadataTags()
-              draftMetadata = AudioMetadataTags()
-              sourceFile = null
-              history.clear()
-              statusBannerText = null
               historyVersion++
               haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
@@ -1245,6 +1234,8 @@ fun AudioEditorScreen(
               "Saved ${savedFile.name}",
               Toast.LENGTH_SHORT,
             ).show()
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            navigateBackAfterSaveOrClose()
           }.onFailure { err ->
             Toast.makeText(
               context,
@@ -1272,7 +1263,6 @@ private fun AudioEditorTopBar(
   onNavigateBack: (() -> Unit)? = null,
   onUndo: () -> Unit,
   onRedo: () -> Unit,
-  onClose: () -> Unit,
   onExportClick: () -> Unit,
 ) {
   val chLabel = if (buffer.safeChannels == 2) "Stereo" else "Mono"
@@ -1313,19 +1303,6 @@ private fun AudioEditorTopBar(
         Icon(
           imageVector = Icons.AutoMirrored.Filled.Redo,
           contentDescription = "Redo",
-          modifier = Modifier.size(20.dp),
-        )
-      }
-      IconButton(
-        onClick = onClose,
-        enabled = !isBusy,
-        modifier = Modifier
-          .size(36.dp)
-          .testTag("audio_editor_close_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Default.Close,
-          contentDescription = "Close audio",
           modifier = Modifier.size(20.dp),
         )
       }

@@ -448,6 +448,7 @@ class MainScreenViewModelTest {
       Tool.SEARCH,
       Tool.BLUETOOTH_GAMEPAD,
       Tool.TERMINAL,
+      Tool.TEXT_EDITOR,
     )
     val expectedLandscapeTools = emptySet<Tool>()
     val expectedPortraitTools = setOf(

@@ -307,16 +307,6 @@ fun FileConverterScreen(
       // ======================================================================
       OpenFileInitialView(
         onOpenFile = { documentPickerLauncher.launch(arrayOf("*/*")) },
-        onUseSample = {
-          val sampleFile = FileManagerEngine.getOrCreateSampleImageFile(context)
-          selectedFile = sampleFile
-          sourceFormat = FileConverterEngine.detectFormat(sampleFile)
-          lastResult = null
-          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        },
-        sampleButtonText = "or try sample file",
-        sampleButtonIcon = Icons.Default.SwapHoriz,
-        sampleButtonTestTag = "open_sample_file_button",
         openButtonTestTag = "browse_storage_files_button",
         modifier = Modifier.weight(1f),
       )

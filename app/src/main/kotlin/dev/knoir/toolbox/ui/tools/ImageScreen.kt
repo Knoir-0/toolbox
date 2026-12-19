@@ -344,14 +344,6 @@ fun ImageScreen(
             systemFilePickerLauncher.launch("image/*")
           } catch (_: Throwable) {}
         },
-        onUseSample = {
-          val sampleFile = FileManagerEngine.getOrCreateSampleImageFile(context)
-          currentFile = sampleFile
-          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        },
-        sampleButtonText = "or try sample image",
-        sampleButtonIcon = Icons.Default.Image,
-        sampleButtonTestTag = "open_sample_image_button",
         openButtonTestTag = "open_file_button",
         modifier = Modifier.weight(1f),
       )

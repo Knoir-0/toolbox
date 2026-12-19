@@ -317,10 +317,11 @@ fun CrossToolFileHostState.RenderSubScreen(
       )
     }
     is CrossToolSubScreen.TextEdit -> {
-      SyncToolScreenOrientation(tool = Tool.FILES, restorePreviousOnDispose = true)
-      TextEditorFullScreenView(
-        file = subScreen.file,
-        onDismiss = dismissSubScreen,
+      SyncToolScreenOrientation(tool = Tool.TEXT_EDITOR, restorePreviousOnDispose = true)
+      TextEditorScreen(
+        initialFile = subScreen.file,
+        initialDirectory = subScreen.file.parentFile ?: defaultDirectory,
+        onNavigateBack = dismissSubScreen,
         onSaved = onRefreshNeeded,
         modifier = modifier,
       )

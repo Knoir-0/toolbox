@@ -284,13 +284,9 @@ fun FilesScreen(
   // Hot-plug storage revision token
   var storageRevision by remember { mutableIntStateOf(0) }
 
-  val samplesRoot = remember(context, isInspection) {
-    if (isInspection) File("/storage/emulated/0/Samples") else FileManagerEngine.getSamplesDirectory(context)
-  }
-
-  // Discovered storage volumes (Primary root + any connected external storage devices + Samples folder last,
+  // Discovered storage volumes (Primary root + any connected external storage devices,
   // or the scoped root folder when opened with a custom rootDirectory such as a home screen folder shortcut)
-  val storageVolumes = remember(storageRevision, isInspection, userRoot, samplesRoot, hasCustomRoot) {
+  val storageVolumes = remember(storageRevision, isInspection, userRoot, hasCustomRoot) {
     if (hasCustomRoot) {
       listOf(
         StorageVolumeInfo(
@@ -317,20 +313,11 @@ fun FilesScreen(
           isPrimary = false,
           isRemovable = true,
         ),
-        StorageVolumeInfo(
-          id = FileManagerEngine.SAMPLES_VOLUME_ID,
-          name = FileManagerEngine.SAMPLES_FOLDER_NAME,
-          file = samplesRoot,
-          isPrimary = false,
-          isRemovable = false,
-        ),
       )
     } else {
-      FileManagerEngine.orderStorageVolumes(
-        FileManagerEngine.getStorageVolumes(context).map { vol ->
-          if (vol.isPrimary) vol.copy(file = userRoot) else vol
-        }
-      )
+      FileManagerEngine.getStorageVolumes(context).map { vol ->
+        if (vol.isPrimary) vol.copy(file = userRoot) else vol
+      }
     }
   }
 
@@ -473,27 +460,11 @@ fun FilesScreen(
   // Directory content revision token to trigger recomposition on modifications
   var refreshTrigger by remember { mutableIntStateOf(0) }
 
-  // Ensure the Samples directory and sample video are populated in the background
-  LaunchedEffect(samplesRoot, isInspection) {
-    if (!isInspection) {
-      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        FileManagerEngine.populateDefaultSampleFiles(samplesRoot, context)
-        VideoEditorEngine.generateSampleVideo(context, samplesRoot)
-      }
-      if (FileManagerEngine.isSameOrDescendant(currentDirectory, samplesRoot)) {
-        refreshTrigger++
-      }
-    }
-  }
-
   // Items in current directory
-  val items = remember(currentDirectory, refreshTrigger, storageRevision, hasPermission, isInspection, samplesRoot) {
+  val items = remember(currentDirectory, refreshTrigger, storageRevision, hasPermission, isInspection) {
     if (isInspection) {
       getPreviewSampleFiles()
     } else {
-      if (FileManagerEngine.isSameOrDescendant(currentDirectory, samplesRoot)) {
-        FileManagerEngine.populateDefaultSampleFiles(samplesRoot, context)
-      }
       FileManagerEngine.listDirectoryContents(currentDirectory)
     }
   }
@@ -1367,11 +1338,8 @@ fun FilesScreen(
         },
       )
 
-      val isBrowsingSamples = activeVolume?.id == FileManagerEngine.SAMPLES_VOLUME_ID ||
-        FileManagerEngine.isSameOrDescendant(currentDirectory, samplesRoot)
-
       // Permission Request Banner (if access to storage/emulated/0 is restricted)
-      if (!hasPermission && !isBrowsingSamples && !isInspection) {
+      if (!hasPermission && !isInspection) {
         StoragePermissionBanner(
           onRequestPermission = { requestStoragePermission() },
         )
@@ -1463,7 +1431,7 @@ fun FilesScreen(
           EmptyFilesView(
             isSearching = searchQuery.isNotEmpty(),
             searchQuery = searchQuery,
-            hasPermission = hasPermission || isBrowsingSamples || pageVolume?.id == FileManagerEngine.SAMPLES_VOLUME_ID,
+            hasPermission = hasPermission,
             onRequestPermission = { requestStoragePermission() },
             onCreateFolder = { showCreateFolderDialog = true },
             onCreateFile = { showCreateFileDialog = true },
@@ -2648,8 +2616,6 @@ private fun StorageDevicePillRow(
         val icon = when {
           volume.isPrimary && hasCustomRoot -> Icons.Default.Folder
           volume.isPrimary -> Icons.Default.Home
-          volume.id == FileManagerEngine.SAMPLES_VOLUME_ID ||
-            volume.name.equals(FileManagerEngine.SAMPLES_FOLDER_NAME, ignoreCase = true) -> Icons.Default.Folder
           volume.name.contains("usb", ignoreCase = true) -> Icons.Default.Usb
           else -> Icons.Default.SdCard
         }
@@ -4570,19 +4536,13 @@ internal fun MoveDestinationFullScreenView(
   }
 
   val quickFolders = remember(rootDir, storageVolumes) {
-    val (samplesVolumes, deviceVolumes) = storageVolumes.partition {
-      it.id == FileManagerEngine.SAMPLES_VOLUME_ID
-    }
     buildList {
-      for (vol in deviceVolumes) {
+      for (vol in storageVolumes) {
         add(vol.name to vol.file)
       }
       add("Download" to File(rootDir, "Download"))
       add("Documents" to File(rootDir, "Documents"))
       add("Pictures" to File(rootDir, "Pictures"))
-      for (vol in samplesVolumes) {
-        add(vol.name to vol.file)
-      }
     }.distinctBy { it.second.absolutePath }
   }
 

@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CropOriginal
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.FolderZip
@@ -231,6 +232,12 @@ enum class Tool(
     icon = Icons.Default.Description,
     category = ToolCategory.FILES,
     screenOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+  ),
+  TEXT_EDITOR(
+    title = "Text Editor",
+    icon = Icons.Default.EditNote,
+    category = ToolCategory.FILES,
+    screenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
   ),
   ARCHIVE(
     title = "Archive",

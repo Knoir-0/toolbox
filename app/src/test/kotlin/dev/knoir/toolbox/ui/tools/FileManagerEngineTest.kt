@@ -236,84 +236,18 @@ class FileManagerEngineTest {
   }
 
   @Test
-  fun populateDefaultSampleFiles_createsInitialFiles() {
-    val root = tempFolder.newFolder("SampleRoot")
-    assertTrue(root.listFiles()!!.isEmpty())
-
-    FileManagerEngine.populateDefaultSampleFiles(root)
-    val created = root.listFiles()!!
-    assertTrue(created.isNotEmpty())
-    assertTrue(created.any { it.name == "Welcome.txt" })
-    assertTrue(created.any { it.name == "Documents" && it.isDirectory })
-    assertTrue(created.any { it.name == "Notes" && it.isDirectory })
-    assertTrue(created.any { it.name == "Images" && it.isDirectory })
-    assertTrue(created.any { it.name == "Audio" && it.isDirectory })
-    assertTrue(created.any { it.name == "Music" && it.isDirectory })
-    assertTrue(created.any { it.name == "Archives" && it.isDirectory })
-    assertTrue(created.any { it.name == "Videos" && it.isDirectory })
-
-    assertTrue(java.io.File(root, "Documents/sample_document.pdf").exists())
-    assertTrue(java.io.File(root, "Images/sample_image.png").exists())
-    assertTrue(java.io.File(root, "Audio/sample_chord_arpeggio.wav").exists())
-    assertTrue(java.io.File(root, "Archives/sample_project_bundle.zip").exists())
-    assertTrue(java.io.File(root, "Music").listFiles()!!.isNotEmpty())
-  }
-
-  @Test
   fun storageVolumes_defaultsToStorageEmulatedZeroRoot() {
     val rootDir = FileManagerEngine.getUserRootDirectory()
     assertNotNull(rootDir)
     assertEquals("storage/emulated/0", rootDir.path.trimStart('/'))
 
     val volumes = FileManagerEngine.getStorageVolumes(null)
-    assertTrue(volumes.size >= 2)
+    assertEquals(1, volumes.size)
     val primary = volumes.first()
     assertEquals("primary_root", primary.id)
     assertEquals("Home", primary.name)
     assertTrue(primary.isPrimary)
     assertFalse(primary.isRemovable)
-
-    val samples = volumes.last()
-    assertEquals(FileManagerEngine.SAMPLES_VOLUME_ID, samples.id)
-    assertEquals(FileManagerEngine.SAMPLES_FOLDER_NAME, samples.name)
-    assertFalse(samples.isPrimary)
-    assertFalse(samples.isRemovable)
-  }
-
-  @Test
-  fun orderStorageVolumes_alwaysPlacesSamplesLastAfterAllStorageDevices() {
-    val primary = StorageVolumeInfo(
-      id = "primary_root",
-      name = "Home",
-      file = File("/storage/emulated/0"),
-      isPrimary = true,
-      isRemovable = false,
-    )
-    val samples = StorageVolumeInfo(
-      id = FileManagerEngine.SAMPLES_VOLUME_ID,
-      name = FileManagerEngine.SAMPLES_FOLDER_NAME,
-      file = File("/data/user/0/dev.knoir.toolbox/files/Samples"),
-      isPrimary = false,
-      isRemovable = false,
-    )
-    val sdCard = StorageVolumeInfo(
-      id = "/storage/1234-5678",
-      name = "SD Card",
-      file = File("/storage/1234-5678"),
-      isPrimary = false,
-      isRemovable = true,
-    )
-    val usbDrive = StorageVolumeInfo(
-      id = "/storage/ABCD-EF01",
-      name = "USB Drive",
-      file = File("/storage/ABCD-EF01"),
-      isPrimary = false,
-      isRemovable = true,
-    )
-
-    val ordered = FileManagerEngine.orderStorageVolumes(listOf(primary, samples, sdCard, usbDrive))
-    assertEquals(listOf(primary, sdCard, usbDrive, samples), ordered)
-    assertEquals(FileManagerEngine.SAMPLES_VOLUME_ID, ordered.last().id)
   }
 
   @Test
@@ -332,16 +266,14 @@ class FileManagerEngineTest {
   fun resolveFallbackDirectoryOnUnmount_revertsToHomeWhenDriveDisappears() {
     val homeDir = File("/storage/emulated/0")
     val sdDir = File("/storage/1234-5678")
-    val samplesDir = File("/data/user/0/dev.knoir.toolbox/files/Samples")
     val primary = StorageVolumeInfo("primary_root", "Home", homeDir, isPrimary = true, isRemovable = false)
     val sdCard = StorageVolumeInfo(sdDir.absolutePath, "SD Card", sdDir, isPrimary = false, isRemovable = true)
-    val samples = StorageVolumeInfo(FileManagerEngine.SAMPLES_VOLUME_ID, "Samples", samplesDir, isPrimary = false, isRemovable = false)
 
     // Still mounted -> no fallback needed
     assertNull(
       FileManagerEngine.resolveFallbackDirectoryOnUnmount(
         currentDirectory = File(sdDir, "DCIM/Camera"),
-        storageVolumes = listOf(primary, sdCard, samples),
+        storageVolumes = listOf(primary, sdCard),
         homeDirectory = homeDir,
       ),
     )
@@ -351,7 +283,7 @@ class FileManagerEngineTest {
       homeDir,
       FileManagerEngine.resolveFallbackDirectoryOnUnmount(
         currentDirectory = File(sdDir, "DCIM/Camera"),
-        storageVolumes = listOf(primary, samples),
+        storageVolumes = listOf(primary),
         homeDirectory = homeDir,
       ),
     )
@@ -360,16 +292,7 @@ class FileManagerEngineTest {
     assertNull(
       FileManagerEngine.resolveFallbackDirectoryOnUnmount(
         currentDirectory = File(homeDir, "Documents"),
-        storageVolumes = listOf(primary, samples),
-        homeDirectory = homeDir,
-      ),
-    )
-
-    // Currently in Samples -> unaffected
-    assertNull(
-      FileManagerEngine.resolveFallbackDirectoryOnUnmount(
-        currentDirectory = samplesDir,
-        storageVolumes = listOf(primary, samples),
+        storageVolumes = listOf(primary),
         homeDirectory = homeDir,
       ),
     )
@@ -580,10 +503,11 @@ class FileManagerEngineTest {
   }
 
   @Test
-  fun groupAndSortFiles_sampleDocumentsFolder_hasUniqueItemKeysAcrossGroups() {
-    val root = tempFolder.newFolder("SampleRoot")
-    FileManagerEngine.populateDefaultSampleFiles(root)
-    val docsDir = File(root, "Documents")
+  fun groupAndSortFiles_documentsFolder_hasUniqueItemKeysAcrossGroups() {
+    val docsDir = tempFolder.newFolder("Documents")
+    File(docsDir, "QuickNotes.md").writeText("# Notes")
+    File(docsDir, "Config.json").writeText("{}")
+    File(docsDir, "Report.pdf").writeText("%PDF-1.4")
     val items = FileManagerEngine.listDirectoryContents(docsDir)
 
     val groups = FileManagerEngine.groupAndSortFiles(items, FileGroupOption.TYPE, FileSortOrder.NAME_ASC)

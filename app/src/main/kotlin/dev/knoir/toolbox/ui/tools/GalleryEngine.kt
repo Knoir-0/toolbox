@@ -23,17 +23,22 @@ import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -592,13 +597,73 @@ object GalleryEngine {
 
   const val NO_MEDIA_FILE_NAME: String = ".nomedia"
 
-  private const val MAX_THUMBNAIL_CACHE_ENTRIES = 96
-  private const val MAX_THUMBNAIL_CACHE_BYTES = 32L * 1024L * 1024L
+  private const val MAX_THUMBNAIL_CACHE_ENTRIES = 400
+  private val maxThumbnailCacheBytes: Long by lazy {
+    val maxHeap = Runtime.getRuntime().maxMemory()
+    if (maxHeap > 0L) {
+      (maxHeap / 8L).coerceIn(32L * 1024L * 1024L, 64L * 1024L * 1024L)
+    } else {
+      48L * 1024L * 1024L
+    }
+  }
+  private const val MAX_DISK_THUMBNAIL_CACHE_FILES = 3000
+  private const val MAX_DISK_THUMBNAIL_CACHE_BYTES = 80L * 1024L * 1024L
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private val thumbnailDecodeDispatcher = Dispatchers.IO.limitedParallelism(4)
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private val thumbnailPrefetchDispatcher = Dispatchers.IO.limitedParallelism(2)
+
+  private val activeThumbnailDecodeCount = AtomicInteger(0)
+  private val inFlightDecodeLocks = ConcurrentHashMap<String, Any>()
+  @Volatile
+  private var thumbnailDiskCacheDir: File? = null
+  private val diskCacheWriteCounter = AtomicInteger(0)
 
   private val thumbnailCacheLock = Any()
   private var currentThumbnailCacheBytes: Long = 0L
   private val thumbnailCacheSizes = HashMap<String, Int>()
-  private val thumbnailCache = LinkedHashMap<String, Bitmap>(64, 0.75f, true)
+  private val thumbnailCache = LinkedHashMap<String, Bitmap>(128, 0.75f, true)
+
+  /**
+   * Configures the persistent disk thumbnail cache directory (typically `File(context.cacheDir, "gallery_thumbs")`).
+   */
+  fun configureThumbnailDiskCache(cacheDir: File) {
+    if (thumbnailDiskCacheDir?.absolutePath == cacheDir.absolutePath) return
+    thumbnailDiskCacheDir = cacheDir
+  }
+
+  /**
+   * Returns `true` while visible thumbnail decodes are actively in progress so background tasks
+   * (e.g. ML Kit indexing or speculative prefetching) can yield CPU and disk I/O.
+   */
+  fun isThumbnailDecodingActive(): Boolean = activeThumbnailDecodeCount.get() > 0
+
+  /**
+   * Returns an appropriate thumbnail target size in pixels for the given tile column count.
+   */
+  fun recommendedThumbnailSizePx(albumsPerRow: Int): Int {
+    return when (coerceAlbumsPerRow(albumsPerRow)) {
+      1 -> 512
+      2 -> 400
+      3 -> 320
+      4 -> 260
+      else -> 200
+    }
+  }
+
+  /**
+   * Normalizes requested thumbnail sizes into discrete buckets to avoid fragmenting the cache.
+   */
+  internal fun normalizeThumbnailSizePx(reqSizePx: Int): Int {
+    return when {
+      reqSizePx <= 220 -> 220
+      reqSizePx <= 360 -> 360
+      reqSizePx <= 512 -> 512
+      else -> reqSizePx.coerceAtMost(1024)
+    }
+  }
 
   private fun estimateBitmapSizeBytes(bitmap: Bitmap): Int {
     return try {
@@ -606,7 +671,8 @@ object GalleryEngine {
       if (alloc > 0) {
         alloc
       } else {
-        (bitmap.width.coerceAtLeast(1) * bitmap.height.coerceAtLeast(1) * 4).coerceAtLeast(1024)
+        val bytesPerPixel = if (bitmap.config == Bitmap.Config.RGB_565) 2 else 4
+        (bitmap.width.coerceAtLeast(1) * bitmap.height.coerceAtLeast(1) * bytesPerPixel).coerceAtLeast(1024)
       }
     } catch (_: Throwable) {
       1024
@@ -627,7 +693,7 @@ object GalleryEngine {
       val iterator = thumbnailCache.entries.iterator()
       while (iterator.hasNext() &&
         (thumbnailCache.size > MAX_THUMBNAIL_CACHE_ENTRIES ||
-          (currentThumbnailCacheBytes > MAX_THUMBNAIL_CACHE_BYTES && thumbnailCache.size > 1))
+          (currentThumbnailCacheBytes > maxThumbnailCacheBytes && thumbnailCache.size > 1))
       ) {
         val eldest = iterator.next()
         val removedBytes = thumbnailCacheSizes.remove(eldest.key) ?: 0
@@ -637,16 +703,113 @@ object GalleryEngine {
     }
   }
 
-  private fun thumbnailCacheKey(file: File, reqSizePx: Int): String {
-    return "${file.absolutePath}:${file.lastModified()}:$reqSizePx"
+  private fun thumbnailCacheKey(
+    file: File,
+    reqSizePx: Int,
+    lastModifiedMs: Long = -1L,
+  ): String {
+    val bucketSize = normalizeThumbnailSizePx(reqSizePx)
+    val modTime = if (lastModifiedMs > 0L) lastModifiedMs else file.lastModified()
+    return "${file.absolutePath}:$modTime:$bucketSize"
+  }
+
+  private fun diskCacheFileForKey(key: String): File? {
+    val dir = thumbnailDiskCacheDir ?: return null
+    val digest = try {
+      MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+    } catch (_: Throwable) {
+      return null
+    }
+    val hex = StringBuilder(32)
+    for (i in 0 until 16) {
+      val b = digest[i].toInt() and 0xFF
+      hex.append(Character.forDigit(b ushr 4, 16))
+      hex.append(Character.forDigit(b and 0x0F, 16))
+    }
+    return File(dir, "$hex.thumb")
+  }
+
+  private fun readThumbnailFromDiskCache(key: String, preferRgb565: Boolean): Bitmap? {
+    val cacheFile = diskCacheFileForKey(key) ?: return null
+    if (!cacheFile.exists() || !cacheFile.isFile) return null
+    return try {
+      val opts = BitmapFactory.Options().apply {
+        inPreferredConfig = if (preferRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+      }
+      BitmapFactory.decodeFile(cacheFile.absolutePath, opts)?.also {
+        cacheFile.setLastModified(System.currentTimeMillis())
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun writeThumbnailToDiskCache(key: String, bitmap: Bitmap) {
+    val cacheFile = diskCacheFileForKey(key) ?: return
+    val dir = cacheFile.parentFile ?: return
+    try {
+      if (!dir.exists()) {
+        dir.mkdirs()
+      }
+      val tmpFile = File(dir, "${cacheFile.name}.${Thread.currentThread().id}.tmp")
+      val usePng = bitmap.hasAlpha()
+      val format = if (usePng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+      val quality = if (usePng) 100 else 82
+      val written = FileOutputStream(tmpFile).use { out ->
+        bitmap.compress(format, quality, out)
+      }
+      if (written) {
+        if (!tmpFile.renameTo(cacheFile)) {
+          tmpFile.copyTo(cacheFile, overwrite = true)
+          tmpFile.delete()
+        }
+        if (diskCacheWriteCounter.incrementAndGet() % 64 == 0) {
+          pruneDiskThumbnailCacheIfNeeded(dir)
+        }
+      } else {
+        tmpFile.delete()
+      }
+    } catch (_: Throwable) {
+      // Non-fatal: disk cache is best-effort
+    }
+  }
+
+  private fun pruneDiskThumbnailCacheIfNeeded(dir: File) {
+    try {
+      val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".thumb") } ?: return
+      var totalBytes = files.sumOf { it.length() }
+      if (files.size <= MAX_DISK_THUMBNAIL_CACHE_FILES && totalBytes <= MAX_DISK_THUMBNAIL_CACHE_BYTES) {
+        return
+      }
+      val sortedOldestFirst = files.sortedBy { it.lastModified() }
+      var remaining = files.size
+      for (file in sortedOldestFirst) {
+        if (remaining <= (MAX_DISK_THUMBNAIL_CACHE_FILES * 0.8).toInt() &&
+          totalBytes <= (MAX_DISK_THUMBNAIL_CACHE_BYTES * 0.8).toLong()
+        ) {
+          break
+        }
+        val len = file.length()
+        if (file.delete()) {
+          remaining--
+          totalBytes = (totalBytes - len).coerceAtLeast(0L)
+        }
+      }
+    } catch (_: Throwable) {
+      // Best-effort cleanup
+    }
   }
 
   /**
    * Returns a previously decoded thumbnail [Bitmap] from the in-memory LRU cache if available,
    * or `null` if it has not been decoded yet. Safe to call on the main UI thread without blocking.
    */
-  fun getCachedThumbnailBitmap(file: File, reqSizePx: Int = 360): Bitmap? {
-    val key = thumbnailCacheKey(file, reqSizePx)
+  fun getCachedThumbnailBitmap(
+    file: File,
+    reqSizePx: Int = 360,
+    lastModifiedMs: Long = -1L,
+  ): Bitmap? {
+    val key = thumbnailCacheKey(file, reqSizePx, lastModifiedMs)
     synchronized(thumbnailCacheLock) {
       return thumbnailCache[key]
     }
@@ -2192,17 +2355,41 @@ object GalleryEngine {
   }
 
   /**
-   * Pre-decodes and caches album cover thumbnails in the background on [Dispatchers.IO] for [albums].
+   * Pre-decodes and caches album cover thumbnails in the background on a bounded I/O pool for [albums].
    */
   suspend fun prefetchAlbumArt(
     albums: List<GalleryAlbum>,
     reqSizePx: Int = 360,
-  ) = withContext(Dispatchers.IO) {
+  ) = withContext(thumbnailPrefetchDispatcher) {
     for (album in albums) {
       ensureActive()
       val coverFile = album.mostRecentPhoto ?: continue
-      if (getCachedThumbnailBitmap(coverFile, reqSizePx) == null) {
-        decodeThumbnailBitmap(coverFile, reqSizePx = reqSizePx)
+      if (getCachedThumbnailBitmap(coverFile, reqSizePx, album.lastModifiedMs) == null) {
+        decodeThumbnailBitmap(coverFile, reqSizePx = reqSizePx, lastModifiedMs = album.lastModifiedMs)
+      }
+    }
+  }
+
+  /**
+   * Speculatively prefetches upcoming photo thumbnails on a low-concurrency background pool,
+   * yielding whenever visible tiles are actively decoding.
+   */
+  suspend fun prefetchPhotoThumbnails(
+    photos: List<GalleryPhoto>,
+    reqSizePx: Int = 360,
+  ) = withContext(thumbnailPrefetchDispatcher) {
+    for (photo in photos) {
+      ensureActive()
+      if (isThumbnailDecodingActive()) {
+        delay(80L)
+        ensureActive()
+      }
+      if (getCachedThumbnailBitmap(photo.file, reqSizePx, photo.lastModifiedMs) == null) {
+        decodeThumbnailBitmap(
+          file = photo.file,
+          reqSizePx = reqSizePx,
+          lastModifiedMs = photo.lastModifiedMs,
+        )
       }
     }
   }
@@ -3107,15 +3294,29 @@ object GalleryEngine {
   }
 
   /**
-   * Asynchronously decodes a downsampled thumbnail [Bitmap] from [file] on a background thread
-   * ([Dispatchers.IO]), caching the result in memory for subsequent UI lookups.
+   * Asynchronously decodes a downsampled thumbnail [Bitmap] from [file] on a bounded background
+   * decode pool, caching the result in memory and on disk for subsequent UI lookups.
    */
-  suspend fun loadThumbnailBitmapAsync(file: File, reqSizePx: Int = 360): Bitmap? {
-    getCachedThumbnailBitmap(file, reqSizePx)?.let { return it }
-    return withContext(Dispatchers.IO) {
+  suspend fun loadThumbnailBitmapAsync(
+    file: File,
+    reqSizePx: Int = 360,
+    lastModifiedMs: Long = -1L,
+  ): Bitmap? {
+    getCachedThumbnailBitmap(file, reqSizePx, lastModifiedMs)?.let { return it }
+    return withContext(thumbnailDecodeDispatcher) {
       ensureActive()
-      decodeThumbnailBitmap(file, reqSizePx)
+      activeThumbnailDecodeCount.incrementAndGet()
+      try {
+        decodeThumbnailBitmap(file, reqSizePx, lastModifiedMs)
+      } finally {
+        activeThumbnailDecodeCount.decrementAndGet()
+      }
     }
+  }
+
+  private fun isOpaqueImageExtension(file: File): Boolean {
+    val ext = file.extension.lowercase(Locale.ROOT)
+    return ext == "jpg" || ext == "jpeg" || ext == "bmp"
   }
 
   /**
@@ -3124,8 +3325,14 @@ object GalleryEngine {
    * portrait camera photos are always oriented upright for display, ML Kit Object Detection, OCR,
    * and coordinate mapping.
    */
-  fun decodeOrientedBitmapFromFile(file: File, maxDimensionPx: Int = 0): Bitmap? {
+  fun decodeOrientedBitmapFromFile(
+    file: File,
+    maxDimensionPx: Int = 0,
+    preferRgb565: Boolean = false,
+    precomputedOrientation: Int? = null,
+  ): Bitmap? {
     if (!file.exists() || !file.isFile) return null
+    val useRgb565 = preferRgb565 && isOpaqueImageExtension(file)
     return try {
       val decoded = if (maxDimensionPx <= 0) {
         BitmapFactory.decodeFile(file.absolutePath)
@@ -3141,18 +3348,23 @@ object GalleryEngine {
         } else {
           var inSampleSize = 1
           val maxDim = maxOf(width, height)
-          while ((maxDim / inSampleSize) > maxDimensionPx) {
+          val upperThreshold = (maxDimensionPx * 1.4f).roundToInt().coerceAtLeast(maxDimensionPx)
+          while ((maxDim / inSampleSize) > upperThreshold) {
             inSampleSize *= 2
           }
           val decodeOptions = BitmapFactory.Options().apply {
             this.inSampleSize = inSampleSize
-            this.inPreferredConfig = Bitmap.Config.ARGB_8888
+            this.inPreferredConfig = if (useRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
           }
           BitmapFactory.decodeFile(file.absolutePath, decodeOptions)
         }
       } ?: return null
 
-      applyExifOrientationIfNeeded(file, decoded)
+      if (precomputedOrientation != null) {
+        applyExifOrientationToBitmap(decoded, precomputedOrientation)
+      } else {
+        applyExifOrientationIfNeeded(file, decoded)
+      }
     } catch (_: Throwable) {
       null
     }
@@ -3281,84 +3493,149 @@ object GalleryEngine {
 
   /**
    * Decodes a thumbnail [Bitmap] from [file] with downsampling to prevent OOM on large camera photos,
-   * storing the decoded bitmap in the in-memory byte-bounded LRU cache.
+   * storing the decoded bitmap in both the in-memory byte-bounded LRU cache and the optional disk cache.
    */
-  fun decodeThumbnailBitmap(file: File, reqSizePx: Int = 360): Bitmap? {
+  fun decodeThumbnailBitmap(
+    file: File,
+    reqSizePx: Int = 360,
+    lastModifiedMs: Long = -1L,
+  ): Bitmap? {
     if (!file.exists() || !file.isFile) return null
-    getCachedThumbnailBitmap(file, reqSizePx)?.let { return it }
+    val targetMaxPx = normalizeThumbnailSizePx(reqSizePx)
+    val key = thumbnailCacheKey(file, targetMaxPx, lastModifiedMs)
+    synchronized(thumbnailCacheLock) {
+      thumbnailCache[key]?.let { return it }
+    }
 
-    val targetMaxPx = (reqSizePx * 2).coerceIn(240, 1024)
-
-    if (VideoEditorEngine.isVideoFile(file)) {
-      val retriever = MediaMetadataRetriever()
-      return try {
-        retriever.setDataSource(file.absolutePath)
-        val rawFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-          val metaW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-          val metaH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-          val metaRot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-          val (dispW, dispH) = resolveVideoDisplayDimensions(metaW, metaH, metaRot)
-          val (dstW, dstH) = if (dispW > 0 && dispH > 0) {
-            val maxEdge = maxOf(dispW, dispH)
-            if (maxEdge > targetMaxPx) {
-              val scale = targetMaxPx.toFloat() / maxEdge.toFloat()
-              (dispW * scale).roundToInt().coerceAtLeast(32) to (dispH * scale).roundToInt().coerceAtLeast(32)
-            } else {
-              dispW to dispH
-            }
-          } else {
-            targetMaxPx to targetMaxPx
-          }
-          retriever.getScaledFrameAtTime(
-            0L,
-            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-            dstW,
-            dstH,
-          ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-        } else {
-          retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+    val keyLock = inFlightDecodeLocks.computeIfAbsent(key) { Any() }
+    return try {
+      synchronized(keyLock) {
+        synchronized(thumbnailCacheLock) {
+          thumbnailCache[key]?.let { return it }
         }
 
-        val frame = if (rawFrame != null && maxOf(rawFrame.width, rawFrame.height) > targetMaxPx) {
-          val scale = targetMaxPx.toFloat() / maxOf(rawFrame.width, rawFrame.height).toFloat()
-          val sw = (rawFrame.width * scale).roundToInt().coerceAtLeast(32)
-          val sh = (rawFrame.height * scale).roundToInt().coerceAtLeast(32)
-          val scaled = Bitmap.createScaledBitmap(rawFrame, sw, sh, true)
-          if (scaled != null && scaled !== rawFrame) {
-            try {
-              rawFrame.recycle()
-            } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
-            scaled
-          } else {
-            rawFrame
+        val isVideo = VideoEditorEngine.isVideoFile(file)
+        val preferRgb565 = isVideo || isOpaqueImageExtension(file)
+
+        // Fast path: check persistent disk thumbnail cache
+        readThumbnailFromDiskCache(key, preferRgb565 = preferRgb565)?.let { diskBitmap ->
+          putCachedThumbnailBitmap(key, diskBitmap)
+          return diskBitmap
+        }
+
+        val decodedBitmap: Bitmap? = if (isVideo) {
+          decodeVideoThumbnailBitmap(file, targetMaxPx)
+        } else {
+          decodeImageThumbnailBitmap(file, targetMaxPx)
+        }
+
+        if (decodedBitmap != null) {
+          putCachedThumbnailBitmap(key, decodedBitmap)
+          writeThumbnailToDiskCache(key, decodedBitmap)
+        }
+        decodedBitmap
+      }
+    } finally {
+      inFlightDecodeLocks.remove(key, keyLock)
+    }
+  }
+
+  private fun decodeImageThumbnailBitmap(file: File, targetMaxPx: Int): Bitmap? {
+    return try {
+      val ext = file.extension.lowercase(Locale.ROOT)
+      var exifOrientation: Int? = null
+      if (ext == "jpg" || ext == "jpeg") {
+        try {
+          val exif = ExifInterface(file.absolutePath)
+          val orientation = exif.getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+          )
+          exifOrientation = orientation
+          if (exif.hasThumbnail()) {
+            val thumbBytes = exif.thumbnailBytes
+            if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+              val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size, bounds)
+              val minAcceptablePx = (targetMaxPx * 0.6f).roundToInt().coerceAtLeast(160)
+              if (maxOf(bounds.outWidth, bounds.outHeight) >= minAcceptablePx) {
+                val opts = BitmapFactory.Options().apply {
+                  inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                val thumbBmp = BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size, opts)
+                if (thumbBmp != null) {
+                  return applyExifOrientationToBitmap(thumbBmp, orientation)
+                }
+              }
+            }
           }
+        } catch (_: Throwable) {
+          // Fall back to full-file downsampled decode below
+        }
+      }
+      decodeOrientedBitmapFromFile(
+        file = file,
+        maxDimensionPx = targetMaxPx,
+        preferRgb565 = true,
+        precomputedOrientation = exifOrientation,
+      )
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun decodeVideoThumbnailBitmap(file: File, targetMaxPx: Int): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+      retriever.setDataSource(file.absolutePath)
+      val rawFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        val metaW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+        val metaH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+        val metaRot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        val (dispW, dispH) = resolveVideoDisplayDimensions(metaW, metaH, metaRot)
+        val (dstW, dstH) = if (dispW > 0 && dispH > 0) {
+          val maxEdge = maxOf(dispW, dispH)
+          if (maxEdge > targetMaxPx) {
+            val scale = targetMaxPx.toFloat() / maxEdge.toFloat()
+            (dispW * scale).roundToInt().coerceAtLeast(32) to (dispH * scale).roundToInt().coerceAtLeast(32)
+          } else {
+            dispW to dispH
+          }
+        } else {
+          targetMaxPx to targetMaxPx
+        }
+        retriever.getScaledFrameAtTime(
+          0L,
+          MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+          dstW,
+          dstH,
+        ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      } else {
+        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      }
+
+      if (rawFrame != null && maxOf(rawFrame.width, rawFrame.height) > targetMaxPx) {
+        val scale = targetMaxPx.toFloat() / maxOf(rawFrame.width, rawFrame.height).toFloat()
+        val sw = (rawFrame.width * scale).roundToInt().coerceAtLeast(32)
+        val sh = (rawFrame.height * scale).roundToInt().coerceAtLeast(32)
+        val scaled = Bitmap.createScaledBitmap(rawFrame, sw, sh, true)
+        if (scaled != null && scaled !== rawFrame) {
+          try {
+            rawFrame.recycle()
+          } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
+          scaled
         } else {
           rawFrame
         }
-
-        if (frame != null) {
-          val key = thumbnailCacheKey(file, reqSizePx)
-          putCachedThumbnailBitmap(key, frame)
-        }
-        frame
-      } catch (_: Throwable) {
-        null
-      } finally {
-        try {
-          retriever.release()
-        } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
+      } else {
+        rawFrame
       }
-    }
-
-    return try {
-      val decoded = decodeOrientedBitmapFromFile(file, maxDimensionPx = targetMaxPx)
-      if (decoded != null) {
-        val key = thumbnailCacheKey(file, reqSizePx)
-        putCachedThumbnailBitmap(key, decoded)
-      }
-      decoded
     } catch (_: Throwable) {
       null
+    } finally {
+      try {
+        retriever.release()
+      } catch (e: Throwable) { ToolboxLogger.w("GalleryEngine", "Suppressed Throwable", e) }
     }
   }
 
@@ -4373,6 +4650,7 @@ object GalleryEngine {
     photos: List<GalleryPhoto>,
     cacheFile: File? = null,
     context: Context? = null,
+    shouldPause: () -> Boolean = { false },
     onProgress: (indexedCount: Int, totalToIndex: Int, snapshot: Map<String, GalleryPhotoIndexEntry>) -> Unit = { _, _, _ -> },
   ): Map<String, GalleryPhotoIndexEntry> = withContext(Dispatchers.Default) {
     loadIndexCacheFromDisk(cacheFile)
@@ -4391,6 +4669,7 @@ object GalleryEngine {
     onProgress(0, totalToIndex, getAllCachedPhotoIndices())
 
     val currentJob = coroutineContext[Job]
+    var lastUiEmitMs = System.currentTimeMillis()
     BackgroundProcessManager.runTask(
       context = context,
       taskId = "gallery_photo_indexing",
@@ -4403,16 +4682,25 @@ object GalleryEngine {
     ) { taskHandle ->
       unindexed.forEachIndexed { idx, photo ->
         ensureActive()
+        while (shouldPause() || isThumbnailDecodingActive()) {
+          ensureActive()
+          delay(150L)
+        }
         indexSinglePhoto(photo.file)
         val completed = idx + 1
-        val snapshot = getAllCachedPhotoIndices()
-        onProgress(completed, totalToIndex, snapshot)
-        taskHandle.update(
-          detail = "$completed / $totalToIndex photos",
-          progress = completed,
-          maxProgress = totalToIndex,
-        )
-        if (completed % 4 == 0 || completed == totalToIndex) {
+        val nowMs = System.currentTimeMillis()
+        val shouldEmitUi = completed == totalToIndex ||
+          completed % 8 == 0 ||
+          (nowMs - lastUiEmitMs) >= 500L
+        if (shouldEmitUi) {
+          lastUiEmitMs = nowMs
+          val snapshot = getAllCachedPhotoIndices()
+          onProgress(completed, totalToIndex, snapshot)
+          taskHandle.update(
+            detail = "$completed / $totalToIndex photos",
+            progress = completed,
+            maxProgress = totalToIndex,
+          )
           saveIndexCacheToDisk(cacheFile, snapshot)
         }
       }

@@ -286,8 +286,26 @@ fun DocumentViewerScreen(
     }
   }
 
-  if (onNavigateBack != null) {
-    BackHandler { onNavigateBack() }
+  fun closeDocument() {
+    currentFile = null
+    pageBitmaps = emptyList()
+    pageLinksMap = emptyMap()
+    activeLinkDialog = null
+    currentPageIndex = 0
+    editHistory.reset()
+    syncHistoryState()
+  }
+
+  fun navigateBackAfterSaveOrClose() {
+    if (onNavigateBack != null) {
+      onNavigateBack()
+    } else {
+      closeDocument()
+    }
+  }
+
+  if (onNavigateBack != null || currentFile != null) {
+    BackHandler { navigateBackAfterSaveOrClose() }
   }
 
   val safeCurrentPageIndex =
@@ -406,23 +424,7 @@ fun DocumentViewerScreen(
                   Toast.LENGTH_SHORT,
                 )
                 .show()
-              val savedScroll = documentScrollState.value
-              val savedPage = safeCurrentPageIndex
-              currentFile = savedFile
-              editHistory.reset()
-              syncHistoryState()
-              val renderedSaved =
-                withContext(Dispatchers.IO) {
-                  DocumentViewerEngine.renderAllPagesWithLinks(savedFile)
-                }
-              pageBitmaps = renderedSaved.map { it.bitmap }
-              pageLinksMap =
-                renderedSaved
-                  .mapIndexed { idx, page -> idx to page.links }
-                  .filter { (_, links) -> links.isNotEmpty() }
-                  .toMap()
-              currentPageIndex = savedPage
-              documentScrollState.scrollTo(savedScroll)
+              navigateBackAfterSaveOrClose()
             }
             .onFailure { err ->
               Toast.makeText(
@@ -452,7 +454,11 @@ fun DocumentViewerScreen(
       hasDocument = currentFile != null && pageCount > 0,
       canUndo = editHistory.canUndo,
       canRedo = editHistory.canRedo,
-      onNavigateBack = onNavigateBack,
+      onNavigateBack = if (onNavigateBack != null || currentFile != null) {
+        { navigateBackAfterSaveOrClose() }
+      } else {
+        null
+      },
       onUndo = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (editHistory.undo()) syncHistoryState()
@@ -483,34 +489,12 @@ fun DocumentViewerScreen(
           )
         }
       },
-      onClose = {
-        currentFile = null
-        pageBitmaps = emptyList()
-        pageLinksMap = emptyMap()
-        activeLinkDialog = null
-        currentPageIndex = 0
-        editHistory.reset()
-        syncHistoryState()
-      },
       onSave = { showSaveDialog = true },
     )
 
     if (currentFile == null || (pageCount == 0 && !isLoadingPage)) {
       OpenFileInitialView(
         onOpenFile = { documentPickerLauncher.launch(arrayOf("*/*")) },
-        onUseSample = {
-          scope.launch {
-            isLoadingPage = true
-            val sampleFile =
-              withContext(Dispatchers.IO) {
-                FileManagerEngine.getOrCreateSamplePdfFile(context)
-              }
-            currentFile = sampleFile
-          }
-        },
-        sampleButtonText = "or try sample document",
-        sampleButtonIcon = Icons.Default.Description,
-        sampleButtonTestTag = "open_sample_pdf_button",
       )
     } else {
       // Main Scrollable Document Viewport (fits screen width when first loaded)
@@ -784,7 +768,6 @@ private fun DocumentViewerTopBar(
   onUndo: () -> Unit,
   onRedo: () -> Unit,
   onShare: () -> Unit,
-  onClose: () -> Unit,
   onSave: () -> Unit,
 ) {
   val subtext =
@@ -833,16 +816,6 @@ private fun DocumentViewerTopBar(
           Icon(
             Icons.Default.Share,
             contentDescription = "Share Document",
-            modifier = Modifier.size(20.dp),
-          )
-        }
-        IconButton(
-          onClick = onClose,
-          modifier = Modifier.size(36.dp).testTag("pdf_close_button"),
-        ) {
-          Icon(
-            Icons.Default.Close,
-            contentDescription = "Close Document",
             modifier = Modifier.size(20.dp),
           )
         }

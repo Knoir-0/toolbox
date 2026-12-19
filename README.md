@@ -2,13 +2,13 @@
 
 A modern, offline-first multi-tool utility app for Android built with **Jetpack Compose**, **Material 3**, and **Kotlin**.
 
-Toolbox consolidates 39 everyday utilities—from notes, tasks, and calendar planning to media editing, music playback, measurement, board games, and hardware tools—into a single private, customizable app with zero analytics or network requests.
+Toolbox consolidates 40 everyday utilities—from notes, tasks, and calendar planning to media editing, music playback, measurement, board games, and hardware tools—into a single private, customizable app with zero analytics or network requests.
 
 ---
 
 ## 🛠️ Included Tools
 
-39 tools organized into 12 categories. Tools marked `†` are hidden by default and can be enabled in **Settings** (or launched anytime via **Search**).
+40 tools organized into 12 categories. Tools marked `†` are hidden by default and can be enabled in **Settings** (or launched anytime via **Search**).
 
 | Tool | Category | Summary |
 | :--- | :--- | :--- |
@@ -29,6 +29,7 @@ Toolbox consolidates 39 everyday utilities—from notes, tasks, and calendar pla
 | **📁 Files** | Files | Offline file manager with list/pinchable grid views, breadcrumbs, removable drive hot-plug & eject support, text/code editor, MD5 inspector, folder shortcuts, and cross-tool handoffs. |
 | **🔄 Convert** `†` | Files | Offline 35-format converter (image, audio, video, document, archive) using Android/Media3 APIs, FFmpeg, ML Kit OCR, and Whisper speech-to-text. |
 | **📄 Document Viewer** `†` | Files | Paginated viewer for PDF, text/markup, and Office documents with continuous scrolling, clickable hyperlinks/emails/phone numbers, freehand drawing, text annotations, and annotated PDF export. |
+| **📝 Text Editor** `†` | Files | Plain-text and code file editor with monospace formatting, undo/redo history, live-highlighted case-sensitive find & replace, line/character counts, and read-only safety for large (>2 MB) files. |
 | **🗜️ Archive** `†` | Files | Explorer, extractor, and compressor for `.zip`, `.tar`, `.tar.gz`, and `.gz`, supporting AES-256 / ZipCrypto password encryption and in-archive previews. |
 | **🖼️ Viewer** `†` | Design | Full-screen image and animated GIF/WebP viewer with pinch-to-zoom, double-tap zoom, folder paging, pull-up OCR/QR & file info inspector, and live color picker. |
 | **🖌️ Image Editor** `†` | Design | Non-destructive photo editor with crop/rotate/flip, color adjustments, filters, freehand drawing, text overlays, and PNG/JPEG export. |

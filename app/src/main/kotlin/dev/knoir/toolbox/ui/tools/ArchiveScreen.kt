@@ -793,21 +793,6 @@ fun ArchiveScreen(
             preselectedFilesForZip = emptyList()
             showCreateZipDialog = true
           },
-          onUseSample = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            coroutineScope.launch {
-              isBusy = true
-              val sampleFile = withContext(Dispatchers.IO) {
-                FileManagerEngine.getOrCreateSampleArchiveFile(context)
-              }
-              isBusy = false
-              activeArchiveFile = sampleFile
-              currentVirtualDir = ""
-              selectedArchivePaths = emptySet()
-              isSelectionMode = false
-              archiveRevision++
-            }
-          },
           isLoading = isBusy,
           modifier = Modifier.weight(1f),
         )
@@ -1761,7 +1746,6 @@ private fun ArchiveInitialTopBar(
 private fun ArchiveInitialView(
   onOpenFile: () -> Unit,
   onCreateZip: () -> Unit,
-  onUseSample: () -> Unit,
   isLoading: Boolean,
   modifier: Modifier = Modifier,
 ) {
@@ -1833,25 +1817,6 @@ private fun ArchiveInitialView(
         Text(
           text = "create zip from files",
           style = MaterialTheme.typography.labelLarge,
-        )
-      }
-
-      TextButton(
-        onClick = onUseSample,
-        enabled = !isLoading,
-        modifier = Modifier.testTag("open_sample_archive_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Default.Inventory2,
-          contentDescription = null,
-          modifier = Modifier.size(16.dp),
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-          text = "or try sample archive",
-          style = MaterialTheme.typography.labelLarge,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
     }

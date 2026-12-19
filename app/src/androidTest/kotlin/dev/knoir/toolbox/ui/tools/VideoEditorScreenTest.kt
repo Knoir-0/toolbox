@@ -23,7 +23,7 @@ class VideoEditorScreenTest {
   val composeTestRule = createAndroidComposeRule<ComponentActivity>()
 
   @Test
-  fun emptyState_displaysOpenActionsAndSampleVideoButton() {
+  fun emptyState_displaysOpenActions() {
     composeTestRule.setContent {
       ToolboxTheme {
         VideoEditorScreen()
@@ -36,8 +36,6 @@ class VideoEditorScreenTest {
     composeTestRule.onNodeWithTag("open_video_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("tap_to_open_file_text").assertIsDisplayed()
     composeTestRule.onNodeWithText("tap to open file").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("open_sample_video_button").assertIsDisplayed()
-    composeTestRule.onNodeWithText("or try sample video").assertIsDisplayed()
   }
 
   @Test

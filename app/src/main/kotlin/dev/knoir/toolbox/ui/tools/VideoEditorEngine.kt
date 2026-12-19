@@ -1888,46 +1888,4 @@ object VideoEditorEngine {
     }
     outFile
   }
-
-  /**
-   * Generates a real, playable 4-second 640×360 30fps sample MP4 video with animated test patterns
-   * and a gentle audio tone using FFmpeg's built-in `lavfi` `testsrc2` + `sine` generators.
-   */
-  suspend fun generateSampleVideo(
-    context: Context,
-    samplesRoot: File = FileManagerEngine.getSamplesDirectory(context),
-  ): File? = withContext(Dispatchers.IO) {
-    val sampleFile = FileManagerEngine.getSampleVideoFile(context = context, samplesRoot = samplesRoot)
-    if (sampleFile.exists() && sampleFile.length() > 1024L) {
-      return@withContext sampleFile
-    }
-
-    val encoders = listOf(
-      listOf("-c:v", "h264_mediacodec", "-b:v", "2000000"),
-      listOf("-c:v", "mpeg4", "-q:v", "4"),
-    )
-
-    for (videoEncoderArgs in encoders) {
-      if (sampleFile.exists()) sampleFile.delete()
-      val args = buildList {
-        add("-y")
-        addAll(listOf("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=4"))
-        addAll(listOf("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=4"))
-        addAll(videoEncoderArgs)
-        addAll(listOf("-pix_fmt", "yuv420p"))
-        addAll(listOf("-af", "volume=0.25,afade=t=in:st=0:d=0.3,afade=t=out:st=3.5:d=0.5"))
-        addAll(listOf("-c:a", "aac", "-b:a", "128k"))
-        addAll(listOf("-movflags", "+faststart"))
-        add(sampleFile.absolutePath)
-      }
-      try {
-        val session = FFmpegKit.executeWithArguments(args.toTypedArray())
-        if (ReturnCode.isSuccess(session.returnCode) && sampleFile.exists() && sampleFile.length() > 1024L) {
-          return@withContext sampleFile
-        }
-      } catch (e: Throwable) { ToolboxLogger.w("VideoEditorEngine", "Suppressed Throwable", e) }
-    }
-
-    null
-  }
 }

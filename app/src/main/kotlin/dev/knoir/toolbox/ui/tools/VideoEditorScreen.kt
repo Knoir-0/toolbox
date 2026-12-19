@@ -197,7 +197,6 @@ fun VideoEditorScreen(
   var seekTargetMs by remember { mutableLongStateOf(0L) }
 
   var isLoadingVideo by remember { mutableStateOf(false) }
-  var isGeneratingSample by remember { mutableStateOf(false) }
   var showExportDialog by remember { mutableStateOf(false) }
   var exportOptions by remember { mutableStateOf(VideoExportOptions()) }
 
@@ -285,10 +284,28 @@ fun VideoEditorScreen(
     }
   }
 
-  BackHandler(enabled = onNavigateBack != null) {
-    performWithDiscardCheck {
+  fun closeVideo() {
+    isPlaying = false
+    metadata = null
+    editState = VideoEditState()
+    filmstripFrames = emptyList()
+    history.clear()
+    historyRevision++
+    lastExportResult = null
+  }
+
+  fun navigateBackAfterSaveOrClose() {
+    if (onNavigateBack != null) {
       isPlaying = false
-      onNavigateBack?.invoke()
+      onNavigateBack()
+    } else {
+      closeVideo()
+    }
+  }
+
+  BackHandler(enabled = onNavigateBack != null || metadata != null) {
+    performWithDiscardCheck {
+      navigateBackAfterSaveOrClose()
     }
   }
 
@@ -346,54 +363,26 @@ fun VideoEditorScreen(
           haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
       },
-      onClose = {
-        performWithDiscardCheck {
-          isPlaying = false
-          metadata = null
-          editState = VideoEditState()
-          filmstripFrames = emptyList()
-          history.clear()
-          historyRevision++
-          lastExportResult = null
-          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-      },
       onExportClick = {
         isPlaying = false
         showExportDialog = true
       },
-      onNavigateBack = onNavigateBack?.let { navBack ->
+      onNavigateBack = if (onNavigateBack != null || currentMetadata != null) {
         {
           performWithDiscardCheck {
-            isPlaying = false
-            navBack()
+            navigateBackAfterSaveOrClose()
           }
         }
+      } else {
+        null
       },
     )
 
     if (currentMetadata == null) {
       OpenFileInitialView(
         onOpenFile = { systemVideoPickerLauncher.launch("video/*") },
-        onUseSample = {
-          if (!isGeneratingSample && !isLoadingVideo) {
-            coroutineScope.launch {
-              isGeneratingSample = true
-              val sample = VideoEditorEngine.generateSampleVideo(context)
-              isGeneratingSample = false
-              if (sample != null) {
-                loadVideoFile(sample)
-              } else {
-                Toast.makeText(context, "Could not generate sample clip", Toast.LENGTH_SHORT).show()
-              }
-            }
-          }
-        },
-        sampleButtonText = if (isGeneratingSample) "generating sample video..." else "or try sample video",
-        sampleButtonIcon = Icons.Default.Movie,
-        sampleButtonTestTag = "open_sample_video_button",
         openButtonTestTag = "open_video_button",
-        isLoading = isLoadingVideo || isGeneratingSample,
+        isLoading = isLoadingVideo,
         modifier = Modifier.weight(1f),
       )
     } else {
@@ -866,6 +855,7 @@ fun VideoEditorScreen(
             lastExportResult = result
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+            navigateBackAfterSaveOrClose()
           } else if (!result.cancelled) {
             Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
           }
@@ -974,7 +964,6 @@ private fun VideoEditorTopBar(
   canRedo: Boolean,
   onUndo: () -> Unit,
   onRedo: () -> Unit,
-  onClose: () -> Unit,
   onExportClick: () -> Unit,
   onNavigateBack: (() -> Unit)? = null,
 ) {
@@ -1013,18 +1002,6 @@ private fun VideoEditorTopBar(
           Icon(
             imageVector = Icons.AutoMirrored.Filled.Redo,
             contentDescription = "Redo",
-            modifier = Modifier.size(20.dp),
-          )
-        }
-        IconButton(
-          onClick = onClose,
-          modifier = Modifier
-            .size(36.dp)
-            .testTag("editor_close_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Default.Close,
-            contentDescription = "Close Video",
             modifier = Modifier.size(20.dp),
           )
         }

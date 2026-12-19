@@ -341,6 +341,14 @@ object SearchEngine {
       keywords = listOf("document viewer", "pdf", "pdf viewer", "document", "docx", "xlsx", "pptx", "odt", "ods", "odp", "markdown", "rtf", "html", "txt", "log", "reader", "annotate", "highlighter", "pen", "ebook", "markup"),
       sampleQueries = listOf("Document Viewer", "Annotate PDF", "DOCX", "Highlighter"),
     ),
+    Tool.TEXT_EDITOR to ToolSearchMetadata(
+      tool = Tool.TEXT_EDITOR,
+      summary = "Plain-text & code file editor with undo/redo and find & replace",
+      description = "Edit plain-text, Markdown, JSON, XML, log, and source code files in place with monospace formatting, undo/redo history, and live-highlighted find & replace.",
+      capabilities = listOf("In-Place Text & Code File Editing", "Undo & Redo History", "Find & Replace with Match Case & Highlighting", "Line & Character Count Telemetry", "Read-Only Safety for Large (>2 MB) Files"),
+      keywords = listOf("text editor", "code editor", "edit text", "txt", "markdown", "json", "xml", "log", "find and replace", "undo", "redo", "plain text", "source code"),
+      sampleQueries = listOf("Text Editor", "Find and Replace", "Edit Text"),
+    ),
     Tool.ARCHIVE to ToolSearchMetadata(
       tool = Tool.ARCHIVE,
       summary = "Archive manager to inspect, extract & create ZIP, TAR, TAR.GZ & GZ bundles",
@@ -2520,6 +2528,16 @@ object SearchEngine {
       tool = Tool.AUDIO_EDITOR,
       resultType = SearchResultType.MEDIA_CAPABILITY,
       keywords = "audio editor waveform trim fade in fade out normalize gain db wav",
+    ),
+    FeatureCatalogItem(
+      id = "feature_text_editor_find_replace",
+      title = "Text & Code Editor with Undo/Redo & Find/Replace",
+      subtitle = "In-place plain-text & source code editing with live match highlighting",
+      snippet = "Open text, Markdown, JSON, XML, log, and code files with undo/redo history and case-sensitive find & replace.",
+      badgeLabel = "Text Editing",
+      tool = Tool.TEXT_EDITOR,
+      resultType = SearchResultType.MEDIA_CAPABILITY,
+      keywords = "text editor code editor find replace undo redo txt md json xml log",
     ),
   )
 

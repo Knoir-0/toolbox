@@ -2435,11 +2435,7 @@ class MusicPlaybackSession(
     if (dir != null) {
       try {
         val playableFile = if (track.isSampleTrack || track.file == null || !track.file.exists()) {
-          if (appContext != null) {
-            FileManagerEngine.getOrCreateSampleMusicFile(track, appContext)
-          } else {
-            MusicPlayerEngine.ensurePlayableSampleWavFile(dir, track)
-          }
+          MusicPlayerEngine.ensurePlayableSampleWavFile(dir, track)
         } else {
           track.file
         }
@@ -2790,9 +2786,9 @@ class MusicPlaybackSession(
       return existing
     }
     return try {
+      val targetCacheDir = cacheDir ?: context?.cacheDir
       when {
-        context != null -> FileManagerEngine.getOrCreateSampleMusicFile(track, context)
-        cacheDir != null -> MusicPlayerEngine.ensurePlayableSampleWavFile(cacheDir, track)
+        targetCacheDir != null -> MusicPlayerEngine.ensurePlayableSampleWavFile(targetCacheDir, track)
         else -> existing
       }
     } catch (_: Throwable) {

@@ -1146,30 +1146,6 @@ object FileManagerEngine {
     return currentDirectory.absoluteFile.normalize().parentFile
   }
 
-  const val SAMPLES_VOLUME_ID = "samples_root"
-  const val SAMPLES_FOLDER_NAME = "Samples"
-
-  /**
-   * Resolves the dedicated Samples directory where all sample files in the app are stored.
-   */
-  fun getSamplesDirectory(context: android.content.Context? = null): File {
-    val baseDir = try {
-      context?.filesDir
-    } catch (_: Throwable) {
-      null
-    } ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp", "toolbox_samples")
-    return File(baseDir, SAMPLES_FOLDER_NAME)
-  }
-
-  /**
-   * Orders discovered storage volumes so that the built-in Samples folder always appears last,
-   * after the primary storage and all connected external / removable storage devices.
-   */
-  fun orderStorageVolumes(volumes: List<StorageVolumeInfo>): List<StorageVolumeInfo> {
-    val (samples, storageDevices) = volumes.partition { it.id == SAMPLES_VOLUME_ID }
-    return storageDevices + samples
-  }
-
   /**
    * Returns true if the given Android storage volume state represents a currently mounted volume.
    */
@@ -1237,11 +1213,9 @@ object FileManagerEngine {
    * Discovers all available storage volumes on the device:
    * 1. Primary root folder (storage/emulated/0)
    * 2. Connected external / removable storage devices (SD cards, USB OTG drives)
-   * 3. Samples folder (built-in sample files across all tools), always placed last.
    */
   fun getStorageVolumes(context: android.content.Context?): List<StorageVolumeInfo> {
     val primaryRoot = getUserRootDirectory()
-    val samplesRoot = getSamplesDirectory(context)
     val volumes = mutableListOf(
       StorageVolumeInfo(
         id = "primary_root",
@@ -1253,16 +1227,7 @@ object FileManagerEngine {
     )
 
     if (context == null) {
-      volumes.add(
-        StorageVolumeInfo(
-          id = SAMPLES_VOLUME_ID,
-          name = SAMPLES_FOLDER_NAME,
-          file = samplesRoot,
-          isPrimary = false,
-          isRemovable = false,
-        ),
-      )
-      return orderStorageVolumes(volumes)
+      return volumes
     }
 
     try {
@@ -1383,19 +1348,7 @@ object FileManagerEngine {
       // In tests or headless environments, return the primary volume
     }
 
-    if (volumes.none { it.file.absolutePath == samplesRoot.absolutePath }) {
-      volumes.add(
-        StorageVolumeInfo(
-          id = SAMPLES_VOLUME_ID,
-          name = SAMPLES_FOLDER_NAME,
-          file = samplesRoot,
-          isPrimary = false,
-          isRemovable = false,
-        ),
-      )
-    }
-
-    return orderStorageVolumes(volumes)
+    return volumes
   }
 
   /**
@@ -1927,219 +1880,6 @@ object FileManagerEngine {
       val prefs = context.getSharedPreferences(FILES_PREFS_NAME, android.content.Context.MODE_PRIVATE)
       prefs.edit().clear().apply()
     } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
-  }
-
-  /**
-   * Returns (and creates if missing) the sample PNG image inside `<samplesRoot>/Images/sample_image.png`.
-   */
-  fun getOrCreateSampleImageFile(
-    context: android.content.Context? = null,
-    samplesRoot: File = getSamplesDirectory(context),
-  ): File {
-    val imagesDir = File(samplesRoot, "Images").apply { mkdirs() }
-    val targetFile = File(imagesDir, "sample_image.png")
-    if (targetFile.exists() && targetFile.length() > 64L) {
-      return targetFile
-    }
-    try {
-      val bmp = BitmapOperations.createSampleBitmap()
-      java.io.FileOutputStream(targetFile).use { out ->
-        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-      }
-    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
-    if (!targetFile.exists() || targetFile.length() == 0L) {
-      GalleryEngine.writeSolidColorPng(
-        outputFile = targetFile,
-        red = 0x8E,
-        green = 0x66,
-        blue = 0xA6,
-        width = 128,
-        height = 128,
-      )
-    }
-    return targetFile
-  }
-
-  /**
-   * Returns (and creates if missing) the sample WAV audio clip inside `<samplesRoot>/Audio/sample_chord_arpeggio.wav`.
-   */
-  fun getOrCreateSampleAudioFile(
-    context: android.content.Context? = null,
-    samplesRoot: File = getSamplesDirectory(context),
-  ): File {
-    val audioDir = File(samplesRoot, "Audio").apply { mkdirs() }
-    val targetFile = File(audioDir, "sample_chord_arpeggio.wav")
-    if (targetFile.exists() && targetFile.length() > 44L) {
-      return targetFile
-    }
-    val buffer = AudioEditorEngine.createSampleAudioBuffer()
-    AudioEditorEngine.writeWavFile(buffer, targetFile)
-    return targetFile
-  }
-
-  /**
-   * Returns (and creates if missing) a playable sample music track inside `<samplesRoot>/Music/<Artist> - <Title>.wav`.
-   */
-  fun getOrCreateSampleMusicFile(
-    track: MusicTrack,
-    context: android.content.Context? = null,
-    samplesRoot: File = getSamplesDirectory(context),
-  ): File {
-    val musicDir = File(samplesRoot, "Music").apply { mkdirs() }
-    val fileName = "${track.artist} - ${track.title}.wav"
-    return MusicPlayerEngine.ensurePlayableSampleWavFile(
-      cacheDir = musicDir,
-      track = track,
-      targetDir = musicDir,
-      fileName = fileName,
-    )
-  }
-
-  /**
-   * Returns (and creates if missing) the sample PDF document inside `<samplesRoot>/Documents/sample_document.pdf`.
-   */
-  fun getOrCreateSamplePdfFile(
-    context: android.content.Context? = null,
-    samplesRoot: File = getSamplesDirectory(context),
-  ): File {
-    val docsDir = File(samplesRoot, "Documents").apply { mkdirs() }
-    val targetFile = File(docsDir, "sample_document.pdf")
-    if (targetFile.exists() && targetFile.length() > 32L) {
-      return targetFile
-    }
-    try {
-      DocumentViewerEngine.generateSamplePdfFile(targetFile)
-    } catch (e: Throwable) { ToolboxLogger.w("FileManagerEngine", "Suppressed Throwable", e) }
-    if (!targetFile.exists() || targetFile.length() == 0L) {
-      targetFile.writeText(
-        """
-        %PDF-1.4
-        1 0 obj
-        << /Type /Catalog /Pages 2 0 R >>
-        endobj
-        2 0 obj
-        << /Type /Pages /Kids [3 0 R] /Count 1 >>
-        endobj
-        3 0 obj
-        << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>
-        endobj
-        trailer
-        << /Root 1 0 R >>
-        %%EOF
-        """.trimIndent()
-      )
-    }
-    return targetFile
-  }
-
-  /**
-   * Returns (and creates if missing) the sample ZIP archive inside `<samplesRoot>/Archives/sample_project_bundle.zip`.
-   */
-  fun getOrCreateSampleArchiveFile(
-    context: android.content.Context? = null,
-    samplesRoot: File = getSamplesDirectory(context),
-  ): File {
-    val archivesDir = File(samplesRoot, "Archives").apply { mkdirs() }
-    val targetFile = File(archivesDir, "sample_project_bundle.zip")
-    if (targetFile.exists() && targetFile.length() > 64L) {
-      return targetFile
-    }
-    return ArchiveEngine.generateSampleArchive(archivesDir, "sample_project_bundle.zip")
-  }
-
-  /**
-   * Returns the target file path for the sample MP4 video inside `<samplesRoot>/Videos/sample_clip.mp4`.
-   */
-  fun getSampleVideoFile(
-    context: android.content.Context? = null,
-    samplesRoot: File = getSamplesDirectory(context),
-  ): File {
-    val videosDir = File(samplesRoot, "Videos").apply { mkdirs() }
-    return File(videosDir, "sample_clip.mp4")
-  }
-
-  /**
-   * Seeds default sample files and directories in [baseDir], organizing all sample files across
-   * the app into categorized subfolders (`Documents/`, `Notes/`, `Images/`, `Audio/`, `Music/`,
-   * `Videos/`, and `Archives/`).
-   */
-  fun populateDefaultSampleFiles(
-    baseDir: File,
-    context: android.content.Context? = null,
-  ) {
-    if (!baseDir.exists()) baseDir.mkdirs()
-
-    val welcomeFile = File(baseDir, "Welcome.txt")
-    if (!welcomeFile.exists()) {
-      welcomeFile.writeText(
-        """
-        Welcome to the Toolbox Samples Folder!
-        ======================================
-        
-        All sample files across Toolbox are organized here:
-        - Documents/  — Sample PDF document, Markdown notes, and JSON config
-        - Notes/      — Sample plain-text checklists
-        - Images/     — Sample PNG artwork for Image Editor & Converter
-        - Videos/     — Sample MP4 clip for Video Editor
-        - Audio/      — Sample WAV chord arpeggio for Audio Editor
-        - Music/      — Sample synthesized music tracks for Music Player
-        - Archives/   — Sample ZIP project bundle for Archive
-        
-        Tap any file or open its context menu to preview, edit, or convert it!
-        """.trimIndent()
-      )
-    }
-
-    val docsDir = File(baseDir, "Documents").apply { mkdirs() }
-    val quickNotesFile = File(docsDir, "QuickNotes.md")
-    if (!quickNotesFile.exists()) {
-      quickNotesFile.writeText(
-        """
-        # Quick Notes
-        
-        - [x] Integrate Files tool into Toolbox
-        - [x] Support text viewing and editing
-        - [x] Add image preview and MD5 calculation
-        - [x] Centralize all app samples into the Samples folder
-        """.trimIndent()
-      )
-    }
-    val configFile = File(docsDir, "Config.json")
-    if (!configFile.exists()) {
-      configFile.writeText(
-        """
-        {
-          "appName": "Toolbox",
-          "version": "1.0",
-          "features": ["Calculator", "Unit Converter", "Dice Roller", "Files"]
-        }
-        """.trimIndent()
-      )
-    }
-    getOrCreateSamplePdfFile(context = context, samplesRoot = baseDir)
-
-    val notesDir = File(baseDir, "Notes").apply { mkdirs() }
-    val shoppingListFile = File(notesDir, "ShoppingList.txt")
-    if (!shoppingListFile.exists()) {
-      shoppingListFile.writeText(
-        """
-        - Apples
-        - Coffee beans
-        - Notebook
-        - USB-C cable
-        """.trimIndent()
-      )
-    }
-
-    getOrCreateSampleImageFile(context = context, samplesRoot = baseDir)
-    getOrCreateSampleAudioFile(context = context, samplesRoot = baseDir)
-    getOrCreateSampleArchiveFile(context = context, samplesRoot = baseDir)
-    File(baseDir, "Videos").mkdirs()
-
-    val musicDir = File(baseDir, "Music").apply { mkdirs() }
-    MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS.forEach { track ->
-      getOrCreateSampleMusicFile(track = track, context = context, samplesRoot = baseDir)
-    }
   }
 
   // =========================================================================

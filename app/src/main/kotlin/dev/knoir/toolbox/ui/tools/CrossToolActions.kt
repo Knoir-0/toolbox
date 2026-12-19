@@ -354,7 +354,10 @@ object CrossToolActions {
     showToast: Boolean = true,
   ): File? {
     return try {
-      val dir = targetDir ?: File(FileManagerEngine.getSamplesDirectory(context), "Documents").apply { mkdirs() }
+      val dir = targetDir ?: (
+        context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS)
+          ?: File(context.filesDir, "Documents")
+        ).apply { mkdirs() }
       if (!dir.exists()) dir.mkdirs()
       val sanitized = suggestedFileName
         .replace(Regex("[\\\\/:*?\"<>|]"), "_")

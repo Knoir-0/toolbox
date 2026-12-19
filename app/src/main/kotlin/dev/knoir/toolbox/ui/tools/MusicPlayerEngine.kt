@@ -91,11 +91,13 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -6448,6 +6450,39 @@ object MusicPlayerEngine {
   }
 
   private val GENRE_TOKEN_SPLIT_REGEX = Regex("[^\\p{L}\\p{N}]+")
+  private val MULTI_WHITESPACE_REGEX = Regex("\\s+")
+  private val IGNORED_ARTIST_NAMES_FOR_SIMILARITY = setOf(
+    "",
+    "unknown",
+    "unknown artist",
+    "various",
+    "various artists",
+    "va",
+    "v.a.",
+    "v/a",
+    "none",
+    "n/a",
+    "soundtrack",
+  )
+  private val IGNORED_ALBUM_NAMES_FOR_SIMILARITY = setOf(
+    "",
+    "unknown",
+    "unknown album",
+    "singles",
+    "single",
+    "none",
+    "n/a",
+  )
+
+  private fun normalizeArtistForSimilarity(artist: String): String? {
+    val normalized = artist.trim().lowercase(Locale.ROOT).replace(MULTI_WHITESPACE_REGEX, " ")
+    return normalized.takeUnless { it in IGNORED_ARTIST_NAMES_FOR_SIMILARITY }
+  }
+
+  private fun normalizeAlbumForSimilarity(album: String): String? {
+    val normalized = album.trim().lowercase(Locale.ROOT).replace(MULTI_WHITESPACE_REGEX, " ")
+    return normalized.takeUnless { it in IGNORED_ALBUM_NAMES_FOR_SIMILARITY }
+  }
 
   /**
    * Normalizes [genre] text into lowercase alphanumeric words/tokens for text-similarity comparison.
@@ -6661,6 +6696,265 @@ object MusicPlayerEngine {
     )
   }
 
+  private data class GenreArtistProfile(
+    val artistWeights: Map<String, Double>,
+    val norm: Double,
+    val totalWeight: Double,
+    val albumArtistKeys: Set<String>,
+  )
+
+  private fun buildGenreArtistProfiles(
+    genres: List<MusicGenre>,
+  ): Pair<List<GenreArtistProfile>, Map<String, Double>> {
+    val artistGenreDocFreq = HashMap<String, Int>()
+    val profiles = genres.map { genre ->
+      val artistTrackCounts = HashMap<String, Int>()
+      val albumArtistKeys = HashSet<String>()
+      for (track in genre.tracks) {
+        val normArtist = normalizeArtistForSimilarity(track.artist) ?: continue
+        artistTrackCounts[normArtist] = (artistTrackCounts[normArtist] ?: 0) + 1
+        val normAlbum = normalizeAlbumForSimilarity(track.album)
+        if (normAlbum != null) {
+          albumArtistKeys.add("$normAlbum|$normArtist")
+        }
+      }
+      for (artist in artistTrackCounts.keys) {
+        artistGenreDocFreq[artist] = (artistGenreDocFreq[artist] ?: 0) + 1
+      }
+      val artistWeights = HashMap<String, Double>(artistTrackCounts.size)
+      var sumSq = 0.0
+      var totalWeight = 0.0
+      for ((artist, count) in artistTrackCounts) {
+        val w = ln(1.0 + count.toDouble())
+        artistWeights[artist] = w
+        sumSq += w * w
+        totalWeight += w
+      }
+      GenreArtistProfile(
+        artistWeights = artistWeights,
+        norm = sqrt(sumSq),
+        totalWeight = totalWeight,
+        albumArtistKeys = albumArtistKeys,
+      )
+    }
+    // IDF multiplier normalized so an artist spanning 2 genres has weight 1.0,
+    // while prolific hub artists spanning many genres are progressively downweighted.
+    val ln3 = ln(3.0)
+    val artistIdf = HashMap<String, Double>(artistGenreDocFreq.size)
+    for ((artist, df) in artistGenreDocFreq) {
+      artistIdf[artist] = (ln3 / ln(1.0 + df.toDouble())).coerceIn(0.0, 1.0)
+    }
+    return profiles to artistIdf
+  }
+
+  private fun computeProfileArtistAndAlbumSimilarity(
+    profileA: GenreArtistProfile,
+    profileB: GenreArtistProfile,
+    artistIdf: Map<String, Double>,
+  ): Double {
+    if (profileA.artistWeights.isEmpty() || profileB.artistWeights.isEmpty()) return 0.0
+    val (smaller, larger) = if (profileA.artistWeights.size <= profileB.artistWeights.size) {
+      profileA.artistWeights to profileB.artistWeights
+    } else {
+      profileB.artistWeights to profileA.artistWeights
+    }
+
+    var weightedDot = 0.0
+    var weightedSharedMin = 0.0
+    for ((artist, wSmall) in smaller) {
+      val wLarge = larger[artist] ?: continue
+      val idf = artistIdf[artist] ?: 1.0
+      weightedDot += wSmall * wLarge * idf
+      weightedSharedMin += minOf(wSmall, wLarge) * idf
+    }
+    if (weightedDot <= 0.0) return 0.0
+
+    val cosine = if (profileA.norm > 0.0 && profileB.norm > 0.0) {
+      (weightedDot / (profileA.norm * profileB.norm)).coerceIn(0.0, 1.0)
+    } else {
+      0.0
+    }
+    val minTotalWeight = minOf(profileA.totalWeight, profileB.totalWeight)
+    val overlap = if (minTotalWeight > 0.0) {
+      (weightedSharedMin / minTotalWeight).coerceIn(0.0, 1.0)
+    } else {
+      0.0
+    }
+    val artistSim = (0.60 * cosine + 0.40 * overlap).coerceIn(0.0, 1.0)
+
+    // Bonus when both genres share tracks from the exact same (album, artist) release.
+    val albumOverlap = if (profileA.albumArtistKeys.isNotEmpty() && profileB.albumArtistKeys.isNotEmpty()) {
+      val (smallAlbums, largeAlbums) = if (profileA.albumArtistKeys.size <= profileB.albumArtistKeys.size) {
+        profileA.albumArtistKeys to profileB.albumArtistKeys
+      } else {
+        profileB.albumArtistKeys to profileA.albumArtistKeys
+      }
+      val sharedAlbums = smallAlbums.count { it in largeAlbums }
+      if (sharedAlbums > 0) {
+        sharedAlbums.toDouble() / smallAlbums.size.toDouble()
+      } else {
+        0.0
+      }
+    } else {
+      0.0
+    }
+
+    return (1.0 - (1.0 - artistSim) * (1.0 - albumOverlap * 0.35)).coerceIn(0.0, 1.0)
+  }
+
+  /**
+   * Computes a normalized artist-and-album overlap similarity in `0.0..1.0` between [genreA] and
+   * [genreB] in the context of [allGenres] (used for IDF downweighting of hub artists spanning many
+   * genres).
+   */
+  fun computeGenreArtistSimilarity(
+    genreA: MusicGenre,
+    genreB: MusicGenre,
+    allGenres: List<MusicGenre> = listOf(genreA, genreB),
+  ): Double {
+    if (genreA.name.equals(genreB.name, ignoreCase = true)) return 1.0
+    val contextGenres = buildList {
+      addAll(allGenres)
+      if (none { it.name.equals(genreA.name, ignoreCase = true) }) add(genreA)
+      if (none { it.name.equals(genreB.name, ignoreCase = true) }) add(genreB)
+    }
+    val (profiles, artistIdf) = buildGenreArtistProfiles(contextGenres)
+    val idxA = contextGenres.indexOfFirst { it.name.equals(genreA.name, ignoreCase = true) }
+    val idxB = contextGenres.indexOfFirst { it.name.equals(genreB.name, ignoreCase = true) }
+    if (idxA < 0 || idxB < 0) return 0.0
+    return computeProfileArtistAndAlbumSimilarity(profiles[idxA], profiles[idxB], artistIdf)
+  }
+
+  /**
+   * Builds a symmetric pairwise similarity matrix (`0.0..1.0`) for [genres] by fusing:
+   * 1. Genre name text similarity ([computeGenreTextSimilarity])
+   * 2. IDF-weighted shared-artist & shared-album similarity
+   * 3. Damped 2-hop transitive affinity (`A -> B -> C`) for pairs bridged through a strong
+   *    intermediate genre.
+   */
+  internal fun buildGenreSimilarityMatrix(genres: List<MusicGenre>): Array<DoubleArray> {
+    val n = genres.size
+    val direct = Array(n) { DoubleArray(n) }
+    val artistDirect = Array(n) { DoubleArray(n) }
+    if (n == 0) return direct
+
+    val (profiles, artistIdf) = buildGenreArtistProfiles(genres)
+    for (i in 0 until n) {
+      direct[i][i] = 1.0
+      artistDirect[i][i] = 1.0
+      for (j in i + 1 until n) {
+        val textSim = computeGenreTextSimilarity(genres[i].name, genres[j].name)
+        val artistSim = computeProfileArtistAndAlbumSimilarity(profiles[i], profiles[j], artistIdf)
+        val combined = (1.0 - (1.0 - textSim) * (1.0 - artistSim)).coerceIn(0.0, 1.0)
+        direct[i][j] = combined
+        direct[j][i] = combined
+        artistDirect[i][j] = artistSim
+        artistDirect[j][i] = artistSim
+      }
+    }
+
+    // Damped 2-hop transitive affinity via artist bridges: if A <-> B and B <-> C are both
+    // strongly linked by shared artists (>= 0.40), allow A and C to link with decay (0.65).
+    // Restricting 2-hop to artist bridges avoids lexical false positives (e.g., "Hard Rock" ->
+    // "Classic Rock" -> "Classical").
+    val result = Array(n) { i -> direct[i].copyOf() }
+    for (i in 0 until n) {
+      for (j in i + 1 until n) {
+        var best = direct[i][j]
+        for (k in 0 until n) {
+          if (k == i || k == j) continue
+          val leg1 = artistDirect[i][k]
+          val leg2 = artistDirect[k][j]
+          if (leg1 >= 0.40 && leg2 >= 0.40) {
+            val twoHop = leg1 * leg2 * 0.65
+            if (twoHop > best) best = twoHop
+          }
+        }
+        val clamped = best.coerceIn(0.0, 1.0)
+        result[i][j] = clamped
+        result[j][i] = clamped
+      }
+    }
+    return result
+  }
+
+  /**
+   * Groups [genres] into tight anchor-seeded local neighborhoods using combined genre-text and
+   * artist/album similarity ([buildGenreSimilarityMatrix]). Capping each neighborhood prevents
+   * unbounded chaining across unrelated genres while still linking musically adjacent genres via
+   * shared artists.
+   */
+  fun groupGenresBySimilarity(
+    genres: List<MusicGenre>,
+    maxNeighborhoodSize: Int = 6,
+  ): List<List<MusicGenre>> {
+    val validGenres = genres.filter {
+      it.name.isNotBlank() && !it.name.equals("Unknown Genre", ignoreCase = true)
+    }.ifEmpty { genres }
+    if (validGenres.size <= 1) return if (validGenres.isEmpty()) emptyList() else listOf(validGenres)
+
+    val n = validGenres.size
+    val simMatrix = buildGenreSimilarityMatrix(validGenres)
+    val maxNeighbors = (maxNeighborhoodSize - 1).coerceAtLeast(1)
+    val clusters = mutableListOf<List<MusicGenre>>()
+    val seenSets = HashSet<Set<String>>()
+
+    // 1. Anchor-seeded local neighborhoods for all genres with >= 0.30 combined similarity neighbors
+    for (i in 0 until n) {
+      val neighbors = (0 until n)
+        .filter { j -> j != i && simMatrix[i][j] >= 0.30 }
+        .sortedWith(
+          compareByDescending<Int> { j -> simMatrix[i][j] }
+            .thenBy { j -> validGenres[j].name.lowercase(Locale.ROOT) }
+        )
+        .take(maxNeighbors)
+      if (neighbors.isNotEmpty()) {
+        val group = listOf(validGenres[i]) + neighbors.map { validGenres[it] }
+        val key = group.map { it.name.lowercase(Locale.ROOT) }.toSet()
+        if (seenSets.add(key)) {
+          clusters.add(group)
+        }
+      }
+    }
+
+    // 2. Fallback when no genres share >= 0.30 similarity: pair each genre with its closest neighbors
+    if (clusters.isEmpty()) {
+      for (i in 0 until n) {
+        val closestNeighbors = (0 until n)
+          .filter { it != i }
+          .sortedWith(
+            compareByDescending<Int> { j -> simMatrix[i][j] }
+              .thenBy { j -> validGenres[j].name.lowercase(Locale.ROOT) }
+          )
+          .take(minOf(3, n - 1))
+        val group = listOf(validGenres[i]) + closestNeighbors.map { validGenres[it] }
+        val key = group.map { it.name.lowercase(Locale.ROOT) }.toSet()
+        if (seenSets.add(key)) {
+          clusters.add(group)
+        }
+      }
+    }
+
+    val indexByName = validGenres.withIndex().associate { (idx, g) -> g.name.lowercase(Locale.ROOT) to idx }
+    return clusters.sortedWith(
+      compareByDescending<List<MusicGenre>> { cluster ->
+        var totalSim = 0.0
+        var pairCount = 0
+        for (a in cluster.indices) {
+          val idxA = indexByName[cluster[a].name.lowercase(Locale.ROOT)] ?: continue
+          for (b in a + 1 until cluster.size) {
+            val idxB = indexByName[cluster[b].name.lowercase(Locale.ROOT)] ?: continue
+            totalSim += simMatrix[idxA][idxB]
+            pairCount++
+          }
+        }
+        val avgSim = if (pairCount > 0) totalSim / pairCount else 0.0
+        (if (avgSim >= 0.45) 10.0 else 0.0) + avgSim
+      }.thenByDescending { it.size }
+        .thenByDescending { cluster -> cluster.sumOf { it.tracks.size } }
+    )
+  }
+
   /**
    * Selects tracks from [primaryTracks] (and optionally [fallbackTracks]) targeting approximately
    * [targetDurationMs] (~1 hour by default, not strict) without duplicating tracks.
@@ -6741,9 +7035,122 @@ object MusicPlayerEngine {
   }
 
   /**
-   * Compares the text of [genres], groups genres with similar text together via
-   * [groupGenresByTextSimilarity], and picks a few random genres (2 to 4) to mix out of a
-   * similarly grouped text cluster.
+   * Interleaves [lists] round-robin while avoiding placing the same artist within the last
+   * [artistCooldown] tracks whenever another candidate is available.
+   */
+  internal fun interleaveTrackListsWithArtistCooldown(
+    lists: List<List<MusicTrack>>,
+    artistCooldown: Int = 2,
+  ): List<MusicTrack> {
+    val queues = lists.map { ArrayDeque(it) }.filter { it.isNotEmpty() }.toMutableList()
+    if (queues.isEmpty()) return emptyList()
+
+    val result = ArrayList<MusicTrack>()
+    val seenIds = HashSet<String>()
+    val recentArtists = ArrayDeque<String>()
+    var nextQueueIdx = 0
+
+    fun recordTrack(track: MusicTrack) {
+      result.add(track)
+      if (artistCooldown > 0) {
+        val normArtist = normalizeArtistForSimilarity(track.artist)
+        if (normArtist != null) {
+          recentArtists.addLast(normArtist)
+          while (recentArtists.size > artistCooldown) {
+            recentArtists.removeFirst()
+          }
+        }
+      }
+    }
+
+    fun pruneSeenHead(queue: ArrayDeque<MusicTrack>) {
+      while (queue.isNotEmpty() && queue.first().id in seenIds) {
+        queue.removeFirst()
+      }
+    }
+
+    while (queues.isNotEmpty()) {
+      var pickedTrack: MusicTrack? = null
+      var pickedQueuePos = -1
+
+      // Pass 1: rotate from nextQueueIdx and pick a track whose artist isn't in recentArtists
+      for (offset in queues.indices) {
+        val qIdx = (nextQueueIdx + offset) % queues.size
+        val queue = queues[qIdx]
+        pruneSeenHead(queue)
+        if (queue.isEmpty()) continue
+        val candidateIdx = queue.indexOfFirst { track ->
+          track.id !in seenIds &&
+            (normalizeArtistForSimilarity(track.artist)?.let { it !in recentArtists } ?: true)
+        }
+        if (candidateIdx >= 0) {
+          pickedTrack = queue.removeAt(candidateIdx)
+          pickedQueuePos = qIdx
+          break
+        }
+      }
+
+      // Pass 2: if all remaining candidates violate cooldown, pick the next available track anyway
+      if (pickedTrack == null) {
+        for (offset in queues.indices) {
+          val qIdx = (nextQueueIdx + offset) % queues.size
+          val queue = queues[qIdx]
+          pruneSeenHead(queue)
+          if (queue.isNotEmpty()) {
+            pickedTrack = queue.removeFirst()
+            pickedQueuePos = qIdx
+            break
+          }
+        }
+      }
+
+      if (pickedTrack == null) break
+      if (seenIds.add(pickedTrack.id)) {
+        recordTrack(pickedTrack)
+      }
+
+      // Advance round-robin pointer and drop emptied queues
+      if (queues[pickedQueuePos].isEmpty()) {
+        queues.removeAt(pickedQueuePos)
+        if (queues.isNotEmpty()) {
+          nextQueueIdx = pickedQueuePos % queues.size
+        }
+      } else {
+        nextQueueIdx = (pickedQueuePos + 1) % queues.size
+      }
+    }
+    return result
+  }
+
+  /**
+   * Groups [genres] via combined text + artist/album similarity ([groupGenresBySimilarity]) and
+   * picks a random subset of 2 to 4 genres from the neighborhood selected for [refreshGeneration].
+   */
+  internal fun buildGenreMashupCluster(
+    genres: List<MusicGenre>,
+    refreshGeneration: Int,
+    random: kotlin.random.Random,
+  ): List<MusicGenre> {
+    if (genres.isEmpty()) return emptyList()
+    if (genres.size == 1) return genres
+
+    val similarityGroups = groupGenresBySimilarity(genres).ifEmpty { listOf(genres) }
+    val safeGen = refreshGeneration.coerceAtLeast(0)
+    val group = similarityGroups[safeGen % similarityGroups.size]
+    if (group.size <= 2) return group.shuffled(random)
+    val maxPick = minOf(4, group.size)
+    val minPick = minOf(2, maxPick)
+    val pickCount = if (maxPick > minPick) {
+      random.nextInt(minPick, maxPick + 1)
+    } else {
+      minPick
+    }
+    return group.shuffled(random).take(pickCount)
+  }
+
+  /**
+   * Compares [genres] using combined text + artist/album similarity ([groupGenresBySimilarity])
+   * and picks a few random genres (2 to 4) to mix out of a similarly grouped neighborhood.
    */
   internal fun buildGenreMashupClusters(
     genres: List<MusicGenre>,
@@ -6753,7 +7160,7 @@ object MusicPlayerEngine {
     if (genres.isEmpty()) return emptyList<MusicGenre>() to emptyList()
     if (genres.size == 1) return genres to genres
 
-    val textGroups = groupGenresByTextSimilarity(genres).ifEmpty { listOf(genres) }
+    val similarityGroups = groupGenresBySimilarity(genres).ifEmpty { listOf(genres) }
     val safeGen = refreshGeneration.coerceAtLeast(0)
 
     fun pickRandomGenresFromGroup(group: List<MusicGenre>): List<MusicGenre> {
@@ -6768,17 +7175,17 @@ object MusicPlayerEngine {
       return group.shuffled(random).take(pickCount)
     }
 
-    val groupA = textGroups[safeGen % textGroups.size]
+    val groupA = similarityGroups[safeGen % similarityGroups.size]
     val clusterA = pickRandomGenresFromGroup(groupA)
     val clusterANames = clusterA.map { it.name }.toSet()
 
-    val nonOverlappingGroups = textGroups.filter { group ->
+    val nonOverlappingGroups = similarityGroups.filter { group ->
       group.none { it.name in clusterANames }
     }
     val groupBPool = nonOverlappingGroups.ifEmpty {
-      textGroups.filter { group ->
+      similarityGroups.filter { group ->
         group.map { it.name }.toSet() != groupA.map { it.name }.toSet()
-      }.ifEmpty { textGroups }
+      }.ifEmpty { similarityGroups }
     }
     val groupB = groupBPool[(safeGen + 1) % groupBPool.size]
     val clusterB = pickRandomGenresFromGroup(groupB)
@@ -6827,23 +7234,96 @@ object MusicPlayerEngine {
     val totalLibraryDurationMs = allTracks.sumOf { it.durationMs.coerceAtLeast(1_000L) }
     val fillTowardOneHour = totalLibraryDurationMs >= targetDurationMs / 2L
     val genres = precomputedGenres ?: buildGenres(allTracks)
-    val (clusterA, _) = buildGenreMashupClusters(genres, gen, random)
+    val simMatrix = if (genres.size > 1) buildGenreSimilarityMatrix(genres) else emptyArray()
+    val genreIndexByLower = genres.withIndex().associate { (idx, g) -> g.name.lowercase(Locale.ROOT) to idx }
+    val clusterA = buildGenreMashupCluster(genres, gen, random)
     val favLookup = NormalizedFavoriteLookup(
       favoriteIds = favoriteIds,
       favoriteArtists = favoriteArtists,
       favoriteAlbums = favoriteAlbums,
       favoriteGenres = favoriteGenres,
     )
+    val featuredInEarlierMixes = HashSet<String>()
 
-    // 1. Genre Mashup #1 (Compares genre text, groups similar text, and picks a few random genres from a text-similar group)
+    fun demoteEarlierMixTracks(tracks: List<MusicTrack>): List<MusicTrack> {
+      if (featuredInEarlierMixes.isEmpty() || tracks.size <= 1) return tracks
+      val (fresh, seen) = tracks.partition { it.id !in featuredInEarlierMixes }
+      return fresh + seen
+    }
+
+    fun isHeavilySkipped(track: MusicTrack): Boolean {
+      val stat = playStats[track.id] ?: return false
+      return stat.skipCount > 0 && (stat.playCount == 0 || stat.skipCount > stat.playCount)
+    }
+
+    fun findSimilarGenreTracks(seedGenreLowers: Set<String>, excludedTrackIds: Set<String>): List<MusicTrack> {
+      if (simMatrix.isEmpty() || seedGenreLowers.isEmpty()) return emptyList()
+      val seedIndices = seedGenreLowers.mapNotNull { genreIndexByLower[it] }
+      if (seedIndices.isEmpty()) return emptyList()
+      val rankedSimilarGenres = genres.indices
+        .filter { idx -> genres[idx].name.lowercase(Locale.ROOT) !in seedGenreLowers }
+        .map { idx ->
+          val bestSim = seedIndices.maxOf { sIdx -> simMatrix[idx][sIdx] }
+          idx to bestSim
+        }
+        .filter { (_, sim) -> sim >= 0.30 }
+        .sortedByDescending { (_, sim) -> sim }
+        .map { (idx, _) ->
+          genres[idx].tracks.filterNot { it.id in excludedTrackIds }.shuffled(random)
+        }
+        .filter { it.isNotEmpty() }
+      return interleaveTrackListsWithArtistCooldown(rankedSimilarGenres, artistCooldown = 2)
+    }
+
+    // 1. Genre Mashup #1 (Fuses genre text similarity + shared artist/album links into tight
+    //    neighborhoods, interleaves with artist cooldown, and falls back via bridge artists ->
+    //    adjacent genres -> general library)
     val clusterANames = clusterA.map { it.name }
     val clusterALowerSet = clusterANames.mapTo(HashSet(clusterANames.size)) { it.lowercase(Locale.ROOT) }
-    val mash1Primary = interleaveTrackLists(
-      clusterA.map { g -> g.tracks.shuffled(random) }
+    val mash1Primary = interleaveTrackListsWithArtistCooldown(
+      clusterA.map { g -> g.tracks.shuffled(random) },
+      artistCooldown = 2,
     )
-    val mash1Fallback = allTracks
-      .filterNot { t -> t.genre.lowercase(Locale.ROOT) in clusterALowerSet }
+    val clusterArtistSet = clusterA
+      .flatMap { it.tracks }
+      .mapNotNull { normalizeArtistForSimilarity(it.artist) }
+      .toHashSet()
+    val nonClusterTracks = allTracks.filterNot { t ->
+      t.genre.lowercase(Locale.ROOT) in clusterALowerSet
+    }
+    // Tier 1 fallback: other tracks by artists who bridge/appear in the selected genres
+    val tier1BridgeArtistTracks = nonClusterTracks
+      .filter { t -> normalizeArtistForSimilarity(t.artist)?.let { it in clusterArtistSet } == true }
       .shuffled(random)
+    // Tier 2 fallback: adjacent genres outside the cluster ranked by similarity to clusterA
+    val clusterIndices = clusterA.mapNotNull { genreIndexByLower[it.name.lowercase(Locale.ROOT)] }
+    val tier2AdjacentGenreTracks = if (simMatrix.isNotEmpty() && clusterIndices.isNotEmpty()) {
+      val rankedAdjacent = genres.indices
+        .filter { idx -> genres[idx].name.lowercase(Locale.ROOT) !in clusterALowerSet }
+        .map { idx ->
+          val avgSimToCluster = clusterIndices.sumOf { cIdx -> simMatrix[idx][cIdx] } / clusterIndices.size.toDouble()
+          idx to avgSimToCluster
+        }
+        .filter { (_, sim) -> sim > 0.0 }
+        .sortedByDescending { (_, sim) -> sim }
+      val strongAdjacent = rankedAdjacent
+        .filter { (_, sim) -> sim >= 0.25 }
+        .map { (idx, _) -> genres[idx].tracks.shuffled(random) }
+      val weakAdjacent = rankedAdjacent
+        .filter { (_, sim) -> sim < 0.25 }
+        .flatMap { (idx, _) -> genres[idx].tracks.shuffled(random) }
+      interleaveTrackListsWithArtistCooldown(strongAdjacent, artistCooldown = 2) + weakAdjacent
+    } else {
+      emptyList()
+    }
+    // Tier 3 fallback: remaining library tracks if still needed
+    val tier3RemainingTracks = nonClusterTracks.shuffled(random)
+    val mash1Fallback = buildList {
+      val seenFallback = HashSet<String>()
+      for (t in tier1BridgeArtistTracks) if (seenFallback.add(t.id)) add(t)
+      for (t in tier2AdjacentGenreTracks) if (seenFallback.add(t.id)) add(t)
+      for (t in tier3RemainingTracks) if (seenFallback.add(t.id)) add(t)
+    }
     val mash1Tracks = selectTracksTowardTargetDuration(
       primaryTracks = mash1Primary,
       fallbackTracks = mash1Fallback,
@@ -6851,6 +7331,7 @@ object MusicPlayerEngine {
       minTracks = minOf(4, allTracks.size),
       fillWithFallbackTowardTarget = fillTowardOneHour,
     )
+    mash1Tracks.forEach { featuredInEarlierMixes.add(it.id) }
     val mash1Label = when {
       clusterANames.size >= 2 -> clusterANames.take(3).joinToString(" × ")
       else -> clusterANames.firstOrNull() ?: "Multi-Genre"
@@ -6872,16 +7353,30 @@ object MusicPlayerEngine {
     // 2. Old Favorites (Songs by favorite artists/albums/songs/genres played a lot but not listened to in a good while)
     val playedTimestamps = playStats.values.mapNotNull { stat ->
       stat.lastPlayedAtMs.takeIf { stat.hasBeenPlayed && it > 0L }
-    }
-    val maxLastPlayedAtMs = playedTimestamps.maxOrNull() ?: 0L
-    val minLastPlayedAtMs = playedTimestamps.minOrNull() ?: 0L
+    }.sorted()
+    val maxLastPlayedAtMs = playedTimestamps.lastOrNull() ?: 0L
+    val minLastPlayedAtMs = playedTimestamps.firstOrNull() ?: 0L
     val timestampSpanMs = (maxLastPlayedAtMs - minLastPlayedAtMs).coerceAtLeast(1L)
+    val recentCutoffMs = when {
+      playedTimestamps.isEmpty() -> 0L
+      playedTimestamps.size < 4 -> maxLastPlayedAtMs
+      else -> {
+        val p75 = playedTimestamps[(playedTimestamps.size * 3) / 4]
+        val threeDaysMs = 3L * 24L * 60L * 60L * 1000L
+        val twoWeeksMs = 14L * 24L * 60L * 60L * 1000L
+        if (maxLastPlayedAtMs - minLastPlayedAtMs >= twoWeeksMs) {
+          minOf(p75, maxLastPlayedAtMs - threeDaysMs)
+        } else {
+          p75
+        }
+      }
+    }
 
     fun computeOldFavoriteScore(track: MusicTrack): Long {
       val stat = playStats[track.id] ?: return 0L
       if (!stat.hasBeenPlayed) return 0L
       val fullPlaysPoints = (stat.calculatedFullPlays(track.durationMs) * 60_000.0).roundToLong()
-      val baseVolume = (stat.playCount.toLong() * 60_000L + fullPlaysPoints + stat.totalPlayTimeMs - stat.skipCount.toLong() * 25L)
+      val baseVolume = (stat.playCount.toLong() * 60_000L + fullPlaysPoints + stat.totalPlayTimeMs - stat.skipCount.toLong() * 25_000L)
         .coerceAtLeast(1_000L)
       val stalenessFraction = when {
         maxLastPlayedAtMs <= minLastPlayedAtMs -> 0.5
@@ -6895,26 +7390,39 @@ object MusicPlayerEngine {
     fun isNotListenedToRecently(track: MusicTrack): Boolean {
       val stat = playStats[track.id] ?: return false
       if (!stat.hasBeenPlayed) return false
-      return maxLastPlayedAtMs <= minLastPlayedAtMs || stat.lastPlayedAtMs < maxLastPlayedAtMs
+      return maxLastPlayedAtMs <= minLastPlayedAtMs || stat.lastPlayedAtMs < recentCutoffMs
     }
 
+    // Apply light score jitter on refresh generations > 0 so refreshes vary while keeping top old favorites near the front
+    val oldFavRankScores = allTracks.associate { track ->
+      val base = computeOldFavoriteScore(track)
+      val jittered = if (gen > 0 && base > 0L) {
+        (base.toDouble() * (0.85 + 0.30 * random.nextDouble())).roundToLong()
+      } else {
+        base
+      }
+      track.id to jittered
+    }
     val shuffledForOldFavTieBreak = allTracks.shuffled(random)
     val trueOldFavorites = shuffledForOldFavTieBreak
-      .filter { favLookup.isTrackOrCategoryFav(it) && playStats[it.id]?.hasBeenPlayed == true && isNotListenedToRecently(it) }
-      .sortedByDescending { computeOldFavoriteScore(it) }
-    val recentPlayedFavorites = shuffledForOldFavTieBreak
-      .filter { favLookup.isTrackOrCategoryFav(it) && playStats[it.id]?.hasBeenPlayed == true && !isNotListenedToRecently(it) }
-      .sortedByDescending { computeOldFavoriteScore(it) }
+      .filter { favLookup.isTrackOrCategoryFav(it) && playStats[it.id]?.hasBeenPlayed == true && isNotListenedToRecently(it) && !isHeavilySkipped(it) }
+      .sortedByDescending { oldFavRankScores[it.id] ?: 0L }
     val nonFavOldHeavyPlays = shuffledForOldFavTieBreak
-      .filter { !favLookup.isTrackOrCategoryFav(it) && playStats[it.id]?.hasBeenPlayed == true && isNotListenedToRecently(it) }
-      .sortedByDescending { computeOldFavoriteScore(it) }
+      .filter { !favLookup.isTrackOrCategoryFav(it) && playStats[it.id]?.hasBeenPlayed == true && isNotListenedToRecently(it) && !isHeavilySkipped(it) }
+      .sortedByDescending { oldFavRankScores[it.id] ?: 0L }
+    val recentPlayedFavorites = shuffledForOldFavTieBreak
+      .filter { favLookup.isTrackOrCategoryFav(it) && playStats[it.id]?.hasBeenPlayed == true && !isNotListenedToRecently(it) && !isHeavilySkipped(it) }
+      .sortedByDescending { oldFavRankScores[it.id] ?: 0L }
     val unplayedFavorites = shuffledForOldFavTieBreak
       .filter { favLookup.isTrackOrCategoryFav(it) && playStats[it.id]?.hasBeenPlayed != true }
 
-    val oldFavoritesPrimary = (trueOldFavorites + recentPlayedFavorites + nonFavOldHeavyPlays + unplayedFavorites)
-      .distinctBy { it.id }
-    val oldFavoritesFallback = shuffledForOldFavTieBreak
-      .sortedByDescending { computeOldFavoriteScore(it) }
+    val oldFavoritesPrimary = interleaveTrackListsWithArtistCooldown(
+      listOf((trueOldFavorites + nonFavOldHeavyPlays + recentPlayedFavorites + unplayedFavorites).distinctBy { it.id }),
+      artistCooldown = 2,
+    )
+    val oldFavoritesFallback = demoteEarlierMixTracks(
+      shuffledForOldFavTieBreak.sortedByDescending { oldFavRankScores[it.id] ?: 0L }
+    )
     val oldFavTracks = selectTracksTowardTargetDuration(
       primaryTracks = oldFavoritesPrimary.ifEmpty { oldFavoritesFallback.take(minOf(6, allTracks.size)) },
       fallbackTracks = oldFavoritesFallback,
@@ -6922,6 +7430,7 @@ object MusicPlayerEngine {
       minTracks = minOf(4, allTracks.size),
       fillWithFallbackTowardTarget = fillTowardOneHour,
     )
+    oldFavTracks.forEach { featuredInEarlierMixes.add(it.id) }
     val oldFavTitles = listOf(
       "Old Favorites",
       "Time Capsule: Old Favorites",
@@ -6936,7 +7445,7 @@ object MusicPlayerEngine {
       isGeneratedHomeMix = true,
     )
 
-    // 3. Play Stats Powerhouse (Most played, high completion, low skips, smart-shuffled)
+    // 3. Play Stats Powerhouse (Most played, high completion, low skips, smart-shuffled with artist spacing)
     val sortedByStats = precomputedSortedByStats ?: sortTracksByPlayStats(
       tracks = allTracks,
       playStats = playStats,
@@ -6946,20 +7455,30 @@ object MusicPlayerEngine {
       favoriteGenres = favoriteGenres,
     )
     val playedTracks = sortedByStats.filter { playStats[it.id]?.hasBeenPlayed == true }
-    val statsSeedPool = if (playedTracks.isNotEmpty()) {
+    val strongPlayedTracks = playedTracks.filterNot { isHeavilySkipped(it) }
+    val skippedPlayedTracks = playedTracks.filter { isHeavilySkipped(it) }
+    val unplayedNonSkipped = sortedByStats.filter { playStats[it.id]?.hasBeenPlayed != true && !isHeavilySkipped(it) }
+    val unplayedSkipped = sortedByStats.filter { playStats[it.id]?.hasBeenPlayed != true && isHeavilySkipped(it) }
+    val statsSeedPoolRaw = if (strongPlayedTracks.isNotEmpty()) {
+      smartShuffleTracks(strongPlayedTracks, playStats, random) +
+        demoteEarlierMixTracks(smartShuffleTracks(unplayedNonSkipped, playStats, random)) +
+        smartShuffleTracks(skippedPlayedTracks + unplayedSkipped, playStats, random)
+    } else if (playedTracks.isNotEmpty()) {
       smartShuffleTracks(playedTracks, playStats, random) +
-        smartShuffleTracks(sortedByStats.filterNot { playStats[it.id]?.hasBeenPlayed == true }, playStats, random)
+        demoteEarlierMixTracks(smartShuffleTracks(unplayedNonSkipped + unplayedSkipped, playStats, random))
     } else {
-      smartShuffleTracks(sortedByStats, playStats, random)
+      demoteEarlierMixTracks(smartShuffleTracks(sortedByStats, playStats, random))
     }
+    val statsSeedPool = interleaveTrackListsWithArtistCooldown(listOf(statsSeedPoolRaw), artistCooldown = 2)
     val statsTargetCount = if (fillTowardOneHour) allTracks.size else minOf(maxOf(5, (allTracks.size * 2) / 3), allTracks.size)
     val statsTracks = selectTracksTowardTargetDuration(
       primaryTracks = statsSeedPool.take(statsTargetCount),
-      fallbackTracks = statsSeedPool.drop(statsTargetCount),
+      fallbackTracks = demoteEarlierMixTracks(statsSeedPool.drop(statsTargetCount)),
       targetDurationMs = targetDurationMs,
       minTracks = minOf(5, allTracks.size),
       fillWithFallbackTowardTarget = fillTowardOneHour,
     )
+    statsTracks.forEach { featuredInEarlierMixes.add(it.id) }
     val statsTitles = listOf(
       "Heavy Rotation Hour",
       "On Repeat: Stats Powerhouse",
@@ -6974,7 +7493,8 @@ object MusicPlayerEngine {
       isGeneratedHomeMix = true,
     )
 
-    // 4. Favorites Spotlight (Favorite songs, favorite artists, favorite albums, and favorite genres)
+    // 4. Favorites Spotlight (Favorite songs, favorite artists, favorite albums, and favorite genres,
+    //    interleaved with artist cooldown and backed by artist-linked genre similarity)
     val directFavSongs = if (favLookup.favoriteIds.isEmpty()) {
       emptyList()
     } else {
@@ -6995,25 +7515,51 @@ object MusicPlayerEngine {
     } else {
       allTracks.filter { favLookup.isGenreFav(it.genre) }.shuffled(random)
     }
-    val interleavedFavorites = interleaveTrackLists(
-      listOf(directFavSongs, favArtistSongs, favAlbumSongs, favGenreSongs).filter { it.isNotEmpty() }
+    val interleavedFavorites = interleaveTrackListsWithArtistCooldown(
+      listOf(directFavSongs, favArtistSongs, favAlbumSongs, favGenreSongs).filter { it.isNotEmpty() },
+      artistCooldown = 2,
     )
-    // Also include album-mates and artist-mates of favorited songs
-    val favoriteArtistNamesFromSongs = directFavSongs.mapTo(HashSet(directFavSongs.size)) { it.artist.lowercase(Locale.ROOT) }
-    val favoriteAlbumKeysFromSongs = directFavSongs.mapTo(HashSet(directFavSongs.size)) {
-      "${it.album.lowercase(Locale.ROOT)}|${it.artist.lowercase(Locale.ROOT)}"
-    }
+    // Also include album-mates and artist-mates of favorited songs (ignoring placeholder artists/albums)
+    val favoriteArtistNamesFromSongs = directFavSongs
+      .mapNotNull { normalizeArtistForSimilarity(it.artist) }
+      .toHashSet()
+    val favoriteAlbumKeysFromSongs = directFavSongs
+      .mapNotNull { track ->
+        val normArtist = normalizeArtistForSimilarity(track.artist) ?: return@mapNotNull null
+        val normAlbum = normalizeAlbumForSimilarity(track.album) ?: return@mapNotNull null
+        "$normAlbum|$normArtist"
+      }
+      .toHashSet()
     val relatedToFavorites = if (favoriteArtistNamesFromSongs.isEmpty() && favoriteAlbumKeysFromSongs.isEmpty()) {
       emptyList()
     } else {
       allTracks.filter { track ->
-        val artistLower = track.artist.lowercase(Locale.ROOT)
-        artistLower in favoriteArtistNamesFromSongs ||
-          "${track.album.lowercase(Locale.ROOT)}|$artistLower" in favoriteAlbumKeysFromSongs
+        val normArtist = normalizeArtistForSimilarity(track.artist) ?: return@filter false
+        val normAlbum = normalizeAlbumForSimilarity(track.album)
+        normArtist in favoriteArtistNamesFromSongs ||
+          (normAlbum != null && "$normAlbum|$normArtist" in favoriteAlbumKeysFromSongs)
       }.shuffled(random)
     }
-    val favoritesPrimary = (interleavedFavorites + relatedToFavorites).distinctBy { it.id }
-    val favoritesFallback = allTracks.shuffled(random)
+    val favoritesPrimary = interleaveTrackListsWithArtistCooldown(
+      listOf((interleavedFavorites + relatedToFavorites).distinctBy { it.id }),
+      artistCooldown = 2,
+    )
+    val favoritesPrimaryIds = favoritesPrimary.mapTo(HashSet(favoritesPrimary.size)) { it.id }
+    val favoriteSeedGenreLowers = buildSet {
+      addAll(favLookup.genreLowerSet)
+      for (t in interleavedFavorites) {
+        val g = t.genre.trim().lowercase(Locale.ROOT)
+        if (g.isNotEmpty() && g != "unknown genre") add(g)
+      }
+    }
+    val similarToFavoriteGenreTracks = demoteEarlierMixTracks(
+      findSimilarGenreTracks(favoriteSeedGenreLowers, favoritesPrimaryIds)
+    )
+    val favoritesFallback = buildList {
+      val seen = HashSet<String>()
+      for (t in similarToFavoriteGenreTracks) if (seen.add(t.id)) add(t)
+      for (t in demoteEarlierMixTracks(allTracks.shuffled(random))) if (seen.add(t.id)) add(t)
+    }
     val favTracks = selectTracksTowardTargetDuration(
       primaryTracks = favoritesPrimary.ifEmpty { favoritesFallback.take(minOf(6, allTracks.size)) },
       fallbackTracks = favoritesFallback,
@@ -7021,6 +7567,7 @@ object MusicPlayerEngine {
       minTracks = minOf(5, allTracks.size),
       fillWithFallbackTowardTarget = fillTowardOneHour,
     )
+    favTracks.forEach { featuredInEarlierMixes.add(it.id) }
     val favTitles = listOf(
       "Starlight Vault: All Favorites",
       "VIP Pass: Favorite Artists & Albums",
@@ -7035,27 +7582,63 @@ object MusicPlayerEngine {
       isGeneratedHomeMix = true,
     )
 
-    // 5. Play Stats + Favorites Rediscovery Mix (Hidden gems interleaved with familiar favorites & recent plays)
-    val lesserPlayed = allTracks
+    // 5. Play Stats + Favorites Rediscovery Mix (Hidden gems excluding heavily skipped tracks,
+    //    prioritizing affinity deep cuts and interleaved with familiar anchors via artist cooldown)
+    val nonSkippedTracks = allTracks.filterNot { isHeavilySkipped(it) }.ifEmpty { allTracks }
+    val lesserPlayedCandidates = nonSkippedTracks
       .sortedWith(
         compareBy<MusicTrack> { playStats[it.id]?.playCount ?: 0 }
           .thenBy { playStats[it.id]?.totalPlayTimeMs ?: 0L }
           .thenBy { playStats[it.id]?.skipCount ?: 0 }
       )
-      .take(maxOf(3, (allTracks.size + 1) / 2))
+      .take(maxOf(3, (nonSkippedTracks.size + 1) / 2))
       .shuffled(random)
-    val anchors = (interleavedFavorites + sortTracksByRecentlyPlayed(allTracks, playStats).take(maxOf(3, allTracks.size / 2)))
+    val affinityGenreLowers = buildSet {
+      addAll(favoriteSeedGenreLowers)
+      for (t in strongPlayedTracks.take(maxOf(3, strongPlayedTracks.size / 3))) {
+        val g = t.genre.trim().lowercase(Locale.ROOT)
+        if (g.isNotEmpty() && g != "unknown genre") add(g)
+      }
+    }
+    val similarToAffinityGenreLowers = buildSet {
+      addAll(affinityGenreLowers)
+      if (simMatrix.isNotEmpty() && affinityGenreLowers.isNotEmpty()) {
+        val seedIndices = affinityGenreLowers.mapNotNull { genreIndexByLower[it] }
+        if (seedIndices.isNotEmpty()) {
+          for (idx in genres.indices) {
+            if (seedIndices.any { sIdx -> simMatrix[idx][sIdx] >= 0.30 }) {
+              add(genres[idx].name.lowercase(Locale.ROOT))
+            }
+          }
+        }
+      }
+    }
+    val (affinityDeepCuts, otherDeepCuts) = lesserPlayedCandidates.partition { track ->
+      favLookup.isArtistFav(track.artist) ||
+        favLookup.isAlbumFav(track.album, track.artist) ||
+        track.genre.trim().lowercase(Locale.ROOT) in similarToAffinityGenreLowers
+    }
+    val lesserPlayed = demoteEarlierMixTracks(affinityDeepCuts) + demoteEarlierMixTracks(otherDeepCuts)
+    val recentAnchors = sortTracksByRecentlyPlayed(nonSkippedTracks, playStats)
+      .take(maxOf(3, nonSkippedTracks.size / 2))
+    val anchors = (interleavedFavorites + recentAnchors)
       .distinctBy { it.id }
       .shuffled(random)
-    val rediscoveryPrimary = interleaveTrackLists(listOf(lesserPlayed, anchors))
+    val rediscoveryPrimary = interleaveTrackListsWithArtistCooldown(
+      listOf(lesserPlayed, anchors),
+      artistCooldown = 2,
+    )
     val rediscoveryTargetCount = if (fillTowardOneHour) allTracks.size else minOf(maxOf(5, (allTracks.size * 2) / 3), allTracks.size)
+    val rediscoveryFallback = demoteEarlierMixTracks(nonSkippedTracks.shuffled(random)) +
+      allTracks.filter { isHeavilySkipped(it) }.shuffled(random)
     val rediscoveryTracks = selectTracksTowardTargetDuration(
       primaryTracks = rediscoveryPrimary.take(rediscoveryTargetCount),
-      fallbackTracks = allTracks.shuffled(random),
+      fallbackTracks = rediscoveryFallback,
       targetDurationMs = targetDurationMs,
       minTracks = minOf(5, allTracks.size),
       fillWithFallbackTowardTarget = fillTowardOneHour,
     )
+    rediscoveryTracks.forEach { featuredInEarlierMixes.add(it.id) }
     val rediscoveryTitles = listOf(
       "Hidden Gems & Heavy Hitters",
       "Rediscovery Radar",
@@ -7070,18 +7653,22 @@ object MusicPlayerEngine {
       isGeneratedHomeMix = true,
     )
 
-    // 6. The Everything Mega-Blender (Mixes genres, play stats, and favorites all together!)
-    val genreShuffledStreams = genres.shuffled(random).map { it.tracks.shuffled(random) }
-    val everythingPrimary = interleaveTrackLists(
+    // 6. The Everything Mega-Blender (Mixes genres, play stats, and favorites all together with
+    //    artist cooldown and soft cross-mix variety!)
+    val genreShuffledStreams = genres.shuffled(random).map { g ->
+      demoteEarlierMixTracks(g.tracks.shuffled(random))
+    }
+    val everythingPrimary = interleaveTrackListsWithArtistCooldown(
       listOf(
-        interleavedFavorites.shuffled(random),
-        smartShuffleTracks(allTracks, playStats, random),
-        interleaveTrackLists(genreShuffledStreams),
-      ).filter { it.isNotEmpty() }
+        demoteEarlierMixTracks(interleavedFavorites.shuffled(random)),
+        demoteEarlierMixTracks(smartShuffleTracks(allTracks, playStats, random)),
+        interleaveTrackListsWithArtistCooldown(genreShuffledStreams, artistCooldown = 2),
+      ).filter { it.isNotEmpty() },
+      artistCooldown = 2,
     )
     val everythingTracks = selectTracksTowardTargetDuration(
       primaryTracks = everythingPrimary,
-      fallbackTracks = allTracks.shuffled(random),
+      fallbackTracks = demoteEarlierMixTracks(allTracks.shuffled(random)),
       targetDurationMs = targetDurationMs,
       minTracks = minOf(6, allTracks.size),
       fillWithFallbackTowardTarget = true,

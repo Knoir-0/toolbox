@@ -1307,6 +1307,209 @@ class MusicPlayerEngineTest {
   }
 
   @Test
+  fun genreMashup_linksDissimilarGenreNamesThroughSharedArtists_andIgnoresPlaceholderArtists() {
+    val tracks = listOf(
+      // Jazz <-> Soul <-> Funk bridged by shared artists (zero text similarity)
+      MusicTrack(id = "j1", title = "Velvet Groove", artist = "Miles & Co", album = "Blue Sessions", genre = "Jazz", durationMs = 200_000L),
+      MusicTrack(id = "j2", title = "Midnight Brass", artist = "Satin Horns", album = "After Hours", genre = "Jazz", durationMs = 200_000L),
+      MusicTrack(id = "s1", title = "Warm Echo", artist = "Miles & Co", album = "Blue Sessions", genre = "Soul", durationMs = 200_000L),
+      MusicTrack(id = "s2", title = "Golden Voice", artist = "Satin Horns", album = "Velvet Soul", genre = "Soul", durationMs = 200_000L),
+      MusicTrack(id = "f1", title = "Bassline Bounce", artist = "Satin Horns", album = "Funkadelic Live", genre = "Funk", durationMs = 200_000L),
+      MusicTrack(id = "f2", title = "Groove Machine", artist = "Miles & Co", album = "Funkadelic Live", genre = "Funk", durationMs = 200_000L),
+      // Unrelated genres that only share placeholder "Various Artists" / "Unknown Artist"
+      MusicTrack(id = "m1", title = "Iron Riff", artist = "Various Artists", album = "Compilation 1", genre = "Metal", durationMs = 200_000L),
+      MusicTrack(id = "m2", title = "Steel Thunder", artist = "Heavy Forge", album = "Anvil", genre = "Metal", durationMs = 200_000L),
+      MusicTrack(id = "c1", title = "Nocturne Op 9", artist = "Various Artists", album = "Compilation 2", genre = "Classical", durationMs = 200_000L),
+      MusicTrack(id = "c2", title = "Sonata in D", artist = "Unknown Artist", album = "Recital", genre = "Classical", durationMs = 200_000L),
+    )
+
+    val genres = MusicPlayerEngine.buildGenres(tracks)
+    val jazz = genres.first { it.name == "Jazz" }
+    val soul = genres.first { it.name == "Soul" }
+    val metal = genres.first { it.name == "Metal" }
+    val classical = genres.first { it.name == "Classical" }
+
+    val jazzSoulSim = MusicPlayerEngine.computeGenreArtistSimilarity(jazz, soul, genres)
+    val metalClassicalSim = MusicPlayerEngine.computeGenreArtistSimilarity(metal, classical, genres)
+
+    assertTrue("Expected high artist similarity between Jazz and Soul, got $jazzSoulSim", jazzSoulSim >= 0.70)
+    assertEquals("Placeholder artists should not link Metal and Classical", 0.0, metalClassicalSim, 1e-6)
+
+    val groups = MusicPlayerEngine.groupGenresBySimilarity(genres)
+    assertTrue("Expected similarity groups", groups.isNotEmpty())
+    assertEquals(setOf("Jazz", "Soul", "Funk"), groups.first().map { it.name }.toSet())
+
+    val cluster = MusicPlayerEngine.buildGenreMashupCluster(
+      genres = genres,
+      refreshGeneration = 0,
+      random = kotlin.random.Random(7L),
+    )
+    assertTrue("Expected 2..3 genres in cluster, got ${cluster.size}", cluster.size in 2..3)
+    assertTrue(
+      "Expected artist-linked genres only, got ${cluster.map { it.name }}",
+      cluster.all { it.name in setOf("Jazz", "Soul", "Funk") },
+    )
+  }
+
+  @Test
+  fun genreMashup_downweightsHubArtists_andSupportsTwoHopBridges() {
+    val hubGenres = listOf("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8")
+    val tracks = buildList {
+      // Hub artist appears in all 8 genres
+      hubGenres.forEachIndexed { idx, g ->
+        add(MusicTrack(id = "hub_$idx", title = "Hub $idx", artist = "Omni Composer", album = "OST $idx", genre = g, durationMs = 180_000L))
+        add(MusicTrack(id = "uniq_$idx", title = "Uniq $idx", artist = "Local $idx", album = "LP $idx", genre = g, durationMs = 180_000L))
+      }
+      // Dedicated 2-genre bridge artists: Synthwave <-> Electronic (Artist A) and Electronic <-> Ambient (Artist B)
+      add(MusicTrack(id = "sw1", title = "Neon 1", artist = "Aurora", album = "Pulse", genre = "Synthwave", durationMs = 200_000L))
+      add(MusicTrack(id = "sw2", title = "Neon 2", artist = "Aurora", album = "Pulse", genre = "Synthwave", durationMs = 200_000L))
+      add(MusicTrack(id = "el1", title = "Grid 1", artist = "Aurora", album = "Grid", genre = "Electronic", durationMs = 200_000L))
+      add(MusicTrack(id = "el2", title = "Grid 2", artist = "Drift", album = "Horizon", genre = "Electronic", durationMs = 200_000L))
+      add(MusicTrack(id = "am1", title = "Cloud 1", artist = "Drift", album = "Horizon", genre = "Ambient", durationMs = 200_000L))
+      add(MusicTrack(id = "am2", title = "Cloud 2", artist = "Drift", album = "Horizon", genre = "Ambient", durationMs = 200_000L))
+    }
+
+    val genres = MusicPlayerEngine.buildGenres(tracks)
+    val g1 = genres.first { it.name == "G1" }
+    val g2 = genres.first { it.name == "G2" }
+    val synthwave = genres.first { it.name == "Synthwave" }
+    val electronic = genres.first { it.name == "Electronic" }
+
+    val hubPairSim = MusicPlayerEngine.computeGenreArtistSimilarity(g1, g2, genres)
+    val dedicatedBridgeSim = MusicPlayerEngine.computeGenreArtistSimilarity(synthwave, electronic, genres)
+    assertTrue(
+      "Dedicated bridge ($dedicatedBridgeSim) should score much higher than 8-genre hub ($hubPairSim)",
+      dedicatedBridgeSim > hubPairSim + 0.30,
+    )
+
+    // 2-hop transitive affinity links Synthwave <-> Ambient via Electronic
+    val matrix = MusicPlayerEngine.buildGenreSimilarityMatrix(genres)
+    val swIdx = genres.indexOfFirst { it.name == "Synthwave" }
+    val amIdx = genres.indexOfFirst { it.name == "Ambient" }
+    assertTrue(
+      "Expected damped 2-hop link between Synthwave and Ambient, got ${matrix[swIdx][amIdx]}",
+      matrix[swIdx][amIdx] >= 0.30,
+    )
+  }
+
+  @Test
+  fun genreMashup_artistCooldownInterleaving_andTieredFallbackPreferRelatedTracks() {
+    // Interleaving with artist cooldown should avoid placing "Bridge Artist" back-to-back
+    val genreAList = listOf(
+      MusicTrack(id = "a1", title = "A1", artist = "Bridge Artist", album = "Alb1", genre = "Synthwave", durationMs = 200_000L),
+      MusicTrack(id = "a2", title = "A2", artist = "Artist Alpha", album = "Alb2", genre = "Synthwave", durationMs = 200_000L),
+    )
+    val genreBList = listOf(
+      MusicTrack(id = "b1", title = "B1", artist = "Bridge Artist", album = "Alb3", genre = "Electronic", durationMs = 200_000L),
+      MusicTrack(id = "b2", title = "B2", artist = "Artist Beta", album = "Alb4", genre = "Electronic", durationMs = 200_000L),
+    )
+    val interleaved = MusicPlayerEngine.interleaveTrackListsWithArtistCooldown(
+      lists = listOf(genreAList, genreBList),
+      artistCooldown = 2,
+    )
+    assertEquals(4, interleaved.size)
+    for (i in 0 until interleaved.size - 1) {
+      assertNotEquals(
+        "Expected Bridge Artist not to repeat back-to-back in ${interleaved.map { it.artist }}",
+        interleaved[i].artist,
+        interleaved[i + 1].artist,
+      )
+    }
+
+    // Tiered fallback: when the top artist-linked pair (Jazz + Soul) needs more tracks to hit targetDurationMs,
+    // it should pull bridge-artist tracks (Funk) before unrelated tracks (Opera).
+    val tracks = listOf(
+      MusicTrack(id = "jz1", title = "JZ1", artist = "Shared Trio", album = "A", genre = "Jazz", durationMs = 300_000L),
+      MusicTrack(id = "jz2", title = "JZ2", artist = "Shared Trio", album = "A", genre = "Jazz", durationMs = 300_000L),
+      MusicTrack(id = "sl1", title = "SL1", artist = "Shared Trio", album = "B", genre = "Soul", durationMs = 300_000L),
+      MusicTrack(id = "sl2", title = "SL2", artist = "Shared Trio", album = "B", genre = "Soul", durationMs = 300_000L),
+      // Bridge artist track in another genre (should be pulled in Tier 1 fallback)
+      MusicTrack(id = "fk1", title = "FK1", artist = "Shared Trio", album = "C", genre = "Funk", durationMs = 300_000L),
+      // Unrelated genre tracks
+      MusicTrack(id = "op1", title = "OP1", artist = "Soprano One", album = "D", genre = "Opera", durationMs = 300_000L),
+      MusicTrack(id = "op2", title = "OP2", artist = "Tenor Two", album = "E", genre = "Opera", durationMs = 300_000L),
+      MusicTrack(id = "op3", title = "OP3", artist = "Baritone Three", album = "F", genre = "Opera", durationMs = 300_000L),
+    )
+    val mixes = MusicPlayerEngine.generateHomePlaylists(
+      allTracks = tracks,
+      refreshGeneration = 0,
+      targetDurationMs = 1_500_000L, // 25 min -> 5 tracks (all 5 Jazz/Soul/Funk tracks, zero Opera)
+      random = kotlin.random.Random(123L),
+    )
+    val mashupIds = mixes.first().tracks.map { it.id }.toSet()
+    assertTrue("Expected bridge-artist track fk1 in mashup, got $mashupIds", "fk1" in mashupIds)
+    assertFalse("Expected unrelated Opera tracks not to displace bridge tracks, got $mashupIds", "op1" in mashupIds)
+  }
+
+  @Test
+  fun homePlaylists_oldFavoritesRecencyCutoff_heavySkipDemotion_andFavoritesPlaceholderGuard() {
+    val dayMs = 24L * 60L * 60L * 1000L
+    val nowMs = 30L * dayMs
+    val tracks = listOf(
+      // Old favorite (played 20 days ago, high plays)
+      MusicTrack(id = "old_fav", title = "Old Fav", artist = "Artist A", album = "Alb A", genre = "Jazz", durationMs = 300_000L),
+      // Non-favorite old heavy play (played 18 days ago, high plays)
+      MusicTrack(id = "old_heavy", title = "Old Heavy", artist = "Artist B", album = "Alb B", genre = "Soul", durationMs = 300_000L),
+      // Recent favorite (played today — should rank behind non-fav old heavy plays in Old Favorites)
+      MusicTrack(id = "recent_fav", title = "Recent Fav", artist = "Artist C", album = "Alb C", genre = "Jazz", durationMs = 300_000L),
+      // Another recent play so p75 + 3-day cutoff is active
+      MusicTrack(id = "recent_other", title = "Recent Other", artist = "Artist D", album = "Alb D", genre = "Rock", durationMs = 300_000L),
+      // Heavily skipped track (0 plays, 6 skips — must NOT lead Heavy Rotation or Rediscovery)
+      MusicTrack(id = "hated_skip", title = "Hated Skip", artist = "Artist E", album = "Alb E", genre = "Rock", durationMs = 300_000L),
+      // Unplayed Soul track (linked to Jazz via Artist A below -> should be preferred in Favorites fallback)
+      MusicTrack(id = "soul_bridge", title = "Soul Bridge", artist = "Artist A", album = "Alb A2", genre = "Soul", durationMs = 300_000L),
+      MusicTrack(id = "soul_peer", title = "Soul Peer", artist = "Artist F", album = "Alb F", genre = "Soul", durationMs = 300_000L),
+      // Starred "Unknown Artist" track + unrelated "Unknown Artist" track (must NOT leak all Unknown Artist tracks)
+      MusicTrack(id = "unk_fav", title = "Unknown Fav", artist = "Unknown Artist", album = "Unknown Album", genre = "Jazz", durationMs = 300_000L),
+      MusicTrack(id = "unk_unrelated", title = "Unknown Opera", artist = "Unknown Artist", album = "Unknown Album", genre = "Opera", durationMs = 300_000L),
+      // Clean unplayed deep cuts
+      MusicTrack(id = "deep_1", title = "Deep 1", artist = "Artist G", album = "Alb G", genre = "Jazz", durationMs = 300_000L),
+      MusicTrack(id = "deep_2", title = "Deep 2", artist = "Artist H", album = "Alb H", genre = "Opera", durationMs = 300_000L),
+    )
+
+    val stats = mapOf(
+      "old_fav" to TrackPlayStats(playCount = 10, totalPlayTimeMs = 3_000_000L, lastPlayedAtMs = nowMs - 20L * dayMs),
+      "old_heavy" to TrackPlayStats(playCount = 12, totalPlayTimeMs = 3_600_000L, lastPlayedAtMs = nowMs - 18L * dayMs),
+      "recent_fav" to TrackPlayStats(playCount = 15, totalPlayTimeMs = 4_500_000L, lastPlayedAtMs = nowMs - 1L * dayMs),
+      "recent_other" to TrackPlayStats(playCount = 5, totalPlayTimeMs = 1_500_000L, lastPlayedAtMs = nowMs),
+      "hated_skip" to TrackPlayStats(playCount = 0, skipCount = 6, totalPlayTimeMs = 0L, lastPlayedAtMs = 0L),
+    )
+
+    val mixes = MusicPlayerEngine.generateHomePlaylists(
+      allTracks = tracks,
+      playStats = stats,
+      favoriteIds = setOf("old_fav", "recent_fav", "unk_fav"),
+      refreshGeneration = 0,
+      targetDurationMs = 1_500_000L, // 25 min -> 5 tracks per mix
+      random = kotlin.random.Random(99L),
+    )
+
+    // Mix 2 (Old Favorites): old_fav and old_heavy rank ahead of recent_fav
+    val oldFavIds = mixes[1].tracks.map { it.id }
+    assertTrue("Expected old_fav in Old Favorites, got $oldFavIds", "old_fav" in oldFavIds)
+    assertTrue("Expected old_heavy in Old Favorites, got $oldFavIds", "old_heavy" in oldFavIds)
+    val oldHeavyIdx = oldFavIds.indexOf("old_heavy")
+    val recentFavIdx = oldFavIds.indexOf("recent_fav")
+    if (recentFavIdx >= 0) {
+      assertTrue(
+        "Expected old_heavy ($oldHeavyIdx) ahead of recent_fav ($recentFavIdx) in Old Favorites",
+        oldHeavyIdx < recentFavIdx,
+      )
+    }
+
+    // Mix 3 (Heavy Rotation) & Mix 5 (Rediscovery): hated_skip should not be selected when 10 other tracks exist
+    val heavyIds = mixes[2].tracks.map { it.id }
+    val rediscoveryIds = mixes[4].tracks.map { it.id }
+    assertFalse("Expected hated_skip demoted out of Heavy Rotation, got $heavyIds", "hated_skip" in heavyIds)
+    assertFalse("Expected hated_skip excluded from Rediscovery, got $rediscoveryIds", "hated_skip" in rediscoveryIds)
+
+    // Mix 4 (Favorites Spotlight): starring unk_fav ("Unknown Artist") should not pull unk_unrelated ahead of artist/genre matches
+    val favMixIds = mixes[3].tracks.map { it.id }
+    assertTrue("Expected soul_bridge (artist-mate of old_fav) in Favorites Spotlight, got $favMixIds", "soul_bridge" in favMixIds)
+    assertFalse("Expected unrelated Unknown Artist Opera track not to leak into Favorites Spotlight, got $favMixIds", "unk_unrelated" in favMixIds)
+  }
+
+  @Test
   fun playbackSession_renameAndDeleteArtistAlbumGenre_andProtectedPlaylists_workCorrectly() {
     val tracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS
     val session = MusicPlaybackSession(context = null, initialTracks = tracks)

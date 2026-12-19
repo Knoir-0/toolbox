@@ -149,6 +149,7 @@ fun resolveToolShortcutAliasClassName(tool: Tool): String {
     Tool.ARCHIVE -> "dev.knoir.toolbox.MainActivityToolArchive"
     Tool.MUSIC -> "dev.knoir.toolbox.MainActivityToolMusicPlayer"
     Tool.PDF_VIEWER -> "dev.knoir.toolbox.MainActivityToolPdfViewer"
+    Tool.TEXT_EDITOR -> "dev.knoir.toolbox.MainActivityToolTextEditor"
     Tool.RECIPES -> "dev.knoir.toolbox.MainActivityToolRecipeBook"
     Tool.OBD2_SCANNER -> "dev.knoir.toolbox.MainActivityToolObd2Scanner"
     Tool.ELEMENTS -> "dev.knoir.toolbox.MainActivityToolElements"
@@ -199,6 +200,7 @@ fun resolveToolShortcutMipmapResId(tool: Tool): Int {
     Tool.ARCHIVE -> R.mipmap.ic_tool_archive
     Tool.MUSIC -> R.mipmap.ic_tool_music_player
     Tool.PDF_VIEWER -> R.mipmap.ic_tool_pdf_viewer
+    Tool.TEXT_EDITOR -> R.mipmap.ic_tool_text_editor
     Tool.RECIPES -> R.mipmap.ic_tool_recipe_book
     Tool.OBD2_SCANNER -> R.mipmap.ic_tool_obd2_scanner
     Tool.ELEMENTS -> R.mipmap.ic_tool_elements

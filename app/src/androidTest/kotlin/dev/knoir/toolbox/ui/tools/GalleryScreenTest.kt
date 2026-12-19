@@ -1570,4 +1570,48 @@ class GalleryScreenTest {
     assertTrue("Expected pull-to-refresh to trigger onRefresh", refreshCount >= 1)
     composeTestRule.onNodeWithTag("photo_tile_item_new_photo.png").assertIsDisplayed()
   }
+
+  @Test
+  fun enteringAlbumAfterScrollingRoot_startsAtTopOfAlbum() {
+    val picturesDir = File(testRootDir, "Pictures").apply { mkdirs() }
+    val baseTimeMs = 10_000_000L
+
+    // Create enough albums so the root grid must be scrolled to reach the last album
+    for (i in 1..24) {
+      val albumDir = File(picturesDir, "Album_%02d".format(i)).apply { mkdirs() }
+      val photoCount = if (i == 24) 30 else 1
+      for (p in 1..photoCount) {
+        GalleryEngine.writeSolidColorPng(
+          outputFile = File(albumDir, "photo_%02d.png".format(p)),
+          lastModifiedMs = baseTimeMs - (i * 100_000L) - (p * 1_000L),
+        )
+      }
+    }
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        GalleryScreen(
+          rootDirectory = testRootDir,
+          initialGrantedFolders = GalleryDefaultFolder.entries.toSet(),
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Scroll down the root gallery until the last album is visible and tap it
+    repeat(6) {
+      composeTestRule.onNodeWithTag("gallery_tile_grid").performTouchInput {
+        down(Offset(width * 0.5f, height * 0.85f))
+        moveTo(Offset(width * 0.5f, height * 0.15f))
+        up()
+      }
+      composeTestRule.waitForIdle()
+    }
+
+    composeTestRule.onNodeWithText("Album_24").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    // Entering the album should start at the top, showing the newest/first photo immediately
+    composeTestRule.onNodeWithTag("photo_tile_item_photo_01.png").assertIsDisplayed()
+  }
 }
