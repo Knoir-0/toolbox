@@ -1346,7 +1346,7 @@ fun CameraScreen(
         } else {
           consecutiveBlurSkips = 0
           val recognized = withContext(Dispatchers.Default) {
-            CameraEngine.recognizeTextFromBitmapWithMlKit(
+            CameraEngine.recognizeTextFromBitmap(
               bitmap = alignedFrame,
               mode = OcrRecognitionMode.LIVE_FAST,
             )
@@ -1381,7 +1381,7 @@ fun CameraScreen(
     }
 
     // Grab a quick 3-frame high-res burst, select the sharpest frame, and run full adaptive
-    // multi-pass ML Kit OCR (deskew + sharpen + orientation recovery) to refine the previewed document.
+    // multi-pass PaddleOCR (deskew + sharpen + orientation recovery) to refine the previewed document.
     coroutineScope.launch {
       val burstFrames = mutableListOf<Bitmap>()
       repeat(3) { idx ->
@@ -1410,15 +1410,15 @@ fun CameraScreen(
       }
 
       try {
-        val mlKitDoc = withContext(Dispatchers.Default) {
-          CameraEngine.recognizeTextFromBitmapWithMlKit(
+        val ocrDoc = withContext(Dispatchers.Default) {
+          CameraEngine.recognizeTextFromBitmap(
             bitmap = bestFrame,
             mode = OcrRecognitionMode.ADAPTIVE_FULL,
           )
         }
         val stabilized = CameraEngine.selectStabilizedLiveOcrDocument(
           previousDoc = liveOcrDetectedDocument,
-          candidateDoc = mlKitDoc,
+          candidateDoc = ocrDoc,
         )
         if (stabilized != null && stabilized.rawText.isNotBlank()) {
           liveOcrDetectedDocument = stabilized

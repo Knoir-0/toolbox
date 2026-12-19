@@ -4358,10 +4358,10 @@ object GalleryEngine {
 
     ensureActive()
 
-    // 4. Run adaptive multi-pass ML Kit Text Recognition v2 (OCR) at up to 1920px so small,
+    // 4. Run adaptive multi-pass on-device PaddleOCR at up to 1920px so small,
     // blurry, tilted, or rotated text retains crisp detail (reusing the 1024px bitmap when the
     // image was not downscaled).
-    val mlKitOcrDoc = if (bitmap != null && bitmap.width > 16 && bitmap.height > 16) {
+    val ocrDoc = if (bitmap != null && bitmap.width > 16 && bitmap.height > 16) {
       val mayBeDownscaled = maxOf(bitmap.width, bitmap.height) >= 1020
       val hiResOcrBitmap = if (mayBeDownscaled) {
         decodeOrientedBitmapFromFile(file, maxDimensionPx = 1920)
@@ -4370,7 +4370,7 @@ object GalleryEngine {
       }
       val ocrTarget = hiResOcrBitmap ?: bitmap
       try {
-        CameraEngine.recognizeTextFromBitmapWithMlKit(
+        CameraEngine.recognizeTextFromBitmap(
           bitmap = ocrTarget,
           mode = OcrRecognitionMode.ADAPTIVE_FULL,
         )
@@ -4382,16 +4382,16 @@ object GalleryEngine {
     } else {
       null
     }
-    val mlKitRawText = mlKitOcrDoc?.rawText.orEmpty()
+    val ocrRawText = ocrDoc?.rawText.orEmpty()
     val finalOcrText = when {
-      mlKitRawText.isNotBlank() && embeddedOcr.isNotBlank() -> {
-        if (mlKitRawText.contains(embeddedOcr, ignoreCase = true)) {
-          mlKitRawText
+      ocrRawText.isNotBlank() && embeddedOcr.isNotBlank() -> {
+        if (ocrRawText.contains(embeddedOcr, ignoreCase = true)) {
+          ocrRawText
         } else {
-          "$mlKitRawText\n$embeddedOcr"
+          "$ocrRawText\n$embeddedOcr"
         }
       }
-      mlKitRawText.isNotBlank() -> mlKitRawText
+      ocrRawText.isNotBlank() -> ocrRawText
       else -> embeddedOcr
     }
 
@@ -4432,7 +4432,7 @@ object GalleryEngine {
       file = file,
       bitmap = bitmap,
       autoTags = autoTags,
-      ocrDoc = mlKitOcrDoc,
+      ocrDoc = ocrDoc,
       ocrText = finalOcrText,
       scannedCodes = scannedCodes,
       mlKitVisionTags = mlKitVisionTags,

@@ -215,7 +215,7 @@ dependencies {
   implementation(libs.zxing.core)
 
   // Google ML Kit Text Recognition v2 (On-device OCR for Document / Note Scanner & Gallery Search)
-  implementation(libs.mlkit.text.recognition)
+  implementation(libs.onnxruntime.android)
   // MediaPipe Tasks Vision (On-device EfficientDet-Lite2 Object Detection & EfficientNet-Lite2 Image Classification)
   implementation(libs.mediapipe.tasks.vision)
 }

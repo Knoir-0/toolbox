@@ -26,11 +26,6 @@ import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifier as MediaPipeImageClassifier
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector as MediaPipeObjectDetector
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text as MlKitText
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -1082,7 +1077,7 @@ data class CameraScannedDocument(
 }
 
 /**
- * Execution profile for on-device ML Kit OCR in [CameraEngine.recognizeTextFromBitmapWithMlKit].
+ * Execution profile for on-device PaddleOCR (ONNX) in [CameraEngine.recognizeTextFromBitmap].
  */
 enum class OcrRecognitionMode {
   /** Fast pass with selective deskew & sharpening for real-time live camera preview. */

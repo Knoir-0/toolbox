@@ -647,20 +647,20 @@ object FileConverterEngine {
         description = "Render image into a single-page PDF document",
       )
 
-      // Every image format can convert to Text/Markup (TXT, MD, HTML) and Structured Data (CSV, TSV, JSON, XML) via ML Kit OCR
+      // Every image format can convert to Text/Markup (TXT, MD, HTML) and Structured Data (CSV, TSV, JSON, XML) via PaddleOCR
       for (docDst in TEXT_MARKUP_FORMATS + STRUCTURED_DATA_FORMATS) {
         register(
           source = src,
           target = docDst,
           preferred = if (src in NATIVE_DECODABLE_IMAGES) ConverterBackend.NATIVE else ConverterBackend.FFMPEG,
           fallback = if (src in NATIVE_DECODABLE_IMAGES) ConverterBackend.FFMPEG else null,
-          description = "On-device ML Kit OCR text & document extraction (${src.displayName} → ${docDst.displayName})",
+          description = "On-device PaddleOCR text & document extraction (${src.displayName} → ${docDst.displayName})",
           usesOcr = true,
         )
       }
     }
 
-    // 2. PDF -> IMAGE & PDF -> TXT/MD/HTML/CSV/TSV/JSON/XML (PdfRenderer + ML Kit OCR)
+    // 2. PDF -> IMAGE & PDF -> TXT/MD/HTML/CSV/TSV/JSON/XML (PdfRenderer + PaddleOCR)
     for (dst in listOf(ConvertibleFormat.PNG, ConvertibleFormat.JPG, ConvertibleFormat.WEBP, ConvertibleFormat.BMP)) {
       register(
         source = ConvertibleFormat.PDF,
@@ -676,7 +676,7 @@ object FileConverterEngine {
         target = docDst,
         preferred = ConverterBackend.NATIVE,
         fallback = null,
-        description = "Native PdfRenderer + on-device ML Kit OCR document extraction (PDF → ${docDst.displayName})",
+        description = "Native PdfRenderer + on-device PaddleOCR document extraction (PDF → ${docDst.displayName})",
         usesOcr = true,
       )
     }
@@ -1882,8 +1882,8 @@ object FileConverterEngine {
   }
 
   /**
-   * Native Image -> Document / Structured Data conversion using on-device ML Kit OCR
-   * ([CameraEngine.recognizeTextFromBitmapWithMlKit]).
+   * Native Image -> Document / Structured Data conversion using on-device PaddleOCR (ONNX)
+   * ([CameraEngine.recognizeTextFromBitmap]).
    */
   private suspend fun convertImageToDocumentOcrNative(
     sourceFile: File,
@@ -1897,13 +1897,13 @@ object FileConverterEngine {
       ocrRunner(sourceFile, sourceFormat)
     } else {
       // Apply EXIF orientation and cap at 2048px max edge so rotated phone photos aren't
-      // fed sideways to ML Kit and high-res text stays sharp without OOM risk.
+      // fed sideways to OCR and high-res text stays sharp without OOM risk.
       val bitmap = GalleryEngine.decodeOrientedBitmapFromFile(
         file = sourceFile,
         maxDimensionPx = 2048,
       ) ?: BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return false
       try {
-        val recognized = CameraEngine.recognizeTextFromBitmapWithMlKit(
+        val recognized = CameraEngine.recognizeTextFromBitmap(
           bitmap = bitmap,
           mode = OcrRecognitionMode.ADAPTIVE_FULL,
         )
@@ -1929,7 +1929,7 @@ object FileConverterEngine {
 
   /**
    * Native PDF -> Document / Structured Data conversion using Android's [PdfRenderer] to rasterize
-   * each page at 2x resolution followed by on-device ML Kit OCR ([CameraEngine.recognizeTextFromBitmapWithMlKit]).
+   * each page at 2x resolution followed by on-device PaddleOCR (ONNX) ([CameraEngine.recognizeTextFromBitmap]).
    */
   private suspend fun convertPdfToDocumentOcrNative(
     sourceFile: File,
@@ -1956,7 +1956,7 @@ object FileConverterEngine {
                 val canvas = Canvas(bitmap)
                 canvas.drawColor(Color.WHITE)
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                val recognized = CameraEngine.recognizeTextFromBitmapWithMlKit(bitmap = bitmap)
+                val recognized = CameraEngine.recognizeTextFromBitmap(bitmap = bitmap)
                 val pageFallbackTitle = if (pageCount > 1) {
                   "${defaultTitle.ifBlank { "Scanned PDF" }} - Page ${pageIndex + 1}"
                 } else {

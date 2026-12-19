@@ -40,6 +40,7 @@ import dev.knoir.toolbox.ui.tools.CalendarEngine
 import dev.knoir.toolbox.ui.tools.CalendarViewMode
 import dev.knoir.toolbox.ui.tools.CameraCaptureMode
 import dev.knoir.toolbox.ui.tools.CameraEngine
+import dev.knoir.toolbox.ui.tools.ToolboxOcrEngine
 import dev.knoir.toolbox.ui.tools.CameraWidgets
 import dev.knoir.toolbox.ui.tools.ColorPickerEngine
 import dev.knoir.toolbox.ui.tools.CrossToolActions
@@ -178,6 +179,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     CameraEngine.initializeVisionContext(applicationContext)
+    ToolboxOcrEngine.initialize(applicationContext)
     syncPinnedHomeScreenShortcuts(this)
     MusicPlayerEngine.ensureSystemMediaMonitoring(this)
     MusicPlayerEngine.syncExternalSystemMediaSessions(this)

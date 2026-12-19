@@ -11,11 +11,11 @@ Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both th
 
 ## Phase 1: Unified Code & FOSS Engineering
 
-- [ ] **Replace ML Kit OCR with a FOSS OCR engine**
-  - Remove `com.google.mlkit:text-recognition:16.0.1` from `gradle/libs.versions.toml` and `app/build.gradle.kts` (eliminates proprietary Google SDK & Play Services transitive deps).
-  - Integrate a FOSS OCR engine (e.g., Tesseract / `tesseract4android` or Apache-2.0 ONNX PaddleOCR) behind a clean OCR interface.
-  - Wire into all existing OCR consumers: **Camera** (Document Scanner), **Gallery** (smart tag indexing), **Viewer** (pull-up OCR inspector), and **Convert** (image/PDF OCR).
-  - Remove `com.google.mlkit.**` / `com.google.android.gms.**` keep rules from `app/proguard-rules-release.pro`.
+- [x] **Replace ML Kit OCR with a FOSS OCR engine**
+  - Removed `com.google.mlkit:text-recognition:16.0.1` from `gradle/libs.versions.toml` and `app/build.gradle.kts` (zero `com.google.mlkit` or `com.google.android.gms` transitive deps remain).
+  - Integrated ONNX Runtime Android (`1.32.0`, MIT, 16 KB aligned) + Apache-2.0 PaddleOCR PP-OCRv5 English/Latin mobile models (`ppocrv5_det_mobile.onnx` + `ppocrv5_rec_latin_mobile.onnx`) behind `ToolboxOcrEngine`.
+  - Wired into all OCR consumers: **Camera** (Document Scanner), **Gallery** (smart tag indexing), **Viewer** (PDF clickable link OCR), and **Convert** (image/PDF OCR).
+  - Removed `com.google.mlkit.**` / `com.google.android.gms.**` keep rules from `app/proguard-rules.pro` and `app/proguard-rules-release.pro`.
 - [ ] **Reimplement Wireless ADB in pure Kotlin & remove `libadb.so`**
   - Implement mDNS discovery (`_adb-tls-pairing._tcp`, `_adb-tls-connect._tcp`), SPAKE2+/TLS pairing, and ADB socket protocol in pure Kotlin.
   - Delete `app/src/main/jniLibs/arm64-v8a/libadb.so` (4.9 MB, currently 4 KB aligned — removing it solves **both** F-Droid's prebuilt-binary ban and Play Store's 16 KB alignment blocker).

@@ -25,11 +25,6 @@ import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifier as MediaPipeImageClassifier
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector as MediaPipeObjectDetector
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text as MlKitText
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -5731,15 +5726,14 @@ object CameraEngine {
   @Volatile
   private var cachedMediaPipeImageClassifier: MediaPipeImageClassifier? = null
 
-  @Volatile
-  private var cachedSharedTextRecognizer: TextRecognizer? = null
-
   /**
    * Stores an application [Context] so on-device MediaPipe vision models (`efficientdet_lite2.tflite`
-   * and `efficientnet_lite2.tflite`) can be loaded lazily from `assets/models/`.
+   * and `efficientnet_lite2.tflite`) and PaddleOCR ONNX models can be loaded lazily from assets.
    */
   fun initializeVisionContext(context: Context) {
-    visionApplicationContext = context.applicationContext ?: context
+    val appCtx = context.applicationContext ?: context
+    visionApplicationContext = appCtx
+    ToolboxOcrEngine.initialize(appCtx)
   }
 
   private fun resolveVisionContext(context: Context?): Context? {
@@ -5844,14 +5838,6 @@ object CameraEngine {
     val freshId = nextSyntheticTrackingId.getAndIncrement()
     claimedTrackIds.add(freshId)
     return freshId
-  }
-
-  private fun getOrCreateSharedTextRecognizer(): TextRecognizer {
-    return synchronized(mlKitClientLock) {
-      cachedSharedTextRecognizer ?: TextRecognition.getClient(
-        TextRecognizerOptions.DEFAULT_OPTIONS
-      ).also { cachedSharedTextRecognizer = it }
-    }
   }
 
   /**
@@ -6252,32 +6238,23 @@ object CameraEngine {
   }
 
   /**
-   * Executes a single ML Kit OCR pass on [bitmap] with [rotationDegrees] and returns an
-   * [OcrPassCandidate] including average element/line confidence and dominant line skew angle.
+   * Executes a single on-device PaddleOCR (ONNX) pass on [bitmap] with [rotationDegrees] and
+   * returns an [OcrPassCandidate] including average line confidence and dominant line skew angle.
    */
-  private suspend fun runSingleMlKitOcrPass(
-    recognizer: TextRecognizer,
+  private suspend fun runSingleOcrPass(
     bitmap: Bitmap,
     rotationDegrees: Int,
     scannedAtMs: Long,
+    fastMode: Boolean,
   ): OcrPassCandidate? {
     if (bitmap.width <= 16 || bitmap.height <= 16) return null
-    val inputImage = InputImage.fromBitmap(bitmap, rotationDegrees)
-    val visionText = suspendCancellableCoroutine<MlKitText?> { continuation ->
-      recognizer.process(inputImage)
-        .addOnSuccessListener { result ->
-          if (continuation.isActive) {
-            continuation.resume(result)
-          }
-        }
-        .addOnFailureListener {
-          if (continuation.isActive) {
-            continuation.resume(null)
-          }
-        }
-    } ?: return null
+    val ocrResult = ToolboxOcrEngine.recognize(
+      bitmap = bitmap,
+      rotationDegrees = rotationDegrees,
+      fastMode = fastMode,
+    ) ?: return null
 
-    val rawText = visionText.text.trim()
+    val rawText = ocrResult.text.trim()
     if (rawText.isEmpty()) return null
 
     val normRot = ((rotationDegrees % 360) + 360) % 360
@@ -6288,37 +6265,37 @@ object CameraEngine {
     val lineAngles = mutableListOf<Float>()
     val confidences = mutableListOf<Float>()
 
-    val blocks = visionText.textBlocks.mapNotNull { block ->
+    val blocks = ocrResult.blocks.mapNotNull { block ->
       val blockText = block.text.trim()
       if (blockText.isEmpty()) return@mapNotNull null
       val blockLines = block.lines.mapNotNull { line ->
         val lineText = line.text.trim()
         if (lineText.isEmpty()) return@mapNotNull null
-        if (line.angle.isFinite()) {
-          lineAngles.add(line.angle)
+        if (line.angleDegrees.isFinite()) {
+          lineAngles.add(line.angleDegrees)
         }
         if (line.confidence.isFinite() && line.confidence > 0f) {
           confidences.add(line.confidence)
         } else {
-          for (el in line.elements) {
-            if (el.confidence.isFinite() && el.confidence > 0f) {
-              confidences.add(el.confidence)
+          for (word in line.words) {
+            if (word.confidence.isFinite() && word.confidence > 0f) {
+              confidences.add(word.confidence)
             }
           }
         }
         lineText
       }
-      val cornerPts = block.cornerPoints?.map { pt ->
+      val cornerPts = block.cornerPoints.map { pt ->
         Pair(
           (pt.x / bw).coerceIn(0f, 1f),
           (pt.y / bh).coerceIn(0f, 1f),
         )
-      }.orEmpty()
+      }
       val normBox = if (cornerPts.isNotEmpty()) {
         cornerPts
       } else {
         val rect = block.boundingBox
-        if (rect != null && rect.width() > 0 && rect.height() > 0) {
+        if (rect.width() > 0 && rect.height() > 0) {
           val l = (rect.left / bw).coerceIn(0f, 1f)
           val t = (rect.top / bh).coerceIn(0f, 1f)
           val r = (rect.right / bw).coerceIn(0f, 1f)
@@ -6483,12 +6460,12 @@ object CameraEngine {
   }
 
   /**
-   * Runs Google ML Kit on-device Text Recognition v2 (`com.google.mlkit:text-recognition`) on [bitmap]
-   * using an adaptive multi-pass pipeline that automatically handles tilted/skewed lines, blurry or
-   * low-contrast text, and rotated (`90°`/`180°`/`270°` or diagonal) images while keeping crisp,
-   * straight images on a fast single-pass path.
+   * Runs on-device FOSS PaddleOCR (ONNX Runtime) text recognition on [bitmap] using an adaptive
+   * multi-pass pipeline that automatically handles tilted/skewed lines, blurry or low-contrast
+   * text, and rotated (`90°`/`180°`/`270°` or diagonal) images while keeping crisp, straight
+   * images on a fast single-pass path.
    */
-  suspend fun recognizeTextFromBitmapWithMlKit(
+  suspend fun recognizeTextFromBitmap(
     bitmap: Bitmap,
     rotationDegrees: Int = 0,
     scannedAtMs: Long = System.currentTimeMillis(),
@@ -6496,9 +6473,9 @@ object CameraEngine {
   ): CameraScannedDocument? {
     if (bitmap.width <= 16 || bitmap.height <= 16) return null
     val normBaseRot = ((rotationDegrees % 360) + 360) % 360
+    val fastMode = mode == OcrRecognitionMode.LIVE_FAST
     var cachedEnhancedBitmap: Bitmap? = null
     return try {
-      val recognizer = getOrCreateSharedTextRecognizer()
       val sharpness = estimateBitmapSharpness(bitmap)
 
       fun getOrCreateEnhanced(): Bitmap? {
@@ -6512,20 +6489,20 @@ object CameraEngine {
         mode = mode,
         estimatedSharpness = sharpness,
         runBasePass = {
-          runSingleMlKitOcrPass(
-            recognizer = recognizer,
+          runSingleOcrPass(
             bitmap = bitmap,
             rotationDegrees = normBaseRot,
             scannedAtMs = scannedAtMs,
+            fastMode = fastMode,
           )
         },
         runCardinalPass = { delta ->
           val targetRot = (normBaseRot + delta) % 360
-          runSingleMlKitOcrPass(
-            recognizer = recognizer,
+          runSingleOcrPass(
             bitmap = bitmap,
             rotationDegrees = targetRot,
             scannedAtMs = scannedAtMs,
+            fastMode = fastMode,
           )
         },
         runDeskewPass = { angleDegrees, enhanced ->
@@ -6533,11 +6510,11 @@ object CameraEngine {
           val totalDeg = normBaseRot.toFloat() + angleDegrees
           val rotatedBmp = createRotatedOcrBitmap(source, totalDeg) ?: return@runAdaptiveOcrPasses null
           try {
-            runSingleMlKitOcrPass(
-              recognizer = recognizer,
+            runSingleOcrPass(
               bitmap = rotatedBmp,
               rotationDegrees = 0,
               scannedAtMs = scannedAtMs,
+              fastMode = fastMode,
             )
           } finally {
             if (rotatedBmp !== source && rotatedBmp !== bitmap) {
@@ -6547,11 +6524,11 @@ object CameraEngine {
         },
         runEnhancedPass = {
           val enhancedBmp = getOrCreateEnhanced() ?: return@runAdaptiveOcrPasses null
-          runSingleMlKitOcrPass(
-            recognizer = recognizer,
+          runSingleOcrPass(
             bitmap = enhancedBmp,
             rotationDegrees = normBaseRot,
             scannedAtMs = scannedAtMs,
+            fastMode = fastMode,
           )
         },
       )

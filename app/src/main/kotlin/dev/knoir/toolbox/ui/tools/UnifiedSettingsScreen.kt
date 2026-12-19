@@ -320,6 +320,8 @@ private fun ToolSettingsTabContent(
       }
     }
 
+    ToolAttributionsCard(tool = tool)
+
     if (toolSettingsContent == null) {
       Card(
         onClick = onSwitchToGlobal,

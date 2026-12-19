@@ -15,9 +15,6 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -1009,7 +1006,7 @@ object DocumentViewerEngine {
   }
 
   /**
-   * Uses on-device ML Kit Text Recognition on a rendered PDF page bitmap to detect plain-text
+   * Uses on-device PaddleOCR (ONNX Runtime) on a rendered PDF page bitmap to detect plain-text
    * hyperlinks, email addresses, and phone numbers and compute their normalized bounding boxes.
    */
   suspend fun extractLinksFromPageBitmapOcr(
@@ -1017,43 +1014,34 @@ object DocumentViewerEngine {
     pageIndex: Int,
   ): List<DocumentLinkRegion> {
     if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
-    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     return try {
-      val inputImage = InputImage.fromBitmap(bitmap, 0)
-      val recognizedText =
-        suspendCancellableCoroutine<com.google.mlkit.vision.text.Text?> { continuation ->
-          recognizer
-            .process(inputImage)
-            .addOnSuccessListener { visionText ->
-              if (continuation.isActive) continuation.resume(visionText)
-            }
-            .addOnFailureListener {
-              if (continuation.isActive) continuation.resume(null)
-            }
-        } ?: return emptyList()
+      val recognizedText = ToolboxOcrEngine.recognize(
+        bitmap = bitmap,
+        rotationDegrees = 0,
+        fastMode = false,
+      ) ?: return emptyList()
 
       val bmpW = bitmap.width.toFloat().coerceAtLeast(1f)
       val bmpH = bitmap.height.toFloat().coerceAtLeast(1f)
       val links = mutableListOf<DocumentLinkRegion>()
 
-      for (block in recognizedText.textBlocks) {
+      for (block in recognizedText.blocks) {
         for (line in block.lines) {
           val lineText = line.text
           if (lineText.isBlank()) continue
           val detected = detectLinksInText(lineText)
           if (detected.isEmpty()) continue
-          val lineBox = line.boundingBox ?: continue
-          val elements = line.elements
+          val lineBox = line.boundingBox
+          val words = line.words
 
-          // Map each element's character span inside lineText for accurate sub-line bounding boxes
+          // Map each word's character span inside lineText for accurate sub-line bounding boxes
           val elementSpans = mutableListOf<Pair<IntRange, Rect>>()
           var searchCursor = 0
-          for (el in elements) {
-            val elBox = el.boundingBox ?: continue
-            val idx = lineText.indexOf(el.text, searchCursor)
+          for (word in words) {
+            val idx = lineText.indexOf(word.text, searchCursor)
             if (idx >= 0) {
-              elementSpans.add((idx until (idx + el.text.length)) to elBox)
-              searchCursor = idx + el.text.length
+              elementSpans.add((idx until (idx + word.text.length)) to word.boundingBox)
+              searchCursor = idx + word.text.length
             }
           }
 
@@ -1107,12 +1095,6 @@ object DocumentViewerEngine {
       links
     } catch (_: Throwable) {
       emptyList()
-    } finally {
-      try {
-        recognizer.close()
-      } catch (_: Throwable) {
-        // Ignore close errors
-      }
     }
   }
 

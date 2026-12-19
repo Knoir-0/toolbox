@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
@@ -892,6 +893,11 @@ fun copyLicenseToClipboard(
   return licenseText
 }
 
+private enum class LicenseScreenTab {
+  GPL_LICENSE,
+  ATTRIBUTIONS,
+}
+
 @Composable
 fun LicenseFullScreenView(
   onNavigateBack: () -> Unit,
@@ -900,6 +906,8 @@ fun LicenseFullScreenView(
   onCopyLicense: ((String) -> Unit)? = null,
 ) {
   val context = LocalContext.current
+  val haptic = LocalHapticFeedback.current
+  var selectedTab by rememberSaveable { mutableStateOf(LicenseScreenTab.GPL_LICENSE) }
   var isSearchActive by rememberSaveable { mutableStateOf(false) }
   var searchQuery by rememberSaveable { mutableStateOf("") }
 
@@ -920,7 +928,10 @@ fun LicenseFullScreenView(
   ) {
     ToolboxTopBar(
       title = "License",
-      subtext = TOOLBOX_LICENSE_TITLE,
+      subtext = when (selectedTab) {
+        LicenseScreenTab.GPL_LICENSE -> TOOLBOX_LICENSE_TITLE
+        LicenseScreenTab.ATTRIBUTIONS -> "${OpenSourceAttributions.all.size} open-source components"
+      },
       icon = Icons.Default.Gavel,
       onNavigateBack = {
         isSearchActive = false
@@ -942,129 +953,228 @@ fun LicenseFullScreenView(
           searchQuery = ""
         },
         onClearQuery = { searchQuery = "" },
-        placeholder = "Search license...",
+        placeholder = when (selectedTab) {
+          LicenseScreenTab.GPL_LICENSE -> "Search license..."
+          LicenseScreenTab.ATTRIBUTIONS -> "Search attributions..."
+        },
       ),
     )
 
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-    Column(
-      modifier = Modifier
-        .fillMaxSize()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp, vertical = 16.dp)
-        .testTag("license_content"),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ToolboxPillNavigationBar(
+      barTestTag = "license_tab_bar",
     ) {
-      val highlightBackground = MaterialTheme.colorScheme.primaryContainer
-      val highlightContent = MaterialTheme.colorScheme.onPrimaryContainer
-
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("license_card"),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-          containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        border = BorderStroke(
-          1.dp,
-          MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-        ),
-      ) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(14.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              modifier = Modifier
-                .weight(1f)
-                .padding(end = 8.dp),
-            ) {
-              Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-              ) {
-                Text(
-                  text = "GPL-3.0",
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.SemiBold,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-              }
-              Text(
-                text = "Version 3, 29 June 2007",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-
-            OutlinedButton(
-              onClick = {
-                val copiedText = copyLicenseToClipboard(context, licenseText)
-                onCopyLicense?.invoke(copiedText)
-              },
-              shape = CircleShape,
-              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-              modifier = Modifier
-                .height(30.dp)
-                .testTag("copy_license_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Default.ContentCopy,
-                contentDescription = "Copy license",
-                modifier = Modifier.size(14.dp),
-              )
-              Spacer(modifier = Modifier.width(4.dp))
-              Text(
-                text = "Copy",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-              )
-            }
+      ToolboxPillNavigationItem(
+        selected = selectedTab == LicenseScreenTab.GPL_LICENSE,
+        onClick = {
+          if (selectedTab != LicenseScreenTab.GPL_LICENSE) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            selectedTab = LicenseScreenTab.GPL_LICENSE
           }
+        },
+        label = "GPL v3.0",
+        leadingIcon = Icons.Default.Gavel,
+        testTag = "license_tab_gpl",
+      )
+      ToolboxPillNavigationItem(
+        selected = selectedTab == LicenseScreenTab.ATTRIBUTIONS,
+        onClick = {
+          if (selectedTab != LicenseScreenTab.ATTRIBUTIONS) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            selectedTab = LicenseScreenTab.ATTRIBUTIONS
+          }
+        },
+        label = "Attributions (${OpenSourceAttributions.all.size})",
+        leadingIcon = Icons.Default.Code,
+        testTag = "license_tab_attributions",
+      )
+    }
 
-          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-          SelectionContainer(
+    ToolboxPillHorizontalPager(
+      items = LicenseScreenTab.entries,
+      selectedItem = selectedTab,
+      onSelectItem = { selectedTab = it },
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth(),
+    ) { tab ->
+      when (tab) {
+        LicenseScreenTab.GPL_LICENSE -> {
+          Column(
             modifier = Modifier
-              .fillMaxWidth()
-              .testTag("license_selectable_text"),
+              .fillMaxSize()
+              .verticalScroll(rememberScrollState())
+              .padding(horizontal = 20.dp, vertical = 16.dp)
+              .testTag("license_content"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            Text(
-              text = highlightErrorLogText(
-                text = licenseText,
-                query = searchQuery,
-                highlightBackground = highlightBackground,
-                highlightContent = highlightContent,
-              ),
-              style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-              ),
-              fontFamily = FontFamily.Monospace,
-              color = MaterialTheme.colorScheme.onSurface,
+            val highlightBackground = MaterialTheme.colorScheme.primaryContainer
+            val highlightContent = MaterialTheme.colorScheme.onPrimaryContainer
+
+            Card(
               modifier = Modifier
                 .fillMaxWidth()
-                .testTag("license_text"),
-            )
+                .testTag("license_card"),
+              shape = RoundedCornerShape(14.dp),
+              colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+              ),
+              border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+              ),
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                      .weight(1f)
+                      .padding(end = 8.dp),
+                  ) {
+                    Surface(
+                      shape = CircleShape,
+                      color = MaterialTheme.colorScheme.primaryContainer,
+                      contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ) {
+                      Text(
+                        text = "GPL-3.0",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                      )
+                    }
+                    Text(
+                      text = "Version 3, 29 June 2007",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+
+                  OutlinedButton(
+                    onClick = {
+                      val copiedText = copyLicenseToClipboard(context, licenseText)
+                      onCopyLicense?.invoke(copiedText)
+                    },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                      .height(30.dp)
+                      .testTag("copy_license_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.ContentCopy,
+                      contentDescription = "Copy license",
+                      modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                      text = "Copy",
+                      style = MaterialTheme.typography.labelSmall,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                  }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                SelectionContainer(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("license_selectable_text"),
+                ) {
+                  Text(
+                    text = highlightErrorLogText(
+                      text = licenseText,
+                      query = searchQuery,
+                      highlightBackground = highlightBackground,
+                      highlightContent = highlightContent,
+                    ),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                      fontSize = 11.5.sp,
+                      lineHeight = 16.sp,
+                    ),
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .testTag("license_text"),
+                  )
+                }
+              }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+          }
+        }
+
+        LicenseScreenTab.ATTRIBUTIONS -> {
+          val filtered = OpenSourceAttributions.search(searchQuery)
+          Column(
+            modifier = Modifier
+              .fillMaxSize()
+              .verticalScroll(rememberScrollState())
+              .padding(horizontal = 20.dp, vertical = 16.dp)
+              .testTag("attributions_content"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            if (filtered.isEmpty()) {
+              Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                  containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+              ) {
+                Text(
+                  text = "No open-source attributions match \"$searchQuery\".",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.padding(16.dp),
+                )
+              }
+            } else {
+              filtered.forEach { item ->
+                Card(
+                  modifier = Modifier.fillMaxWidth(),
+                  shape = RoundedCornerShape(14.dp),
+                  colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                  ),
+                  border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                  ),
+                ) {
+                  Box(modifier = Modifier.padding(16.dp)) {
+                    AttributionEntryRow(
+                      item = item,
+                      showToolsSummary = true,
+                      onOpenUrl = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        openAttributionUrl(context, item.url)
+                      },
+                    )
+                  }
+                }
+              }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
           }
         }
       }
-
-      Spacer(modifier = Modifier.height(24.dp))
     }
   }
 }

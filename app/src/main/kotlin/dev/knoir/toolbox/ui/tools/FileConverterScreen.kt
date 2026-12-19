@@ -580,7 +580,7 @@ fun FileConverterScreen(
                       append(")")
                     }
                     activeRoute.usesOcr -> {
-                      append("Engine: ML Kit OCR (${activeRoute.preferredBackend.displayName}")
+                      append("Engine: PaddleOCR (ONNX, ${activeRoute.preferredBackend.displayName}")
                       if (activeRoute.fallbackBackend != null) {
                         append(" + ${activeRoute.fallbackBackend.displayName} backup")
                       }
