@@ -344,4 +344,11 @@ class GamesEnginesTest {
       assertBotNeverLoses(afterOpening)
     }
   }
+
+  @Test
+  fun boardGameDifficulty_nextCyclesEasyMediumHard() {
+    assertEquals(BoardGameDifficulty.MEDIUM, BoardGameDifficulty.EASY.next())
+    assertEquals(BoardGameDifficulty.HARD, BoardGameDifficulty.MEDIUM.next())
+    assertEquals(BoardGameDifficulty.EASY, BoardGameDifficulty.HARD.next())
+  }
 }

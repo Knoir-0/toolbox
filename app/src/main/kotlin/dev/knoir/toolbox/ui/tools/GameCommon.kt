@@ -33,7 +33,13 @@ enum class BoardGameMode(val label: String) {
 enum class BoardGameDifficulty(val label: String) {
   EASY("Easy"),
   MEDIUM("Medium"),
-  HARD("Hard"),
+  HARD("Hard");
+
+  fun next(): BoardGameDifficulty = when (this) {
+    EASY -> MEDIUM
+    MEDIUM -> HARD
+    HARD -> EASY
+  }
 }
 
 /**

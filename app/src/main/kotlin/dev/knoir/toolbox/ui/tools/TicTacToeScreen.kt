@@ -268,19 +268,15 @@ fun TicTacToeScreen(
         modifier = Modifier.testTag("ttt_variant_infinity"),
       )
       if (mode == BoardGameMode.VS_BOT) {
-        BoardGameDifficulty.entries.forEach { level ->
-          ToolboxPillNavigationItem(
-            selected = difficulty == level,
-            onClick = {
-              if (difficulty != level) {
-                difficulty = level
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              }
-            },
-            label = level.label,
-            modifier = Modifier.testTag("ttt_difficulty_${level.name}"),
-          )
-        }
+        ToolboxPillNavigationItem(
+          selected = true,
+          onClick = {
+            difficulty = difficulty.next()
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          },
+          label = difficulty.label,
+          modifier = Modifier.testTag("ttt_difficulty_toggle"),
+        )
         ToolboxPillNavigationItem(
           selected = humanMark == TicTacToeMark.O,
           onClick = {

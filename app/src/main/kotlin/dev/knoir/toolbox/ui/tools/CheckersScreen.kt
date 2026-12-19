@@ -294,19 +294,15 @@ fun CheckersScreen(
         modifier = Modifier.testTag("checkers_mode_two_player"),
       )
       if (mode == BoardGameMode.VS_BOT) {
-        BoardGameDifficulty.entries.forEach { level ->
-          ToolboxPillNavigationItem(
-            selected = difficulty == level,
-            onClick = {
-              if (difficulty != level) {
-                difficulty = level
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              }
-            },
-            label = level.label,
-            modifier = Modifier.testTag("checkers_difficulty_${level.name}"),
-          )
-        }
+        ToolboxPillNavigationItem(
+          selected = true,
+          onClick = {
+            difficulty = difficulty.next()
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          },
+          label = difficulty.label,
+          modifier = Modifier.testTag("checkers_difficulty_toggle"),
+        )
         ToolboxPillNavigationItem(
           selected = humanSide == CheckersSide.LIGHT,
           onClick = {
