@@ -101,7 +101,7 @@ object WirelessAdbPairingNotificationHelper {
     postNotification(
       context = context,
       title = "Pairing with $host:$pairPort...",
-      body = "Pairing via bundled ADB (TLS 1.3 + SPAKE2)...",
+      body = "Pairing via built-in ADB (TLS 1.3 + SPAKE2)...",
       includeCodeReplyAction = false,
       ongoing = true,
       indeterminateProgress = true,

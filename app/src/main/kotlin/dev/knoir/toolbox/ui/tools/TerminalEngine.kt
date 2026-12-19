@@ -6,11 +6,18 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Environment
 import androidx.compose.runtime.Immutable
+import dev.knoir.toolbox.adb.AdbKeyManager
+import dev.knoir.toolbox.adb.AdbPairingClient
+import dev.knoir.toolbox.adb.AdbTransport
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
+import java.net.ConnectException
 import java.net.Inet4Address
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -911,126 +918,76 @@ internal fun parseHostPortInput(rawHost: String, fallbackPort: Int): Pair<String
 }
 
 /**
- * Captured output from invoking the bundled `adb` binary (`libadb.so`).
+ * Pure-Kotlin Wireless ADB client implementing Android 11+ Wireless Debugging pairing
+ * (TLS 1.3 + SPAKE2 over Ed25519 via [AdbPairingClient]), `STLS`/legacy `AUTH` connections, and
+ * `shell,v2` command execution via [AdbTransport] — with zero native binaries.
  */
-data class AdbCommandOutput(
-  val stdout: String,
-  val stderr: String,
-  val exitCode: Int,
-  val timedOut: Boolean = false,
-) {
-  val combinedOutput: String
-    get() = listOf(stdout.trim(), stderr.trim()).filter { it.isNotEmpty() }.joinToString("\n")
-}
-
-/**
- * Locates Toolbox's bundled `arm64-v8a` `adb` executable (`libadb.so` extracted by Android into
- * `applicationInfo.nativeLibraryDir`) and configures its isolated environment (`HOME` for persistent
- * `.android/adbkey`, `TMPDIR`, and dedicated server port `5039`).
- */
-object BundledAdbBinary {
-  const val LIB_FILE_NAME = "libadb.so"
-  const val ADB_SERVER_PORT = 5039
-  private const val ADB_HOME_DIR_NAME = "adb_home"
-
-  fun resolveBinary(context: Context?): File? {
-    val nativeLibDir = context?.applicationInfo?.nativeLibraryDir
-    if (!nativeLibDir.isNullOrBlank()) {
-      val bundled = File(nativeLibDir, LIB_FILE_NAME)
-      if (bundled.exists() && bundled.isFile) {
-        return bundled
-      }
-    }
-    return null
-  }
-
-  fun ensureAdbHomeDir(context: Context?): File {
-    val base = context?.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")
-    return File(base, ADB_HOME_DIR_NAME).apply {
-      mkdirs()
-      File(this, ".android").mkdirs()
-    }
-  }
-
-  fun ensureTempDir(context: Context?): File {
-    val dir = context?.cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")
-    dir.mkdirs()
-    return dir
-  }
-
-  fun buildEnvironment(context: Context?): Map<String, String> {
-    val homeDir = ensureAdbHomeDir(context)
-    val tmpDir = ensureTempDir(context)
-    return mapOf(
-      "HOME" to homeDir.absolutePath,
-      "ANDROID_USER_HOME" to homeDir.absolutePath,
-      "ANDROID_SDK_HOME" to homeDir.absolutePath,
-      "TMPDIR" to tmpDir.absolutePath,
-      "ANDROID_ADB_SERVER_PORT" to ADB_SERVER_PORT.toString(),
-      "ADB_MDNS" to "0",
-      "ADB_MDNS_OPENSCREEN" to "0",
-    )
-  }
-}
-
-/**
- * Executes Wireless Debugging pairing (`adb pair`), connection (`adb connect`), and shell commands
- * (`adb -s <target> shell ...`) using the bundled native `adb` binary (`libadb.so`).
- */
-class WirelessAdbClient(
+class WirelessAdbClient internal constructor(
   private val context: Context? = null,
   private val repository: TerminalPreferencesRepository,
   private val fallbackHostProvider: () -> String? = { null },
-  private val processRunner: (
-    (args: List<String>, timeoutMs: Long, onProcessStarted: ((Process) -> Unit)?) -> AdbCommandOutput
-  )? = null,
+  internal val pairingExecutor: ((host: String, pairPort: Int, code: String, timeoutMs: Int) -> String)? = null,
+  internal val transportConnector: ((host: String, port: Int, timeoutMs: Int) -> AdbTransport)? = null,
 ) {
+  constructor(
+    context: Context? = null,
+    repository: TerminalPreferencesRepository,
+    fallbackHostProvider: () -> String? = { null },
+  ) : this(
+    context = context,
+    repository = repository,
+    fallbackHostProvider = fallbackHostProvider,
+    pairingExecutor = null,
+    transportConnector = null,
+  )
 
   companion object {
-    private const val PAIR_TIMEOUT_MS = 15_000L
-    private const val CONNECT_TIMEOUT_MS = 10_000L
+    private const val PAIR_TIMEOUT_MS = 15_000
+    private const val CONNECT_TIMEOUT_MS = 10_000
     private const val VERIFY_TIMEOUT_MS = 10_000L
     private const val COMMAND_TIMEOUT_MS = 30_000L
-    private const val DISCONNECT_TIMEOUT_MS = 5_000L
     private const val PWD_SENTINEL = "__TOOLBOX_PWD_MARKER__"
     private const val EXIT_SENTINEL = "__TOOLBOX_EXIT_MARKER__"
 
-    internal fun isPairSuccess(output: AdbCommandOutput): Boolean {
-      if (output.timedOut || output.exitCode != 0) return false
-      val lower = output.combinedOutput.lowercase(Locale.US)
-      return lower.contains("successfully paired")
-    }
-
-    internal fun isConnectSuccess(output: AdbCommandOutput): Boolean {
-      if (output.timedOut || output.exitCode != 0) return false
-      val lower = output.combinedOutput.lowercase(Locale.US)
-      val mentionsConnected = lower.contains("connected to") || lower.contains("already connected to")
-      val mentionsFailure = lower.contains("failed to connect") ||
-        lower.contains("cannot connect") ||
-        lower.contains("unable to connect") ||
-        lower.contains("connection refused") ||
-        lower.contains("bad port")
-      return mentionsConnected && !mentionsFailure
-    }
-
-    private fun isTransportUnreachableError(message: String): Boolean {
-      val lower = message.lowercase(Locale.US)
+    private fun isTransportUnreachableError(error: Throwable): Boolean {
+      if (error is ConnectException ||
+        error is SocketTimeoutException ||
+        error is NoRouteToHostException ||
+        error is UnknownHostException
+      ) {
+        return true
+      }
+      val lower = error.message.orEmpty().lowercase(Locale.US)
       return lower.contains("connection refused") ||
         lower.contains("unable to connect") ||
         lower.contains("cannot connect") ||
         lower.contains("failed to connect") ||
         lower.contains("timed out") ||
         lower.contains("no route to host") ||
-        lower.contains("network is unreachable")
+        lower.contains("network is unreachable") ||
+        lower.contains("econnrefused")
     }
   }
+
+  private val transportMutex = Mutex()
+  private val keyManager: AdbKeyManager by lazy {
+    AdbKeyManager(AdbKeyManager.defaultKeyDirectory(context))
+  }
+
+  @Volatile
+  private var activeTransport: AdbTransport? = null
 
   @Volatile
   private var lastConnectedSerial: String? = null
 
+  fun connectedEndpoint(): String? {
+    val t = activeTransport
+    return if (t != null && t.isOpen) "${t.host}:${t.port}" else null
+  }
+
   /**
-   * Pairs with Android 11+ Wireless Debugging on `[host]:[pairPort]` using the bundled `adb pair`
-   * command and the user's 6-digit pairing code.
+   * Pairs with Android 11+ Wireless Debugging on `[host]:[pairPort]` using TLS 1.3 + SPAKE2
+   * and the user's 6-digit pairing code.
    */
   suspend fun pairWithCode(
     host: String,
@@ -1044,64 +1001,65 @@ class WirelessAdbClient(
       require(effectivePairPort in 1..65535) { "Enter a valid Wireless Debugging pairing port (1–65535)" }
 
       val candidates = candidateHosts(cleanHost)
-      var lastErrorMessage: String? = null
+      var lastError: Throwable? = null
       for (candidate in candidates) {
-        val target = "$candidate:$effectivePairPort"
-        val res = runAdb(listOf("pair", target, sanitizedCode), PAIR_TIMEOUT_MS)
-        if (isPairSuccess(res)) {
+        try {
+          val msg = pairingExecutor?.invoke(candidate, effectivePairPort, sanitizedCode, PAIR_TIMEOUT_MS)
+            ?: AdbPairingClient(keyManager).pair(candidate, effectivePairPort, sanitizedCode, PAIR_TIMEOUT_MS)
           repository.saveAdbConfig(
             host = candidate,
             pairPort = effectivePairPort,
             isPaired = true,
           )
-          return@runCatching res.combinedOutput.ifBlank { "Successfully paired with $target" }
-        }
-        val detail = res.combinedOutput.ifBlank {
-          if (res.timedOut) "Timed out pairing with $target" else "Pairing failed on $target (exit ${res.exitCode})"
-        }
-        lastErrorMessage = detail
-        // If adbd was reachable and rejected the code/protocol, fail immediately without trying other hosts.
-        if (!res.timedOut && !isTransportUnreachableError(detail)) {
-          throw IllegalStateException(detail)
+          return@runCatching msg.ifBlank { "Successfully paired with $candidate:$effectivePairPort" }
+        } catch (t: Throwable) {
+          lastError = t
+          if (!isTransportUnreachableError(t)) {
+            throw t
+          }
         }
       }
-      throw IllegalStateException(
-        lastErrorMessage ?: "Unable to pair with $cleanHost:$effectivePairPort",
-      )
+      throw lastError ?: IOException("Unable to pair with $cleanHost:$effectivePairPort")
     }
   }
 
   /**
-   * Connects to `[host]:[port]` using `adb connect` and verifies shell access via `id`.
+   * Connects to `[host]:[port]` over ADB (`STLS` TLS 1.3 or legacy `AUTH`) and verifies shell
+   * access via `id`.
    */
   suspend fun testConnection(
     host: String,
     port: Int,
   ): Result<String> = withContext(Dispatchers.IO) {
-    runCatching {
-      val (resolvedHost, resolvedPort) = parseHostPortInput(host, port)
-      val serial = connectWithFallback(resolvedHost, resolvedPort)
-      val idRes = runAdb(listOf("-s", serial, "shell", "id"), VERIFY_TIMEOUT_MS)
-      val combined = idRes.combinedOutput
-      val lower = combined.lowercase(Locale.US)
-      if (idRes.timedOut) {
-        throw IOException("Timed out verifying ADB shell on $serial")
-      }
-      if (idRes.exitCode != 0 || lower.contains("unauthorized") || lower.contains("offline")) {
-        val hint = if (lower.contains("unauthorized")) {
-          "Device $serial is unauthorized. Pair first under '2. Pair Code' or accept the debugging prompt."
-        } else {
-          combined.ifBlank { "ADB shell verification failed on $serial (exit ${idRes.exitCode})" }
+    transportMutex.withLock {
+      runCatching {
+        val (resolvedHost, resolvedPort) = parseHostPortInput(host, port)
+        val transport = ensureConnectedLocked(resolvedHost, resolvedPort, forceReconnect = true)
+        val idRes = transport.executeShell("id", VERIFY_TIMEOUT_MS)
+        if (idRes.timedOut) {
+          closeTransportLocked()
+          throw IOException("Timed out verifying ADB shell on ${transport.host}:${transport.port}")
         }
-        throw IllegalStateException(hint)
+        val combined = listOf(idRes.stdout.trim(), idRes.stderr.trim())
+          .filter { it.isNotEmpty() }
+          .joinToString("\n")
+        val lower = combined.lowercase(Locale.US)
+        if ((idRes.exitCode != null && idRes.exitCode != 0) || lower.contains("unauthorized") || lower.contains("offline")) {
+          closeTransportLocked()
+          val hint = if (lower.contains("unauthorized")) {
+            "Device ${transport.host}:${transport.port} is unauthorized. Pair first under '2. Pair Code' or accept the debugging prompt."
+          } else {
+            combined.ifBlank { "ADB shell verification failed on ${transport.host}:${transport.port}" }
+          }
+          throw IllegalStateException(hint)
+        }
+        idRes.stdout.trim().ifEmpty { "uid=2000(shell)" }
       }
-      lastConnectedSerial = serial
-      idRes.stdout.trim().ifEmpty { "uid=2000(shell)" }
     }
   }
 
   /**
-   * Runs [command] inside `adbd` via `adb -s <serial> shell` starting in [workingDirectory],
+   * Runs [command] inside `adbd` over an ADB shell stream starting in [workingDirectory],
    * capturing stdout, stderr, exit code, and updated working directory.
    */
   suspend fun executeCommand(
@@ -1110,34 +1068,52 @@ class WirelessAdbClient(
     command: String,
     workingDirectory: String,
     timeoutMs: Long = COMMAND_TIMEOUT_MS,
-    onProcessStarted: ((Process) -> Unit)? = null,
   ): Result<TerminalCommandResult> = withContext(Dispatchers.IO) {
     val startMs = System.currentTimeMillis()
-    runCatching {
-      val (resolvedHost, resolvedPort) = parseHostPortInput(host, port)
-      val wrapped = buildString {
-        append("cd ")
-        append(shellEscapeSingleQuoted(workingDirectory))
-        append(" 2>/dev/null || cd /; ")
-        append(command)
-        append("\n__tb_ec=$?; printf '\\n")
-        append(EXIT_SENTINEL)
-        append("%s\\n' \"\$__tb_ec\"; printf '")
-        append(PWD_SENTINEL)
-        append("%s\\n' \"\$(pwd)\"")
-      }
+    transportMutex.withLock {
+      runCatching {
+        val (resolvedHost, resolvedPort) = parseHostPortInput(host, port)
+        val wrapped = buildString {
+          append("cd ")
+          append(shellEscapeSingleQuoted(workingDirectory))
+          append(" 2>/dev/null || cd /; ")
+          append(command)
+          append("\n__tb_ec=$?; printf '\\n")
+          append(EXIT_SENTINEL)
+          append("%s\\n' \"\$__tb_ec\"; printf '")
+          append(PWD_SENTINEL)
+          append("%s\\n' \"\$(pwd)\"")
+        }
 
-      var targetSerial = lastConnectedSerial?.takeIf { it.endsWith(":$resolvedPort") }
-        ?: connectWithFallback(resolvedHost, resolvedPort)
+        val execRes = try {
+          val transport = ensureConnectedLocked(resolvedHost, resolvedPort, forceReconnect = false)
+          transport.executeShell(wrapped, timeoutMs)
+        } catch (firstErr: IOException) {
+          // Transparently reconnect once if the persistent socket was dropped by adbd
+          closeTransportLocked()
+          val transport = ensureConnectedLocked(resolvedHost, resolvedPort, forceReconnect = true)
+          transport.executeShell(wrapped, timeoutMs)
+        }
 
-      var execRes = runAdb(listOf("-s", targetSerial, "shell", wrapped), timeoutMs, onProcessStarted)
-      if (!execRes.timedOut && execRes.exitCode != 0 && shouldReconnectAfterFailure(execRes)) {
-        targetSerial = connectWithFallback(resolvedHost, resolvedPort)
-        execRes = runAdb(listOf("-s", targetSerial, "shell", wrapped), timeoutMs, onProcessStarted)
-      }
+        if (execRes.timedOut) {
+          closeTransportLocked()
+          val parsed = parseWrappedShellOutput(
+            command = command,
+            rawStdout = execRes.stdout,
+            rawStderr = execRes.stderr,
+            fallbackWorkingDir = workingDirectory,
+            durationMs = System.currentTimeMillis() - startMs,
+            backendMode = TerminalBackendMode.WIRELESS_ADB,
+          )
+          val timeoutMsg = "Command timed out after ${timeoutMs / 1000.0}s and was terminated."
+          return@runCatching parsed.copy(
+            stderr = if (parsed.stderr.isEmpty()) timeoutMsg else "${parsed.stderr}\n$timeoutMsg",
+            exitCode = TerminalController.TIMEOUT_EXIT_CODE,
+            updatedWorkingDirectory = workingDirectory,
+          )
+        }
 
-      if (execRes.timedOut) {
-        val parsed = parseWrappedShellOutput(
+        parseWrappedShellOutput(
           command = command,
           rawStdout = execRes.stdout,
           rawStderr = execRes.stderr,
@@ -1145,46 +1121,26 @@ class WirelessAdbClient(
           durationMs = System.currentTimeMillis() - startMs,
           backendMode = TerminalBackendMode.WIRELESS_ADB,
         )
-        val timeoutMsg = "Command timed out after ${timeoutMs / 1000.0}s and was terminated."
-        return@runCatching parsed.copy(
-          stderr = if (parsed.stderr.isEmpty()) timeoutMsg else "${parsed.stderr}\n$timeoutMsg",
-          exitCode = TerminalController.TIMEOUT_EXIT_CODE,
-          updatedWorkingDirectory = workingDirectory,
-        )
       }
-
-      if (execRes.exitCode != 0 && !execRes.stdout.contains(EXIT_SENTINEL)) {
-        val detail = execRes.combinedOutput.ifBlank { "ADB shell error (exit ${execRes.exitCode})" }
-        throw IOException(detail)
-      }
-
-      lastConnectedSerial = targetSerial
-      parseWrappedShellOutput(
-        command = command,
-        rawStdout = execRes.stdout,
-        rawStderr = execRes.stderr,
-        fallbackWorkingDir = workingDirectory,
-        durationMs = System.currentTimeMillis() - startMs,
-        backendMode = TerminalBackendMode.WIRELESS_ADB,
-      )
     }
   }
 
   /**
-   * Disconnects the active Wireless ADB target from the bundled `adb` server.
+   * Interrupts any in-flight ADB shell command by closing the active socket immediately.
    */
-  suspend fun disconnect(host: String, port: Int): Unit = withContext(Dispatchers.IO) {
-    val target = lastConnectedSerial ?: "$host:$port"
-    lastConnectedSerial = null
-    runCatching { runAdb(listOf("disconnect", target), DISCONNECT_TIMEOUT_MS) }
+  fun cancelActiveCommand() {
+    activeTransport?.close()
+    activeTransport = null
   }
 
-  private fun shouldReconnectAfterFailure(output: AdbCommandOutput): Boolean {
-    val lower = output.combinedOutput.lowercase(Locale.US)
-    return lower.contains("not found") ||
-      lower.contains("offline") ||
-      lower.contains("no devices") ||
-      lower.contains("closed")
+  /**
+   * Disconnects the active Wireless ADB session.
+   */
+  suspend fun disconnect(host: String, port: Int): Unit = withContext(Dispatchers.IO) {
+    transportMutex.withLock {
+      closeTransportLocked()
+      lastConnectedSerial = null
+    }
   }
 
   private fun candidateHosts(host: String): List<String> = buildList {
@@ -1198,97 +1154,39 @@ class WirelessAdbClient(
     }
   }
 
-  private fun connectWithFallback(host: String, port: Int): String {
+  private fun ensureConnectedLocked(
+    host: String,
+    port: Int,
+    forceReconnect: Boolean,
+  ): AdbTransport {
+    val existing = activeTransport
+    if (!forceReconnect && existing != null && existing.isOpen && existing.port == port) {
+      return existing
+    }
+    closeTransportLocked()
+
     val candidates = candidateHosts(host)
-    var lastError: String? = null
+    var lastError: Throwable? = null
     for (candidate in candidates) {
-      val target = "$candidate:$port"
-      val res = runAdb(listOf("connect", target), CONNECT_TIMEOUT_MS)
-      if (isConnectSuccess(res)) {
-        lastConnectedSerial = target
-        return target
-      }
-      lastError = res.combinedOutput.ifBlank {
-        if (res.timedOut) "Timed out connecting to $target" else "Could not connect to $target"
+      try {
+        val transport = transportConnector?.invoke(candidate, port, CONNECT_TIMEOUT_MS)
+          ?: AdbTransport.connect(candidate, port, keyManager, CONNECT_TIMEOUT_MS)
+        activeTransport = transport
+        lastConnectedSerial = "$candidate:$port"
+        return transport
+      } catch (t: Throwable) {
+        lastError = t
+        if (!isTransportUnreachableError(t)) {
+          throw t
+        }
       }
     }
-    throw IOException(lastError ?: "Unable to connect to $host:$port")
+    throw lastError ?: IOException("Unable to connect to $host:$port")
   }
 
-  private fun runAdb(
-    args: List<String>,
-    timeoutMs: Long,
-    onProcessStarted: ((Process) -> Unit)? = null,
-  ): AdbCommandOutput {
-    processRunner?.let { return it(args, timeoutMs, onProcessStarted) }
-
-    val binary = BundledAdbBinary.resolveBinary(context)
-      ?: throw IllegalStateException(
-        "Bundled adb binary (${BundledAdbBinary.LIB_FILE_NAME}) is unavailable on this device ABI.",
-      )
-
-    val pb = ProcessBuilder(listOf(binary.absolutePath) + args)
-    pb.directory(BundledAdbBinary.ensureAdbHomeDir(context))
-    pb.environment().putAll(BundledAdbBinary.buildEnvironment(context))
-
-    val process = pb.start()
-    onProcessStarted?.invoke(process)
-    runCatching { process.outputStream.close() }
-
-    val stdoutBuilder = StringBuffer()
-    val stderrBuilder = StringBuffer()
-
-    fun startReader(stream: java.io.InputStream, sink: StringBuffer, name: String): Thread =
-      Thread({
-        runCatching {
-          BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-              synchronized(sink) {
-                if (sink.isNotEmpty()) sink.append('\n')
-                sink.append(line)
-              }
-            }
-          }
-        }
-      }, name).apply {
-        isDaemon = true
-        start()
-      }
-
-    val stdoutThread = startReader(process.inputStream, stdoutBuilder, "toolbox-adb-stdout")
-    val stderrThread = startReader(process.errorStream, stderrBuilder, "toolbox-adb-stderr")
-
-    val finished = try {
-      process.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
-    } catch (_: InterruptedException) {
-      runCatching { process.destroyForcibly() }
-      Thread.currentThread().interrupt()
-      false
-    }
-
-    if (!finished) {
-      runCatching { process.destroyForcibly() }
-      runCatching { process.waitFor(2, TimeUnit.SECONDS) }
-      runCatching { stdoutThread.join(500) }
-      runCatching { stderrThread.join(500) }
-      return AdbCommandOutput(
-        stdout = synchronized(stdoutBuilder) { stdoutBuilder.toString() },
-        stderr = synchronized(stderrBuilder) { stderrBuilder.toString() },
-        exitCode = TerminalController.TIMEOUT_EXIT_CODE,
-        timedOut = true,
-      )
-    }
-
-    runCatching { stdoutThread.join(2000) }
-    runCatching { stderrThread.join(2000) }
-
-    return AdbCommandOutput(
-      stdout = synchronized(stdoutBuilder) { stdoutBuilder.toString() },
-      stderr = synchronized(stderrBuilder) { stderrBuilder.toString() },
-      exitCode = process.exitValue(),
-      timedOut = false,
-    )
+  private fun closeTransportLocked() {
+    activeTransport?.close()
+    activeTransport = null
   }
 }
 
@@ -1350,7 +1248,7 @@ class TerminalController(
   val repository: TerminalPreferencesRepository = TerminalPreferencesRepository(context),
   /** Maximum wall-clock time a single local shell command may run before being killed (exit 124). */
   private val localCommandTimeoutMs: Long = DEFAULT_LOCAL_COMMAND_TIMEOUT_MS,
-  private val adbBinaryResolver: () -> File? = { BundledAdbBinary.resolveBinary(context) },
+  private val wirelessAdbClientOverride: WirelessAdbClient? = null,
 ) {
   companion object {
     const val DEFAULT_LOCAL_COMMAND_TIMEOUT_MS: Long = 30_000L
@@ -1548,7 +1446,7 @@ class TerminalController(
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val executionMutex = Mutex()
   private val nsdResolveMutex = Mutex()
-  private val wirelessAdbClient = WirelessAdbClient(
+  private val wirelessAdbClient = wirelessAdbClientOverride ?: WirelessAdbClient(
     context = context,
     repository = repository,
     fallbackHostProvider = {
@@ -2126,6 +2024,7 @@ class TerminalController(
       runCatching { proc.destroyForcibly() }
     }
     activeProcess = null
+    wirelessAdbClient.cancelActiveCommand()
     activeCommandJob?.cancel()
     activeCommandJob = null
     if (_isRunning.value) {
@@ -2151,6 +2050,7 @@ class TerminalController(
   fun dispose() {
     activeProcess?.let { proc -> runCatching { proc.destroyForcibly() } }
     activeProcess = null
+    wirelessAdbClient.cancelActiveCommand()
     activeCommandJob?.cancel()
     activeCommandJob = null
     stopNotificationPairingSession()
@@ -2248,27 +2148,23 @@ class TerminalController(
         _isRunning.value = true
         _activeCommandText.value = command
         try {
-          val result = when (activeMode) {
-            TerminalBackendMode.LOCAL_SHELL -> executeLocalShellCommand(
+          val result = if (isDirectAdbCliInvocation(command)) {
+            executeBuiltInAdbCliCommand(
               command = command,
               workingDirectory = _workingDirectory.value,
-              customEnv = _customEnvVars.value,
+              reportedBackendMode = activeMode,
             )
-            TerminalBackendMode.WIRELESS_ADB -> {
-              if (invokesAdbCommand(command)) {
-                executeLocalShellCommand(
-                  command = command,
-                  workingDirectory = _workingDirectory.value,
-                  customEnv = _customEnvVars.value,
-                  reportedBackendMode = TerminalBackendMode.WIRELESS_ADB,
-                  preserveWorkingDirectoryIfUnreachable = true,
-                )
-              } else {
-                executeWirelessAdbOrFallback(
-                  command = command,
-                  workingDirectory = _workingDirectory.value,
-                )
-              }
+          } else {
+            when (activeMode) {
+              TerminalBackendMode.LOCAL_SHELL -> executeLocalShellCommand(
+                command = command,
+                workingDirectory = _workingDirectory.value,
+                customEnv = _customEnvVars.value,
+              )
+              TerminalBackendMode.WIRELESS_ADB -> executeWirelessAdbOrFallback(
+                command = command,
+                workingDirectory = _workingDirectory.value,
+              )
             }
           }
 
@@ -2366,16 +2262,6 @@ class TerminalController(
       val currentPath = env["PATH"] ?: "/system/bin:/system/xbin"
       env["PATH"] = "$nativeLibDir:$currentPath:/sbin:/vendor/bin"
     }
-    adbBinaryResolver()?.let { adbBin ->
-      val adbHome = BundledAdbBinary.ensureAdbHomeDir(context).absolutePath
-      env["ADB"] = adbBin.absolutePath
-      env["ANDROID_USER_HOME"] = adbHome
-      env["ANDROID_SDK_HOME"] = adbHome
-      env["TMPDIR"] = BundledAdbBinary.ensureTempDir(context).absolutePath
-      env["ANDROID_ADB_SERVER_PORT"] = BundledAdbBinary.ADB_SERVER_PORT.toString()
-      env["ADB_MDNS"] = "0"
-      env["ADB_MDNS_OPENSCREEN"] = "0"
-    }
   }
 
   private fun handleBuiltInMetaCommand(
@@ -2393,7 +2279,7 @@ class TerminalController(
           appendLine("\u001B[1;36mToolbox Terminal Commands & Backends\u001B[0m")
           appendLine("• \u001B[1mLocal Shell (Option 1)\u001B[0m: Runs directly in /system/bin/sh (mksh + Toybox).")
           appendLine("• \u001B[1mWireless ADB (Option 3)\u001B[0m: Connects to local adbd (127.0.0.1) as uid=2000(shell).")
-          appendLine("• \u001B[1madb <args>\u001B[0m: Run Toolbox's bundled ADB client in both Local Shell and Wireless ADB modes.")
+          appendLine("• \u001B[1madb <args>\u001B[0m: Built-in pure-Kotlin ADB client (pair, connect, disconnect, devices, shell, version).")
           appendLine("• \u001B[1mclear\u001B[0m / \u001B[1mcls\u001B[0m: Clear terminal scrollback buffer")
           appendLine("• \u001B[1mexport KEY=VAL\u001B[0m: Set session environment variable")
           appendLine("• \u001B[1munset KEY\u001B[0m: Remove session environment variable")
@@ -2513,20 +2399,8 @@ class TerminalController(
 
     // `cd`, `cd ~` and `cd ~/x` are resolved natively by the shell through $HOME (set below),
     // so the user's command is passed through verbatim (compound commands stay intact).
-    // If Toolbox's bundled `libadb.so` is present, expose `adb` as a shell function sharing the
-    // same persistent `adb_home` keys and server port as Wireless ADB, and resolve `which adb`.
     // Sentinel markers use only shell builtins (printf/pwd) so a user-modified PATH can't break them.
-    val bundledAdb = adbBinaryResolver()
     val wrappedScript = buildString {
-      if (bundledAdb != null) {
-        val adbHome = shellEscapeSingleQuoted(BundledAdbBinary.ensureAdbHomeDir(context).absolutePath)
-        val adbTmp = shellEscapeSingleQuoted(BundledAdbBinary.ensureTempDir(context).absolutePath)
-        val adbPath = shellEscapeSingleQuoted(bundledAdb.absolutePath)
-        append("adb() { HOME=$adbHome ANDROID_USER_HOME=$adbHome ANDROID_SDK_HOME=$adbHome TMPDIR=$adbTmp ")
-        append("ANDROID_ADB_SERVER_PORT=${BundledAdbBinary.ADB_SERVER_PORT} ADB_MDNS=0 ADB_MDNS_OPENSCREEN=0 ")
-        append("$adbPath \"\$@\"; }; ")
-        append("which() { if [ \"\$#\" -eq 1 ] && [ \"\$1\" = \"adb\" ]; then printf '%s\\n' $adbPath; else command which \"\$@\"; fi; }; ")
-      }
       append("cd ")
       append(shellEscapeSingleQuoted(workingDirectory))
       append(" 2>/dev/null || cd /; ")
@@ -2629,6 +2503,242 @@ class TerminalController(
     }
   }
 
+  private fun isDirectAdbCliInvocation(command: String): Boolean {
+    val trimmed = command.trim()
+    return trimmed == "adb" ||
+      trimmed.startsWith("adb ") ||
+      trimmed.startsWith("adb\t")
+  }
+
+  /**
+   * Built-in pure-Kotlin `adb` CLI dispatcher supporting `pair`, `connect`, `disconnect`,
+   * `devices`, `get-state`, `shell`, `version`, and `help` in both Local Shell and Wireless ADB modes.
+   */
+  internal suspend fun executeBuiltInAdbCliCommand(
+    command: String,
+    workingDirectory: String,
+    reportedBackendMode: TerminalBackendMode,
+  ): TerminalCommandResult {
+    val startMs = System.currentTimeMillis()
+    val tokens = tokenizeAdbCliArgs(command)
+    fun result(stdout: String = "", stderr: String = "", exitCode: Int = 0): TerminalCommandResult =
+      TerminalCommandResult(
+        command = command,
+        stdout = stdout,
+        stderr = stderr,
+        exitCode = exitCode,
+        updatedWorkingDirectory = workingDirectory,
+        durationMs = System.currentTimeMillis() - startMs,
+        backendMode = reportedBackendMode,
+      )
+
+    // Parse optional `-s <host:port>` prefix
+    var idx = 1
+    var targetOverride: Pair<String, Int>? = null
+    if (idx + 1 < tokens.size && tokens[idx] == "-s") {
+      targetOverride = parseHostPortInput(tokens[idx + 1], _adbConnectPort.value)
+      idx += 2
+    }
+
+    val subcommand = tokens.getOrNull(idx)?.lowercase(Locale.US)
+    val args = if (idx + 1 < tokens.size) tokens.subList(idx + 1, tokens.size) else emptyList()
+
+    return when (subcommand) {
+      null, "help", "--help", "-h" -> result(
+        stdout = buildString {
+          appendLine("Toolbox Built-in ADB (Pure Kotlin)")
+          appendLine("Usage: adb [-s HOST:PORT] <command>")
+          appendLine("  adb pair HOST:PORT CODE      Pair with Android 12+ Wireless Debugging")
+          appendLine("  adb connect HOST:PORT        Connect to Wireless Debugging / adbd")
+          appendLine("  adb disconnect [HOST:PORT]   Disconnect active ADB session")
+          appendLine("  adb devices                  List active Wireless ADB connection")
+          appendLine("  adb get-state                Print current connection state")
+          appendLine("  adb shell <command...>       Run a shell command on the connected target")
+          append("  adb version                  Show built-in ADB version info")
+        },
+      )
+
+      "version", "--version" -> result(
+        stdout = "Toolbox Built-in ADB (Pure Kotlin, TLS 1.3 + SPAKE2, shell_v2)",
+      )
+
+      "devices" -> {
+        val active = wirelessAdbClient.connectedEndpoint()
+        val body = buildString {
+          appendLine("List of devices attached")
+          if (active != null) {
+            append("$active\tdevice")
+          }
+        }.trimEnd()
+        result(stdout = body)
+      }
+
+      "get-state" -> {
+        val active = wirelessAdbClient.connectedEndpoint()
+        if (active != null) {
+          result(stdout = "device")
+        } else {
+          result(stderr = "error: no devices/emulators found", exitCode = 1)
+        }
+      }
+
+      "pair" -> {
+        val hostArg = args.getOrNull(0)
+        val codeArg = args.getOrNull(1)
+        if (hostArg.isNullOrBlank() || codeArg.isNullOrBlank()) {
+          result(stderr = "usage: adb pair HOST:PORT PAIRING_CODE", exitCode = 1)
+        } else {
+          val (host, pairPort) = parseHostPortInput(hostArg, _adbPairPort.value)
+          updateAdbEndpoint(host = host, connectPort = _adbConnectPort.value, pairPort = pairPort)
+          _adbConnectionState.value = AdbConnectionState.PAIRING
+          val pairRes = wirelessAdbClient.pairWithCode(host, pairPort, codeArg)
+          pairRes.fold(
+            onSuccess = { msg ->
+              _adbConnectionState.value = AdbConnectionState.DISCONNECTED
+              _adbStatusMessage.value = msg
+              result(stdout = msg)
+            },
+            onFailure = { err ->
+              val msg = err.message ?: "Pairing failed"
+              _adbConnectionState.value = AdbConnectionState.ERROR
+              _adbStatusMessage.value = msg
+              result(stderr = "Failed: $msg", exitCode = 1)
+            },
+          )
+        }
+      }
+
+      "connect" -> {
+        val hostArg = args.getOrNull(0)
+        if (hostArg.isNullOrBlank()) {
+          result(stderr = "usage: adb connect HOST[:PORT]", exitCode = 1)
+        } else {
+          val (host, connectPort) = parseHostPortInput(hostArg, _adbConnectPort.value)
+          updateAdbEndpoint(host = host, connectPort = connectPort)
+          _adbConnectionState.value = AdbConnectionState.CONNECTING
+          val connRes = wirelessAdbClient.testConnection(host, connectPort)
+          connRes.fold(
+            onSuccess = { idOut ->
+              _adbConnectionState.value = AdbConnectionState.CONNECTED
+              _adbStatusMessage.value = "Connected to $host:$connectPort • $idOut"
+              result(stdout = "connected to $host:$connectPort ($idOut)")
+            },
+            onFailure = { err ->
+              val msg = err.message ?: "Connection refused"
+              _adbConnectionState.value = AdbConnectionState.ERROR
+              _adbStatusMessage.value = msg
+              result(stderr = "failed to connect to $host:$connectPort: $msg", exitCode = 1)
+            },
+          )
+        }
+      }
+
+      "disconnect" -> {
+        val targetArg = args.getOrNull(0)
+        val (host, port) = if (!targetArg.isNullOrBlank()) {
+          parseHostPortInput(targetArg, _adbConnectPort.value)
+        } else {
+          _adbHost.value to _adbConnectPort.value
+        }
+        wirelessAdbClient.disconnect(host, port)
+        _adbConnectionState.value = AdbConnectionState.DISCONNECTED
+        _adbStatusMessage.value = "Disconnected from Wireless ADB"
+        result(stdout = "disconnected $host:$port")
+      }
+
+      "shell" -> {
+        val shellCmd = extractShellSubcommand(command, idx)
+        if (shellCmd.isBlank()) {
+          result(stderr = "usage: adb [-s HOST:PORT] shell <command>", exitCode = 1)
+        } else {
+          val (host, port) = targetOverride ?: (_adbHost.value to _adbConnectPort.value)
+          val execRes = wirelessAdbClient.executeCommand(
+            host = host,
+            port = port,
+            command = shellCmd,
+            workingDirectory = workingDirectory,
+            timeoutMs = localCommandTimeoutMs,
+          )
+          execRes.fold(
+            onSuccess = { res ->
+              _adbConnectionState.value = AdbConnectionState.CONNECTED
+              _adbStatusMessage.value = "Connected to $host:$port (uid=2000 shell)"
+              res.copy(command = command, backendMode = reportedBackendMode)
+            },
+            onFailure = { err ->
+              result(stderr = "adb shell error: ${err.message ?: "not connected"}", exitCode = 1)
+            },
+          )
+        }
+      }
+
+      else -> result(
+        stderr = "adb: unsupported command '$subcommand'. Run 'adb help' for supported commands.",
+        exitCode = 1,
+      )
+    }
+  }
+
+  private fun tokenizeAdbCliArgs(command: String): List<String> {
+    val tokens = mutableListOf<String>()
+    val current = StringBuilder()
+    var inSingle = false
+    var inDouble = false
+    var i = 0
+    while (i < command.length) {
+      val c = command[i]
+      when {
+        inSingle -> {
+          if (c == '\'') inSingle = false else current.append(c)
+          i++
+        }
+        inDouble -> {
+          if (c == '\\' && i + 1 < command.length) {
+            current.append(command[i + 1])
+            i += 2
+          } else if (c == '"') {
+            inDouble = false
+            i++
+          } else {
+            current.append(c)
+            i++
+          }
+        }
+        c == '\'' -> {
+          inSingle = true
+          i++
+        }
+        c == '"' -> {
+          inDouble = true
+          i++
+        }
+        c.isWhitespace() -> {
+          if (current.isNotEmpty()) {
+            tokens.add(current.toString())
+            current.setLength(0)
+          }
+          i++
+        }
+        else -> {
+          current.append(c)
+          i++
+        }
+      }
+    }
+    if (current.isNotEmpty()) tokens.add(current.toString())
+    return tokens
+  }
+
+  private fun extractShellSubcommand(rawCommand: String, shellTokenIndex: Int): String {
+    // Find the `shell` keyword after `adb` (and optional `-s <target>`) and preserve everything after it verbatim
+    val regex = if (shellTokenIndex == 3) {
+      Regex("""^\s*adb\s+-s\s+\S+\s+shell(?:\s+(.*))?$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    } else {
+      Regex("""^\s*adb\s+shell(?:\s+(.*))?$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    }
+    return regex.matchEntire(rawCommand.trim())?.groupValues?.getOrNull(1)?.trim().orEmpty()
+  }
+
   private suspend fun executeWirelessAdbOrFallback(
     command: String,
     workingDirectory: String,
@@ -2641,7 +2751,6 @@ class TerminalController(
       command = command,
       workingDirectory = workingDirectory,
       timeoutMs = localCommandTimeoutMs,
-      onProcessStarted = { activeProcess = it },
     )
     return adbResult.fold(
       onSuccess = { res ->

@@ -237,128 +237,130 @@ class TerminalEngineTest {
   }
 
   @Test
-  fun bundledAdbBinary_buildsIsolatedEnvironmentWithDedicatedPort() {
-    val env = BundledAdbBinary.buildEnvironment(context = null)
-    assertEquals(BundledAdbBinary.ADB_SERVER_PORT.toString(), env["ANDROID_ADB_SERVER_PORT"])
-    assertEquals("0", env["ADB_MDNS"])
-    assertEquals("0", env["ADB_MDNS_OPENSCREEN"])
-    assertTrue(!env["HOME"].isNullOrBlank())
-    assertEquals(env["HOME"], env["ANDROID_USER_HOME"])
-    assertTrue(!env["TMPDIR"].isNullOrBlank())
-  }
-
-  @Test
-  fun wirelessAdbClient_connectSuccessParserRejectsFailedMessagesEvenOnExitZero() {
-    assertTrue(
-      WirelessAdbClient.isConnectSuccess(
-        AdbCommandOutput(stdout = "connected to 127.0.0.1:38421", stderr = "", exitCode = 0),
-      ),
-    )
-    assertTrue(
-      WirelessAdbClient.isConnectSuccess(
-        AdbCommandOutput(stdout = "already connected to 127.0.0.1:38421", stderr = "", exitCode = 0),
-      ),
-    )
-    assertFalse(
-      WirelessAdbClient.isConnectSuccess(
-        AdbCommandOutput(stdout = "failed to connect to 127.0.0.1:38421", stderr = "", exitCode = 0),
-      ),
-    )
-    assertFalse(
-      WirelessAdbClient.isConnectSuccess(
-        AdbCommandOutput(stdout = "cannot connect to 127.0.0.1:38421: Connection refused", stderr = "", exitCode = 0),
-      ),
-    )
-  }
-
-  @Test
-  fun wirelessAdbClient_pairConnectExecuteAndDisconnectViaBundledAdb() = runBlocking {
+  fun wirelessAdbClient_pairConnectExecuteAndDisconnectViaPureKotlinTransport() = runBlocking {
     val repo = TerminalPreferencesRepository(context = null)
-    val invocations = mutableListOf<List<String>>()
-    var shellCalls = 0
+    val keyDir = java.nio.file.Files.createTempDirectory("tb_term_adb").toFile()
+    val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    try {
+      val km = dev.knoir.toolbox.adb.AdbKeyManager(keyDir)
+      val serverSocket = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+      val connectPort = serverSocket.localPort
 
-    val client = WirelessAdbClient(
-      context = null,
-      repository = repo,
-      processRunner = { args, _, _ ->
-        invocations.add(args)
-        when (args.firstOrNull()) {
-          "pair" -> {
-            val target = args.getOrNull(1).orEmpty()
-            val code = args.getOrNull(2).orEmpty()
-            if (code == "482915") {
-              AdbCommandOutput(
-                stdout = "Successfully paired to $target [guid=adb-mock-guid]",
-                stderr = "",
-                exitCode = 0,
+      val serverTask = executor.submit {
+        serverSocket.use { ss ->
+          ss.accept().use { s ->
+            val input = java.io.DataInputStream(s.inputStream)
+            val output = java.io.DataOutputStream(s.outputStream)
+
+            // Handshake: CNXN -> CNXN (no auth needed for mock)
+            val cnxn = dev.knoir.toolbox.adb.AdbTransport.readPacket(input)
+            assertEquals(dev.knoir.toolbox.adb.AdbTransport.A_CNXN, cnxn.command)
+            dev.knoir.toolbox.adb.AdbTransport.writePacket(
+              output,
+              dev.knoir.toolbox.adb.AdbTransport.A_CNXN,
+              dev.knoir.toolbox.adb.AdbTransport.A_VERSION,
+              256 * 1024,
+              "device::features=shell_v2\u0000".toByteArray(),
+            )
+
+            // Serve two shell streams: `id` and `echo hello_adb`
+            repeat(2) { callIdx ->
+              val open = dev.knoir.toolbox.adb.AdbTransport.readPacket(input)
+              assertEquals(dev.knoir.toolbox.adb.AdbTransport.A_OPEN, open.command)
+              val localId = open.arg0
+              val remoteId = 100 + callIdx
+              dev.knoir.toolbox.adb.AdbTransport.writePacket(
+                output,
+                dev.knoir.toolbox.adb.AdbTransport.A_OKAY,
+                remoteId,
+                localId,
+                ByteArray(0),
               )
-            } else {
-              AdbCommandOutput(
-                stdout = "",
-                stderr = "Failed: Wrong password or connection was dropped.",
-                exitCode = 1,
-              )
-            }
-          }
-          "connect" -> {
-            val target = args.getOrNull(1).orEmpty()
-            AdbCommandOutput(stdout = "connected to $target", stderr = "", exitCode = 0)
-          }
-          "disconnect" -> AdbCommandOutput(stdout = "disconnected", stderr = "", exitCode = 0)
-          "-s" -> {
-            val cmd = args.getOrNull(3).orEmpty()
-            if (cmd == "id") {
-              AdbCommandOutput(
-                stdout = "uid=2000(shell) gid=2000(shell) groups=2000(shell)\n",
-                stderr = "",
-                exitCode = 0,
-              )
-            } else {
-              shellCalls++
-              if (shellCalls == 1) {
-                // Simulate dropped connection on first shell call to verify auto-reconnect
-                AdbCommandOutput(stdout = "", stderr = "error: device '127.0.0.1:41234' not found", exitCode = 1)
+              val payloadText = if (callIdx == 0) {
+                "uid=2000(shell) gid=2000(shell)\n"
               } else {
-                AdbCommandOutput(
-                  stdout = "hello_adb\n\n__TOOLBOX_EXIT_MARKER__0\n__TOOLBOX_PWD_MARKER__/data/local/tmp\n",
-                  stderr = "",
-                  exitCode = 0,
-                )
+                "hello_adb\n\n__TOOLBOX_EXIT_MARKER__0\n__TOOLBOX_PWD_MARKER__/data/local/tmp\n"
               }
+              val outBytes = payloadText.toByteArray()
+              val frame = java.nio.ByteBuffer.allocate(5 + outBytes.size + 6)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put(dev.knoir.toolbox.adb.AdbTransport.SHELL_V2_ID_STDOUT)
+                .putInt(outBytes.size)
+                .put(outBytes)
+                .put(dev.knoir.toolbox.adb.AdbTransport.SHELL_V2_ID_EXIT)
+                .putInt(1)
+                .put(0.toByte())
+                .array()
+              dev.knoir.toolbox.adb.AdbTransport.writePacket(
+                output,
+                dev.knoir.toolbox.adb.AdbTransport.A_WRTE,
+                remoteId,
+                localId,
+                frame,
+              )
+              dev.knoir.toolbox.adb.AdbTransport.readPacket(input) // OKAY
+              dev.knoir.toolbox.adb.AdbTransport.writePacket(
+                output,
+                dev.knoir.toolbox.adb.AdbTransport.A_CLSE,
+                remoteId,
+                localId,
+                ByteArray(0),
+              )
+              dev.knoir.toolbox.adb.AdbTransport.readPacket(input) // CLSE
             }
           }
-          else -> AdbCommandOutput(stdout = "", stderr = "unexpected args: $args", exitCode = 1)
         }
-      },
-    )
+      }
 
-    // 1. Wrong code fails and does not mark paired
-    val badPair = client.pairWithCode("127.0.0.1", 37111, "000000")
-    assertTrue(badPair.isFailure)
-    assertFalse(repo.loadAdbPaired())
+      val client = WirelessAdbClient(
+        context = null,
+        repository = repo,
+        pairingExecutor = { host, port, code, _ ->
+          if (code == "482915") {
+            "Successfully paired to $host:$port [guid=adb-mock-guid]"
+          } else {
+            throw IllegalStateException("Pairing rejected: wrong 6-digit pairing code")
+          }
+        },
+        transportConnector = { host, port, timeoutMs ->
+          dev.knoir.toolbox.adb.AdbTransport.connect(host, port, km, timeoutMs)
+        },
+      )
 
-    // 2. Correct code (formatted with hyphen) succeeds and marks paired
-    val goodPair = client.pairWithCode("127.0.0.1:37111", 1, "482-915")
-    assertTrue("Expected pairing success, got: ${goodPair.exceptionOrNull()}", goodPair.isSuccess)
-    assertTrue(repo.loadAdbPaired())
+      // 1. Wrong code fails and does not mark paired
+      val badPair = client.pairWithCode("127.0.0.1", 37111, "000000")
+      assertTrue(badPair.isFailure)
+      assertFalse(repo.loadAdbPaired())
 
-    // 3. Connect & verify uid=2000(shell)
-    val conn = client.testConnection("127.0.0.1", 41234)
-    assertTrue("Expected connect success, got: ${conn.exceptionOrNull()}", conn.isSuccess)
-    assertTrue(conn.getOrThrow().contains("uid=2000(shell)"))
+      // 2. Correct code (formatted with hyphen) succeeds and marks paired
+      val goodPair = client.pairWithCode("127.0.0.1:37111", 1, "482-915")
+      assertTrue("Expected pairing success, got: ${goodPair.exceptionOrNull()}", goodPair.isSuccess)
+      assertTrue(repo.loadAdbPaired())
 
-    // 4. Execute command (auto-reconnects on first 'device not found' and parses cwd + exit code)
-    val exec = client.executeCommand("127.0.0.1", 41234, "echo hello_adb", "/sdcard")
-    assertTrue("Expected exec success, got: ${exec.exceptionOrNull()}", exec.isSuccess)
-    val result = exec.getOrThrow()
-    assertEquals(0, result.exitCode)
-    assertEquals("hello_adb", result.stdout)
-    assertEquals("/data/local/tmp", result.updatedWorkingDirectory)
-    assertEquals(TerminalBackendMode.WIRELESS_ADB, result.backendMode)
+      // 3. Connect & verify uid=2000(shell)
+      val conn = client.testConnection("127.0.0.1", connectPort)
+      assertTrue("Expected connect success, got: ${conn.exceptionOrNull()}", conn.isSuccess)
+      assertTrue(conn.getOrThrow().contains("uid=2000(shell)"))
+      assertEquals("127.0.0.1:$connectPort", client.connectedEndpoint())
 
-    // 5. Disconnect invokes `adb disconnect`
-    client.disconnect("127.0.0.1", 41234)
-    assertTrue(invocations.any { it.firstOrNull() == "disconnect" && it.getOrNull(1) == "127.0.0.1:41234" })
+      // 4. Execute command reuses persistent connection and parses cwd + exit code
+      val exec = client.executeCommand("127.0.0.1", connectPort, "echo hello_adb", "/sdcard")
+      assertTrue("Expected exec success, got: ${exec.exceptionOrNull()}", exec.isSuccess)
+      val result = exec.getOrThrow()
+      assertEquals(0, result.exitCode)
+      assertEquals("hello_adb", result.stdout)
+      assertEquals("/data/local/tmp", result.updatedWorkingDirectory)
+      assertEquals(TerminalBackendMode.WIRELESS_ADB, result.backendMode)
+
+      // 5. Disconnect closes the active transport
+      client.disconnect("127.0.0.1", connectPort)
+      assertEquals(null, client.connectedEndpoint())
+      serverTask.get(10, java.util.concurrent.TimeUnit.SECONDS)
+      Unit
+    } finally {
+      executor.shutdownNow()
+      keyDir.deleteRecursively()
+    }
   }
 
   @Test
@@ -369,25 +371,17 @@ class TerminalEngineTest {
     val client = WirelessAdbClient(
       context = null,
       repository = repo,
-      processRunner = { args, _, _ ->
-        when (args.firstOrNull()) {
-          "connect" -> {
-            val target = args[1]
-            attemptedTargets.add(target)
-            if (target.startsWith("192.168.1.42:")) {
-              AdbCommandOutput(stdout = "failed to connect to $target: Connection refused", stderr = "", exitCode = 0)
-            } else {
-              AdbCommandOutput(stdout = "connected to $target", stderr = "", exitCode = 0)
-            }
-          }
-          "-s" -> AdbCommandOutput(stdout = "uid=2000(shell)\n", stderr = "", exitCode = 0)
-          else -> AdbCommandOutput(stdout = "", stderr = "unexpected", exitCode = 1)
+      pairingExecutor = { host, port, _, _ ->
+        attemptedTargets.add("$host:$port")
+        if (host == "192.168.1.42") {
+          throw java.net.ConnectException("Connection refused")
         }
+        "Successfully paired to $host:$port"
       },
     )
 
-    val conn = client.testConnection("192.168.1.42", 41234)
-    assertTrue(conn.isSuccess)
+    val pairRes = client.pairWithCode("192.168.1.42", 41234, "482915")
+    assertTrue(pairRes.isSuccess)
     assertEquals(listOf("192.168.1.42:41234", "127.0.0.1:41234"), attemptedTargets)
   }
 
@@ -422,55 +416,65 @@ class TerminalEngineTest {
   }
 
   @Test
-  fun terminalController_runsBundledAdbInBothLocalShellAndWirelessAdbModes() = runBlocking {
-    val mockAdb = File.createTempFile("mock_libadb_", ".sh").apply {
-      writeText(
-        """
-        #!/bin/sh
-        printf 'MOCK_ADB port=%s args=%s\n' "${'$'}ANDROID_ADB_SERVER_PORT" "${'$'}*"
-        """.trimIndent(),
-      )
-      setExecutable(true)
-      deleteOnExit()
-    }
-
+  fun terminalController_builtInAdbCliWorksInBothLocalShellAndWirelessAdbModes() = runBlocking {
+    val repo = TerminalPreferencesRepository(context = null)
+    val client = WirelessAdbClient(
+      context = null,
+      repository = repo,
+      pairingExecutor = { host, port, code, _ ->
+        "Successfully paired to $host:$port [code=$code]"
+      },
+    )
     val controller = TerminalController(
       context = null,
-      adbBinaryResolver = { mockAdb },
+      repository = repo,
+      wirelessAdbClientOverride = client,
     )
     try {
-      // 1. Local Shell mode: `adb devices` and `which adb`
-      val localRes = controller.executeLocalShellCommandBlocking("adb devices")
-      assertEquals(0, localRes.exitCode)
-      assertEquals("MOCK_ADB port=${BundledAdbBinary.ADB_SERVER_PORT} args=devices", localRes.stdout)
+      // 1. Local Shell mode: `adb version`, `adb devices`, `adb pair`
+      val versionRes = controller.executeBuiltInAdbCliCommand(
+        command = "adb version",
+        workingDirectory = "/",
+        reportedBackendMode = TerminalBackendMode.LOCAL_SHELL,
+      )
+      assertEquals(0, versionRes.exitCode)
+      assertTrue(versionRes.stdout.contains("Pure Kotlin"))
 
-      val whichRes = controller.executeLocalShellCommandBlocking("which adb")
-      assertEquals(0, whichRes.exitCode)
-      assertEquals(mockAdb.absolutePath, whichRes.stdout)
+      val devicesRes = controller.executeBuiltInAdbCliCommand(
+        command = "adb devices",
+        workingDirectory = "/",
+        reportedBackendMode = TerminalBackendMode.LOCAL_SHELL,
+      )
+      assertEquals(0, devicesRes.exitCode)
+      assertTrue(devicesRes.stdout.contains("List of devices attached"))
 
-      // 2. Wireless ADB mode: `adb devices | grep MOCK_ADB` routes to local bundled adb instead of adbd shell
+      val pairRes = controller.executeBuiltInAdbCliCommand(
+        command = "adb pair 127.0.0.1:37555 482915",
+        workingDirectory = "/",
+        reportedBackendMode = TerminalBackendMode.LOCAL_SHELL,
+      )
+      assertEquals(0, pairRes.exitCode)
+      assertTrue(pairRes.stdout.contains("Successfully paired to 127.0.0.1:37555"))
+
+      // 2. Wireless ADB mode: `adb version` dispatches through built-in CLI via executeCommand
       controller.selectBackendMode(TerminalBackendMode.WIRELESS_ADB)
-      controller.executeCommand("adb devices | grep MOCK_ADB")
+      controller.executeCommand("adb version")
       val deadline = System.currentTimeMillis() + 5_000L
       while (System.currentTimeMillis() < deadline) {
         val hasStdout = controller.outputEntries.value.any {
-          it.kind == TerminalLineKind.STDOUT && it.rawText.contains("MOCK_ADB")
+          it.kind == TerminalLineKind.STDOUT && it.rawText.contains("Pure Kotlin")
         }
         if (hasStdout && !controller.isRunning.value) break
         delay(25)
       }
 
       val stdoutEntry = controller.outputEntries.value.lastOrNull { it.kind == TerminalLineKind.STDOUT }
-      assertNotNull("Expected STDOUT from bundled adb in Wireless ADB mode", stdoutEntry)
-      assertEquals(
-        "MOCK_ADB port=${BundledAdbBinary.ADB_SERVER_PORT} args=devices",
-        stdoutEntry!!.rawText,
-      )
+      assertNotNull("Expected STDOUT from built-in adb in Wireless ADB mode", stdoutEntry)
+      assertTrue(stdoutEntry!!.rawText.contains("Pure Kotlin"))
       assertEquals(TerminalBackendMode.WIRELESS_ADB, stdoutEntry.backendMode)
       assertEquals(0, stdoutEntry.exitCode)
     } finally {
       controller.dispose()
-      mockAdb.delete()
     }
   }
 }

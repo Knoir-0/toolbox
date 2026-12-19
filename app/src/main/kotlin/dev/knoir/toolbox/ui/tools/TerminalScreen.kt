@@ -1684,7 +1684,7 @@ private fun WirelessAdbSetupFullScreenView(
   ) {
     ToolboxTopBar(
       title = "Wireless ADB",
-      subtext = "${connectionState.label} • Bundled ADB",
+      subtext = "${connectionState.label} • Built-in ADB",
       icon = Icons.Default.AdminPanelSettings,
       onNavigateBack = onDismiss,
       actions = {

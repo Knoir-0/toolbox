@@ -16,10 +16,10 @@ Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both th
   - Integrated ONNX Runtime Android (`1.32.0`, MIT, 16 KB aligned) + Apache-2.0 PaddleOCR PP-OCRv5 English/Latin mobile models (`ppocrv5_det_mobile.onnx` + `ppocrv5_rec_latin_mobile.onnx`) behind `ToolboxOcrEngine`.
   - Wired into all OCR consumers: **Camera** (Document Scanner), **Gallery** (smart tag indexing), **Viewer** (PDF clickable link OCR), and **Convert** (image/PDF OCR).
   - Removed `com.google.mlkit.**` / `com.google.android.gms.**` keep rules from `app/proguard-rules.pro` and `app/proguard-rules-release.pro`.
-- [ ] **Reimplement Wireless ADB in pure Kotlin & remove `libadb.so`**
-  - Implement mDNS discovery (`_adb-tls-pairing._tcp`, `_adb-tls-connect._tcp`), SPAKE2+/TLS pairing, and ADB socket protocol in pure Kotlin.
-  - Delete `app/src/main/jniLibs/arm64-v8a/libadb.so` (4.9 MB, currently 4 KB aligned — removing it solves **both** F-Droid's prebuilt-binary ban and Play Store's 16 KB alignment blocker).
-  - Switch `jniLibs { useLegacyPackaging = false }` in `app/build.gradle.kts` (reduces on-device install size and supports uncompressed 16 KB `.so` mapping).
+- [x] **Reimplement Wireless ADB in pure Kotlin & remove `libadb.so`**
+  - Implemented zero-dependency pure-Kotlin Wireless ADB under `dev.knoir.toolbox.adb` (`AdbKeyManager`, `AdbSpake2`, `AdbPairingClient`, `AdbTransport`) using platform `SSLSockets.exportKeyingMaterial` (Android 12+), BoringSSL-compatible SPAKE2 over Ed25519 + AES-128-GCM, `STLS`/legacy `AUTH` handshake, `shell,v2` execution, and built-in `adb` CLI commands in `TerminalController` (retaining existing `NsdManager` mDNS discovery).
+  - Deleted `app/src/main/jniLibs/arm64-v8a/libadb.so` (4.9 MB, 4 KB aligned).
+  - Switched `jniLibs { useLegacyPackaging = false }` in `app/build.gradle.kts`.
 - [ ] **Disable AGP's encrypted Google `DEPENDENCY_INFO_BLOCK`**
   - Add to `android { ... }` in `app/build.gradle.kts` (required by F-Droid; zero downside on Play Store):
     ```kotlin

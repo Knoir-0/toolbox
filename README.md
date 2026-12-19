@@ -50,7 +50,7 @@ Toolbox consolidates 40 everyday utilities—from notes, tasks, and calendar pla
 | **🎲 Dice** | Misc | Tabletop RPG polyhedral dice roller (D4–D100) with 3D physics, Advantage/Disadvantage, presets, searchable structured SRD 5.2.1 spell & weapon stat cards, and D20 AppWidget. |
 | **😊 Good** | Misc | Minimalist daily encouragement canvas with smart repeat avoidance and a compact refreshable AppWidget. |
 | **🔍 Search** | System | Universal launcher with one-tap Home Screen shortcut pinning and instant evaluator for math, units, colors, dice formulas, user data, and built-in tool catalogs. |
-| **💻 Terminal** `†` | System | Local Android shell (`/system/bin/sh`) plus Wireless ADB (`uid=2000`) powered by a bundled `arm64-v8a` `adb` binary (`libadb.so`) with pairing, extra keys, and command presets. |
+| **💻 Terminal** `†` | System | Local Android shell (`/system/bin/sh`) plus pure-Kotlin Wireless ADB (`uid=2000`) with TLS 1.3 + SPAKE2 pairing, `shell,v2` execution, built-in `adb` CLI commands, extra keys, and command presets. |
 | **⚙️ Settings** | System | Accessible from the top-right Settings gear on every tool (hidden from the tool drawer) with two tabs: **Tool Settings** (per-tool preferences, visibility, and Home Screen shortcuts) and **Global Settings** (themes, Material You / Star Sign / live album-art colors, accent harmonies, 13 background textures, Hexagonify toggle, drawer customization, permissions, error logs, JSON backup/restore, and Style AppWidget). |
 
 ---
