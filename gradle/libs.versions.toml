@@ -16,7 +16,6 @@ ffmpegKit16kb = "6.1.1"
 whisperAndroid = "1.0.0"
 zxing = "3.5.3"
 onnxRuntimeAndroid = "1.32.0"
-mediapipeTasksVision = "1.2.3"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
@@ -45,7 +44,6 @@ ffmpeg-kit-android = { module = "com.moizhassan.ffmpeg:ffmpeg-kit-16kb", version
 whisper-android = { module = "dev.ffmpegkit-maintained:whisper-android", version.ref = "whisperAndroid" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxRuntimeAndroid" }
-mediapipe-tasks-vision = { module = "com.google.mediapipe:tasks-vision", version.ref = "mediapipeTasksVision" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }

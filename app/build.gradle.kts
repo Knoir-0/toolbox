@@ -52,10 +52,6 @@ android {
     shaders = false
   }
 
-  androidResources {
-    noCompress += "tflite"
-  }
-
   dependenciesInfo {
     includeInApk = false
     includeInBundle = false
@@ -221,10 +217,8 @@ dependencies {
   // ZXing (QR Code Reader & Barcode Scanner)
   implementation(libs.zxing.core)
 
-  // ONNX Runtime Android (On-device FOSS PaddleOCR PP-OCRv5 for Document / Note Scanner, Viewer & Gallery Search)
+  // ONNX Runtime Android (On-device FOSS PaddleOCR PP-OCRv5 + YOLOX-Tiny & MobileNetV4 Vision)
   implementation(libs.onnxruntime.android)
-  // MediaPipe Tasks Vision (On-device EfficientDet-Lite2 Object Detection & EfficientNet-Lite2 Image Classification)
-  implementation(libs.mediapipe.tasks.vision)
 }
 
 tasks.register<Exec>("runDebug") {

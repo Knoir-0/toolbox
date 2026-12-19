@@ -637,15 +637,15 @@ class CameraEngineTest {
     assertEquals("Tabby", CameraEngine.normalizeAndFilterMlKitLabel("tabby, tabby cat"))
     assertEquals("Coffee mug", CameraEngine.normalizeAndFilterMlKitLabel("coffee_mug"))
 
-    // Verify MediaPipe EfficientDet-Lite2 & EfficientNet-Lite2 score calibration and asset paths
-    assertEquals("models/efficientdet_lite2.tflite", CameraEngine.MEDIAPIPE_OBJECT_DETECTOR_ASSET_PATH)
-    assertEquals("models/efficientnet_lite2.tflite", CameraEngine.MEDIAPIPE_IMAGE_CLASSIFIER_ASSET_PATH)
-    assertEquals(0f, CameraEngine.calibrateMediaPipeDetectionScore(0.25f), 0.0001f)
-    assertTrue(CameraEngine.calibrateMediaPipeDetectionScore(0.46f) >= MIN_VISION_CONFIDENCE_THRESHOLD)
-    assertTrue(CameraEngine.calibrateMediaPipeDetectionScore(0.85f) <= 0.99f)
-    assertEquals(0f, CameraEngine.calibrateMediaPipeClassificationScore(0.15f), 0.0001f)
-    assertTrue(CameraEngine.calibrateMediaPipeClassificationScore(0.37f) >= MIN_VISION_CONFIDENCE_THRESHOLD)
-    assertTrue(CameraEngine.calibrateMediaPipeClassificationScore(0.85f) <= 0.99f)
+    // Verify ONNX YOLOX-Tiny & MobileNetV4 score calibration and asset paths
+    assertEquals("models/yolox_tiny.onnx", CameraEngine.VISION_OBJECT_DETECTOR_ASSET_PATH)
+    assertEquals("models/mobilenetv4_conv_medium_quantized.onnx", CameraEngine.VISION_IMAGE_CLASSIFIER_ASSET_PATH)
+    assertEquals(0f, CameraEngine.calibrateVisionDetectionScore(0.25f), 0.0001f)
+    assertTrue(CameraEngine.calibrateVisionDetectionScore(0.46f) >= MIN_VISION_CONFIDENCE_THRESHOLD)
+    assertTrue(CameraEngine.calibrateVisionDetectionScore(0.85f) <= 0.99f)
+    assertEquals(0f, CameraEngine.calibrateVisionClassificationScore(0.15f), 0.0001f)
+    assertTrue(CameraEngine.calibrateVisionClassificationScore(0.37f) >= MIN_VISION_CONFIDENCE_THRESHOLD)
+    assertTrue(CameraEngine.calibrateVisionClassificationScore(0.85f) <= 0.99f)
 
     // Verify generic parent hypernyms ("Food", "Electronics") are suppressed when specific child labels exist
     val hypernymFiltered = CameraEngine.suppressGenericHypernymVisionTags(

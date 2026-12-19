@@ -15,11 +15,9 @@
 -keep class dev.ffmpegkit.whisper.** { *; }
 -keep class ai.onnxruntime.** { *; }
 
-# Keep MediaPipe & AndroidX native/reflective entry points
+# Keep AndroidX native/reflective entry points
 -keep @androidx.annotation.Keep class * { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
--keep class com.google.mediapipe.** { *; }
--dontwarn com.google.mediapipe.**
 -dontwarn com.google.common.**

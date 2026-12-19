@@ -8,12 +8,14 @@ import org.junit.Test
 class OpenSourceAttributionsTest {
 
   @Test
-  fun cameraAttributions_includeOnnxPaddleOcrMediaPipeAndZxing() {
+  fun cameraAttributions_includeOnnxPaddleOcrYoloxMobileNetAndZxing() {
     val ids = OpenSourceAttributions.forTool(Tool.CAMERA).map { it.id }.toSet()
     assertTrue("onnxruntime" in ids)
     assertTrue("paddleocr" in ids)
-    assertTrue("mediapipe_vision" in ids)
+    assertTrue("yolox" in ids)
+    assertTrue("mobilenetv4" in ids)
     assertTrue("zxing" in ids)
+    assertFalse("mediapipe_vision" in ids)
   }
 
   @Test

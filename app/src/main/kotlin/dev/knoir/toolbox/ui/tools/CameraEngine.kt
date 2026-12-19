@@ -19,12 +19,6 @@ import android.util.Range
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.core.Delegate
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifier as MediaPipeImageClassifier
-import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector as MediaPipeObjectDetector
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -5709,31 +5703,24 @@ object CameraEngine {
     }
   }
 
-  const val MEDIAPIPE_OBJECT_DETECTOR_ASSET_PATH = "models/efficientdet_lite2.tflite"
-  const val MEDIAPIPE_IMAGE_CLASSIFIER_ASSET_PATH = "models/efficientnet_lite2.tflite"
+  const val VISION_OBJECT_DETECTOR_ASSET_PATH = ToolboxVisionEngine.OBJECT_DETECTOR_ASSET_PATH
+  const val VISION_IMAGE_CLASSIFIER_ASSET_PATH = ToolboxVisionEngine.IMAGE_CLASSIFIER_ASSET_PATH
 
-  private val mlKitClientLock = Any()
-  private val mediaPipeDetectorLock = Any()
-  private val mediaPipeClassifierLock = Any()
   private val nextSyntheticTrackingId = java.util.concurrent.atomic.AtomicInteger(1)
 
   @Volatile
   private var visionApplicationContext: Context? = null
 
-  @Volatile
-  private var cachedMediaPipeObjectDetector: MediaPipeObjectDetector? = null
-
-  @Volatile
-  private var cachedMediaPipeImageClassifier: MediaPipeImageClassifier? = null
-
   /**
-   * Stores an application [Context] so on-device MediaPipe vision models (`efficientdet_lite2.tflite`
-   * and `efficientnet_lite2.tflite`) and PaddleOCR ONNX models can be loaded lazily from assets.
+   * Stores an application [Context] so on-device ONNX Runtime vision models (`yolox_tiny.onnx`
+   * and `mobilenetv4_conv_medium_quantized.onnx`) and PaddleOCR ONNX models can be loaded lazily
+   * from assets.
    */
   fun initializeVisionContext(context: Context) {
     val appCtx = context.applicationContext ?: context
     visionApplicationContext = appCtx
     ToolboxOcrEngine.initialize(appCtx)
+    ToolboxVisionEngine.initialize(appCtx)
   }
 
   private fun resolveVisionContext(context: Context?): Context? {
@@ -5744,78 +5731,23 @@ object CameraEngine {
     return resolved
   }
 
-  private fun getOrCreateMediaPipeObjectDetector(context: Context?): MediaPipeObjectDetector? {
-    val appCtx = resolveVisionContext(context) ?: return null
-    return synchronized(mediaPipeDetectorLock) {
-      cachedMediaPipeObjectDetector ?: try {
-        val baseOptions = BaseOptions.builder()
-          .setModelAssetPath(MEDIAPIPE_OBJECT_DETECTOR_ASSET_PATH)
-          .setDelegate(Delegate.CPU)
-          .build()
-        val options = MediaPipeObjectDetector.ObjectDetectorOptions.builder()
-          .setBaseOptions(baseOptions)
-          .setRunningMode(RunningMode.IMAGE)
-          .setMaxResults(8)
-          .setScoreThreshold(0.32f)
-          .build()
-        MediaPipeObjectDetector.createFromOptions(appCtx, options).also {
-          cachedMediaPipeObjectDetector = it
-        }
-      } catch (_: Throwable) {
-        null
-      }
-    }
-  }
-
-  private fun getOrCreateMediaPipeImageClassifier(context: Context?): MediaPipeImageClassifier? {
-    val appCtx = resolveVisionContext(context) ?: return null
-    return synchronized(mediaPipeClassifierLock) {
-      cachedMediaPipeImageClassifier ?: try {
-        val baseOptions = BaseOptions.builder()
-          .setModelAssetPath(MEDIAPIPE_IMAGE_CLASSIFIER_ASSET_PATH)
-          .setDelegate(Delegate.CPU)
-          .build()
-        val options = MediaPipeImageClassifier.ImageClassifierOptions.builder()
-          .setBaseOptions(baseOptions)
-          .setRunningMode(RunningMode.IMAGE)
-          .setMaxResults(8)
-          .setScoreThreshold(0.22f)
-          .build()
-        MediaPipeImageClassifier.createFromOptions(appCtx, options).also {
-          cachedMediaPipeImageClassifier = it
-        }
-      } catch (_: Throwable) {
-        null
-      }
-    }
-  }
-
-  private fun toArgb8888ForMediaPipe(bitmap: Bitmap): Pair<Bitmap, Boolean> {
-    return if (bitmap.config == Bitmap.Config.ARGB_8888) {
-      bitmap to false
-    } else {
-      val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-      if (converted != null) converted to true else bitmap to false
-    }
-  }
-
   /**
-   * Calibrates raw EfficientDet-Lite2 COCO detection scores (`0.32..0.95`) onto Toolbox's
+   * Calibrates raw YOLOX-Tiny COCO detection scores (`0.32..0.95`) onto Toolbox's
    * unified `[0, 1]` confidence scale so genuine detections (`>= 0.46`) cleanly cross
    * [MIN_VISION_CONFIDENCE_THRESHOLD] (`0.80`) while weak false positives stay below it.
    */
-  fun calibrateMediaPipeDetectionScore(rawScore: Float): Float {
+  fun calibrateVisionDetectionScore(rawScore: Float): Float {
     if (!rawScore.isFinite() || rawScore < 0.32f) return 0f
     val t = ((rawScore - 0.32f) / 0.58f).coerceIn(0f, 1f)
     return (0.74f + t * 0.25f).coerceIn(0f, 0.99f)
   }
 
   /**
-   * Calibrates raw EfficientNet-Lite2 1,000-class ImageNet softmax probabilities (`0.22..0.90`)
+   * Calibrates raw MobileNetV4 1,000-class ImageNet softmax probabilities (`0.22..0.90`)
    * onto Toolbox's unified `[0, 1]` confidence scale so strong top-1 predictions (`>= 0.37`)
    * cleanly cross [MIN_VISION_CONFIDENCE_THRESHOLD] (`0.80`).
    */
-  fun calibrateMediaPipeClassificationScore(rawScore: Float): Float {
+  fun calibrateVisionClassificationScore(rawScore: Float): Float {
     if (!rawScore.isFinite() || rawScore < 0.22f) return 0f
     val t = ((rawScore - 0.22f) / 0.62f).coerceIn(0f, 1f)
     return (0.74f + t * 0.25f).coerceIn(0f, 0.99f)
@@ -8020,69 +7952,45 @@ object CameraEngine {
       val bh = oriented.height
       if (bw <= 16 || bh <= 16) return null
 
-      // Stage 1: MediaPipe EfficientDet-Lite2 Object Detector (COCO 80 classes + tight boxes)
-      val objectDetector = getOrCreateMediaPipeObjectDetector(context)
-      val imageClassifier = getOrCreateMediaPipeImageClassifier(context)
-      if (objectDetector == null && imageClassifier == null) return null
-
-      val rawDetections = if (objectDetector != null) {
-        val (argbBmp, shouldRecycle) = toArgb8888ForMediaPipe(oriented)
-        try {
-          val mpImage = BitmapImageBuilder(argbBmp).build()
-          synchronized(mediaPipeDetectorLock) {
-            objectDetector.detect(mpImage)?.detections().orEmpty()
-          }
-        } catch (_: Throwable) {
-          emptyList()
-        } finally {
-          if (shouldRecycle && argbBmp !== oriented && !argbBmp.isRecycled) {
-            argbBmp.recycle()
-          }
-        }
-      } else {
-        emptyList()
-      }
-
-      // Stage 2 helper: MediaPipe EfficientNet-Lite2 Image Classifier (ImageNet 1,000 classes).
-      // Single-image (Gallery) mode has no multi-frame temporal stabilization, so it requires
-      // stricter raw softmax scores to suppress ImageNet-1000 false positives.
+      // Stage 1: ONNX Runtime YOLOX-Tiny Object Detector (COCO 80 classes + tight boxes)
+      val visionCtx = resolveVisionContext(context) ?: return null
       val minRawDetectionScore = if (streamMode) 0.32f else 0.50f
       val minRawStandaloneClassificationScore = if (streamMode) 0.22f else 0.48f
       val minRawCropRefinementScore = if (streamMode) 0.22f else 0.44f
 
+      val rawDetections = ToolboxVisionEngine.detectObjects(
+        bitmap = oriented,
+        context = visionCtx,
+        maxResults = 8,
+        scoreThreshold = minRawDetectionScore,
+      )
+
+      // Stage 2 helper: ONNX Runtime MobileNetV4-Conv-Medium Image Classifier (ImageNet 1,000 classes).
+      // Single-image (Gallery) mode has no multi-frame temporal stabilization, so it requires
+      // stricter raw softmax scores to suppress ImageNet-1000 false positives.
       fun runFilteredClassifierOnBitmap(
         targetBmp: Bitmap,
         minRawScore: Float = minRawStandaloneClassificationScore,
       ): List<Pair<String, Pair<Float, Int>>> {
-        val classifier = imageClassifier ?: return emptyList()
-        val (argbBmp, shouldRecycle) = toArgb8888ForMediaPipe(targetBmp)
-        return try {
-          val mpImage = BitmapImageBuilder(argbBmp).build()
-          val result = synchronized(mediaPipeClassifierLock) {
-            classifier.classify(mpImage)
-          }
-          val categories = result?.classificationResult()?.classifications()?.firstOrNull()?.categories().orEmpty()
-          val dedup = linkedMapOf<String, Pair<String, Pair<Float, Int>>>()
-          for (cat in categories) {
-            if (cat.score() < minRawScore) continue
-            val rawName = cat.displayName().takeIf { !it.isNullOrBlank() } ?: cat.categoryName().orEmpty()
-            val normalizedLabel = normalizeAndFilterMlKitLabel(rawName) ?: continue
-            val calibratedScore = calibrateMediaPipeClassificationScore(cat.score())
-            if (calibratedScore < detectorMin) continue
-            val key = normalizedLabel.lowercase(Locale.US)
-            val existing = dedup[key]
-            if (existing == null || calibratedScore > existing.second.first) {
-              dedup[key] = normalizedLabel to (calibratedScore to cat.index())
-            }
-          }
-          dedup.values.toList()
-        } catch (_: Throwable) {
-          emptyList()
-        } finally {
-          if (shouldRecycle && argbBmp !== targetBmp && !argbBmp.isRecycled) {
-            argbBmp.recycle()
+        val categories = ToolboxVisionEngine.classifyImage(
+          bitmap = targetBmp,
+          context = visionCtx,
+          maxResults = 8,
+          scoreThreshold = minRawScore,
+        )
+        val dedup = linkedMapOf<String, Pair<String, Pair<Float, Int>>>()
+        for (cat in categories) {
+          if (cat.score < minRawScore) continue
+          val normalizedLabel = normalizeAndFilterMlKitLabel(cat.label) ?: continue
+          val calibratedScore = calibrateVisionClassificationScore(cat.score)
+          if (calibratedScore < detectorMin) continue
+          val key = normalizedLabel.lowercase(Locale.US)
+          val existing = dedup[key]
+          if (existing == null || calibratedScore > existing.second.first) {
+            dedup[key] = normalizedLabel to (calibratedScore to cat.classIndex)
           }
         }
+        return dedup.values.toList()
       }
 
       data class RealObjectCandidate(
@@ -8108,23 +8016,18 @@ object CameraEngine {
       val claimedTrackIds = mutableSetOf<Int>()
 
       val validObjectBoxes = rawDetections.mapNotNull { det ->
-        val rect = det.boundingBox()
-        val left = (rect.left / bw.toFloat()).coerceIn(0f, 1f)
-        val top = (rect.top / bh.toFloat()).coerceIn(0f, 1f)
-        val right = (rect.right / bw.toFloat()).coerceIn(0f, 1f)
-        val bottom = (rect.bottom / bh.toFloat()).coerceIn(0f, 1f)
+        val left = (det.left / bw.toFloat()).coerceIn(0f, 1f)
+        val top = (det.top / bh.toFloat()).coerceIn(0f, 1f)
+        val right = (det.right / bw.toFloat()).coerceIn(0f, 1f)
+        val bottom = (det.bottom / bh.toFloat()).coerceIn(0f, 1f)
         val box = CameraVisionBoundingBox(left, top, right, bottom).coerceNormalized()
         val isFullBleedBorder = box.area > 0.97f &&
           box.left <= 0.01f && box.top <= 0.01f && box.right >= 0.99f && box.bottom >= 0.99f
-        val topCategory = det.categories().maxByOrNull { it.score() }
-        val rawScore = topCategory?.score() ?: 0f
-        if (box.width < 0.04f || box.height < 0.04f || isFullBleedBorder || rawScore < minRawDetectionScore) {
+        if (box.width < 0.04f || box.height < 0.04f || isFullBleedBorder || det.score < minRawDetectionScore) {
           null
         } else {
-          val rawName = topCategory?.displayName()?.takeIf { it.isNotBlank() }
-            ?: topCategory?.categoryName().orEmpty()
-          val cleanLabel = normalizeAndFilterMlKitLabel(rawName)
-          val calibratedConf = topCategory?.let { calibrateMediaPipeDetectionScore(it.score()) } ?: 0f
+          val cleanLabel = normalizeAndFilterMlKitLabel(det.label)
+          val calibratedConf = calibrateVisionDetectionScore(det.score)
           val trackId = if (streamMode) {
             assignSyntheticTrackingId(box, previousTrackedBoxes, claimedTrackIds)
           } else {
@@ -8136,7 +8039,7 @@ object CameraEngine {
             detectedLabel = cleanLabel,
             detectedLabelLower = cleanLabel?.lowercase(Locale.US),
             detectedConfidence = calibratedConf,
-            detectedIndex = topCategory?.index() ?: -1,
+            detectedIndex = det.classIndex,
           )
         }
       }.sortedByDescending { candidate ->
@@ -8179,8 +8082,7 @@ object CameraEngine {
         val prevTrackedTag = objCandidate.trackingId?.let { previousTagByTrackingId[it] }
         val prevTrackedKey = prevTrackedTag?.label?.trim()?.lowercase(Locale.US)
 
-        val shouldRunCropClassifier = imageClassifier != null &&
-          cropClassificationsRun < maxCropClassifications &&
+        val shouldRunCropClassifier = cropClassificationsRun < maxCropClassifications &&
           (cocoLabel == null || cocoLower in REFINABLE_COCO_LABELS || (streamMode && cocoConf < 0.86f))
 
         val cropLabels = if (shouldRunCropClassifier) {
@@ -9718,21 +9620,14 @@ object CameraEngine {
       val bh = oriented.height
       if (bw <= 16 || bh <= 16) return null
 
-      val objectDetector = getOrCreateMediaPipeObjectDetector(context)
-      val rawDetections = if (objectDetector != null) {
-        val (argbBmp, shouldRecycle) = toArgb8888ForMediaPipe(oriented)
-        try {
-          val mpImage = BitmapImageBuilder(argbBmp).build()
-          synchronized(mediaPipeDetectorLock) {
-            objectDetector.detect(mpImage)?.detections().orEmpty()
-          }
-        } catch (_: Throwable) {
-          emptyList()
-        } finally {
-          if (shouldRecycle && argbBmp !== oriented && !argbBmp.isRecycled) {
-            argbBmp.recycle()
-          }
-        }
+      val visionCtx = resolveVisionContext(context)
+      val rawDetections = if (visionCtx != null) {
+        ToolboxVisionEngine.detectObjects(
+          bitmap = oriented,
+          context = visionCtx,
+          maxResults = 8,
+          scoreThreshold = 0.32f,
+        )
       } else {
         emptyList()
       }
@@ -9746,11 +9641,10 @@ object CameraEngine {
       val claimedTrackIds = mutableSetOf<Int>()
 
       val detectedCandidates = rawDetections.mapNotNull { det ->
-        val rect = det.boundingBox()
-        val left = (rect.left / bw.toFloat()).coerceIn(0f, 1f)
-        val top = (rect.top / bh.toFloat()).coerceIn(0f, 1f)
-        val right = (rect.right / bw.toFloat()).coerceIn(0f, 1f)
-        val bottom = (rect.bottom / bh.toFloat()).coerceIn(0f, 1f)
+        val left = (det.left / bw.toFloat()).coerceIn(0f, 1f)
+        val top = (det.top / bh.toFloat()).coerceIn(0f, 1f)
+        val right = (det.right / bw.toFloat()).coerceIn(0f, 1f)
+        val bottom = (det.bottom / bh.toFloat()).coerceIn(0f, 1f)
         val rawBox = CameraVisionBoundingBox(left, top, right, bottom).coerceNormalized()
         val isFullBleedBorder = rawBox.area > 0.97f &&
           rawBox.left <= 0.01f && rawBox.top <= 0.01f && rawBox.right >= 0.99f && rawBox.bottom >= 0.99f
@@ -9781,11 +9675,8 @@ object CameraEngine {
           } else {
             rawBox
           }
-          val topCategory = det.categories().maxByOrNull { it.score() }
-          val rawName = topCategory?.displayName()?.takeIf { it.isNotBlank() }
-            ?: topCategory?.categoryName().orEmpty()
-          val cleanLabel = normalizeAndFilterMlKitLabel(rawName)
-          val calibratedConf = topCategory?.let { calibrateMediaPipeDetectionScore(it.score()) } ?: 0.75f
+          val cleanLabel = normalizeAndFilterMlKitLabel(det.label)
+          val calibratedConf = calibrateVisionDetectionScore(det.score)
           RawDetectedObjectForFocus(
             boundingBox = smoothedBox,
             trackingId = trackId,

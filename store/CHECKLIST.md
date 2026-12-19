@@ -26,10 +26,13 @@ Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both th
   - Removed `android.permission.USE_EXACT_ALARM` from `app/src/main/AndroidManifest.xml` and `AppPermission.SCHEDULE_EXACT_ALARM.manifestPermissions` in `AppPermissionsAndErrorLogs.kt`. `SCHEDULE_EXACT_ALARM` handles To Do & Calendar reminders cleanly on both stores.
 - [x] **Make `StripUnusedMaterialIconsTask` 100% deterministic**
   - Sorted filtered zip entries by `entry.name` and pinned timestamps with timezone-independent `LocalDateTime.of(1981, 1, 1, 0, 1)` (`ZipEntry.timeLocal`) in `app/build.gradle.kts`; verified identical SHA-256 across `TZ=UTC` and `TZ=America/Chicago`.
-- [ ] **Audit remaining native/ML dependencies for FOSS, licensing & 16 KB alignment**
-  - Run `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` to confirm zero `com.google.android.gms` or proprietary transitive dependencies (especially from `com.google.mediapipe:tasks-vision:1.2.3`).
-  - Confirm `ffmpeg-kit-16kb` (6.1.1) and `whisper-android` (1.0.0) licenses are GPL v3.0 compatible and accepted by `fdroid scanner`.
-  - Document exact upstream URLs, licenses, and SHA-256 checksums for bundled models (`whisper/ggml-base-q5_1.bin` [57 MB, MIT], `models/efficientdet_lite2.tflite` [12 MB, Apache 2.0], `models/efficientnet_lite2.tflite` [23 MB, Apache 2.0], plus any new FOSS OCR model weights).
+- [x] **Audit remaining native/ML dependencies for FOSS, licensing & 16 KB alignment**
+  - Ran `./gradlew :app:dependencies --configuration releaseRuntimeClasspath`: confirmed zero `com.google.android.gms` or `com.google.mlkit` dependencies, **but found Google Firelog telemetry** pulled in transitively by `com.google.mediapipe:tasks-vision:1.2.3` → `tasks-core:1.2.3` (`com.google.android.datatransport:transport-backend-cct:3.1.0`, `transport-runtime`, `com.google.firebase:firebase-encoders*`, invoked by `RemoteLoggingClient`).
+  - Confirmed `ffmpeg-kit-16kb:6.1.1` (GPL-3.0 in AAR `res/raw/license.txt`), `whisper-android:1.0.0` (MIT), `onnxruntime-android:1.32.0` (MIT), and `mediapipe:tasks-vision:1.2.3` (Apache-2.0) are GPL-3.0 compatible; verified all 15 `arm64-v8a` `.so` libraries have `0x4000` (16 KB) `PT_LOAD` alignment.
+  - Documented exact upstream URLs, licenses, sizes, and SHA-256 checksums for all 5 bundled models in `store/MODEL_PROVENANCE.md`.
+- [x] **Eliminate MediaPipe Google Firelog telemetry (`com.google.android.datatransport` / `com.google.firebase`)**
+  - Replaced `com.google.mediapipe:tasks-vision:1.2.3` (`efficientdet_lite2.tflite` + `efficientnet_lite2.tflite` + 15 MB `libmediapipe_tasks_jni.so`) with pure ONNX Runtime `ToolboxVisionEngine` powered by Apache-2.0 **YOLOX-Tiny** (`models/yolox_tiny.onnx`, 19.3 MB, COCO 80-class) and **MobileNetV4-Conv-Medium** (`models/mobilenetv4_conv_medium_quantized.onnx`, 9.5 MB, ImageNet-1K) — saving ~21 MB overall.
+  - Verified zero `mediapipe`, `datatransport`, `firebase`, `gms`, or `mlkit` dependencies in `releaseRuntimeClasspath`; updated `OpenSourceAttributions`, `store/MODEL_PROVENANCE.md`, `README.md`, and unit tests (`ToolboxVisionEngineTest`, `CameraEngineTest`, `OpenSourceAttributionsTest`).
 
 ---
 
