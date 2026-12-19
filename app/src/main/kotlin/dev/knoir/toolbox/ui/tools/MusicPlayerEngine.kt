@@ -7973,7 +7973,7 @@ object MusicPlayerEngine {
       val internalSession = activeSessionState?.takeIf { !it.isReleased }
       val internalPlaying = internalSession?.let { it.isPlaying && it.currentTrack != null } == true
       val internalOwnsSystemMedia = internalSession?.isActiveSystemMediaPlayer == true
-      val external = externalSystemMediaInfo?.takeUnless { isIgnoredPhoneOrCallSystemMediaInfo(it) }
+      val external = externalSystemMediaInfo?.takeUnless { isIgnoredExternalSystemMediaInfo(it) }
       val internalPalette = internalTrackPalette
       if (internalPlaying || isMusicPlayingOverride == true) return internalPalette
       if (external != null && external.isPlaying) return external.palette
@@ -8002,7 +8002,7 @@ object MusicPlayerEngine {
       val override = isMusicPlayingOverride
       val internalPlaying = activeSessionState?.let { !it.isReleased && it.isPlaying && it.currentTrack != null } == true
       val externalPlaying = externalSystemMediaInfo
-        ?.takeUnless { isIgnoredPhoneOrCallSystemMediaInfo(it) }
+        ?.takeUnless { isIgnoredExternalSystemMediaInfo(it) }
         ?.isPlaying == true
       return override ?: (internalPlaying || externalPlaying)
     }
@@ -8015,7 +8015,7 @@ object MusicPlayerEngine {
     get() {
       val internalSession = activeSessionState
       val internalTrack = internalSession?.currentTrack
-      val external = externalSystemMediaInfo?.takeUnless { isIgnoredPhoneOrCallSystemMediaInfo(it) }
+      val external = externalSystemMediaInfo?.takeUnless { isIgnoredExternalSystemMediaInfo(it) }
       val internalPalette = internalTrackPalette
       if (internalSession != null && !internalSession.isReleased && internalSession.isPlaying && internalTrack != null) {
         return SystemMediaPlayingInfo(
@@ -8539,6 +8539,71 @@ object MusicPlayerEngine {
     return false
   }
 
+  private val EMPTY_EXTERNAL_MEDIA_PLACEHOLDER_TITLES: Set<String> = setOf(
+    "external media",
+    "system media",
+    "external player",
+    "android media player",
+    "unknown",
+    "unknown track",
+    "untitled",
+    "not playing",
+    "nothing playing",
+  )
+
+  /**
+   * Returns `true` if the external media metadata represents an empty or placeholder session
+   * (no artist, no album, and a blank, generic placeholder, or app-name-only title such as an
+   * idle YouTube Music background session) that must never take over focus.
+   */
+  fun isEmptyExternalSystemMediaMetadata(
+    title: String?,
+    artist: String? = null,
+    album: String? = null,
+    sourcePackage: String? = null,
+    sourceAppName: String? = null,
+  ): Boolean {
+    val cleanArtist = artist?.trim().orEmpty()
+    val cleanAlbum = album?.trim().orEmpty()
+    if (cleanArtist.isNotEmpty() || cleanAlbum.isNotEmpty()) return false
+    val cleanTitle = title?.trim().orEmpty()
+    if (cleanTitle.isEmpty()) return true
+    val cleanAppName = sourceAppName?.trim().orEmpty()
+    val cleanPkg = sourcePackage?.trim().orEmpty()
+    if (cleanAppName.isNotEmpty() && cleanTitle.equals(cleanAppName, ignoreCase = true)) return true
+    if (cleanPkg.isNotEmpty() && cleanTitle.equals(cleanPkg, ignoreCase = true)) return true
+    return cleanTitle.lowercase(Locale.ROOT) in EMPTY_EXTERNAL_MEDIA_PLACEHOLDER_TITLES
+  }
+
+  /**
+   * Returns `true` if [info] represents an empty or placeholder external media session
+   * (e.g. an idle YouTube Music session with no track metadata) that must never take over focus.
+   */
+  fun isEmptyExternalSystemMediaInfo(
+    info: SystemMediaPlayingInfo?,
+  ): Boolean {
+    if (info == null || !info.isExternalApp) return false
+    return isEmptyExternalSystemMediaMetadata(
+      title = info.title,
+      artist = info.artist,
+      album = info.album,
+      sourcePackage = info.sourcePackage,
+      sourceAppName = info.sourceAppName,
+    )
+  }
+
+  /**
+   * Returns `true` if [info] should be ignored by the Music Player (either a phone/call/dialer
+   * session or an empty/placeholder external media session with no track metadata).
+   */
+  fun isIgnoredExternalSystemMediaInfo(
+    info: SystemMediaPlayingInfo?,
+    context: Context? = monitoredAppContext,
+  ): Boolean {
+    return isIgnoredPhoneOrCallSystemMediaInfo(info, context) ||
+      isEmptyExternalSystemMediaInfo(info)
+  }
+
   /**
    * Returns `true` if [info] represents a phone call or the Phone/Dialer portion of the Android
    * system media player that should be ignored by the Music Player.
@@ -8690,12 +8755,12 @@ object MusicPlayerEngine {
 
   /**
    * Updates the observable external system media player state (from another app's [MediaSession]
-   * or media notification), ignoring phone call / dialer sessions.
+   * or media notification), ignoring phone call / dialer and empty placeholder sessions.
    */
   fun updateExternalSystemMediaSession(info: SystemMediaPlayingInfo?) {
     externalMediaSetFromSystemSync = false
-    if (info != null && isIgnoredPhoneOrCallSystemMediaInfo(info)) {
-      if (isIgnoredPhoneOrCallSystemMediaInfo(externalSystemMediaInfo)) {
+    if (info != null && isIgnoredExternalSystemMediaInfo(info)) {
+      if (isIgnoredExternalSystemMediaInfo(externalSystemMediaInfo)) {
         externalSystemMediaInfo = null
         refreshAllWidgetsForMediaStateChange(monitoredAppContext)
       }
@@ -8871,24 +8936,16 @@ object MusicPlayerEngine {
       canSkipPrevious = canSkipPrevious,
       customActions = stabilizedCustomActions,
     )
-    if (isIgnoredPhoneOrCallSystemMediaInfo(info)) {
-      if (isIgnoredPhoneOrCallSystemMediaInfo(externalSystemMediaInfo)) {
+    if (isIgnoredExternalSystemMediaInfo(info)) {
+      if (isIgnoredExternalSystemMediaInfo(externalSystemMediaInfo)) {
         externalSystemMediaInfo = null
         refreshAllWidgetsForMediaStateChange(monitoredAppContext)
       }
       return info
     }
     if (info.isPlaying) {
-      val isPlaceholderSession = info.artist.isBlank() &&
-        info.album.isBlank() &&
-        (info.title.isBlank() || info.title.equals(info.sourceAppName, ignoreCase = true))
-      val shouldSuppressYield = fromSystemSync &&
-        isPlaceholderSession &&
-        isWithinInternalPauseAudioDrainGrace()
-      if (!shouldSuppressYield) {
-        activeSessionState?.takeIf { !it.isReleased && !it.isPlaying && it.hasSystemAudioFocus }
-          ?.yieldSystemAudioFocusToExternalPlayer()
-      }
+      activeSessionState?.takeIf { !it.isReleased && !it.isPlaying && it.hasSystemAudioFocus }
+        ?.yieldSystemAudioFocusToExternalPlayer()
     }
     externalMediaSetFromSystemSync = fromSystemSync
     val isWidgetRelevantStateSame = existing != null &&
@@ -9529,7 +9586,7 @@ object MusicPlayerEngine {
       if (senderPkg == context.packageName || isIgnoredPhoneOrCallPackage(context, senderPkg)) return
 
       val previous = (lastBroadcastMediaInfo ?: externalSystemMediaInfo)
-        ?.takeUnless { isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
+        ?.takeUnless { isIgnoredExternalSystemMediaInfo(it, context) }
       val title = extras.getString("track")
         ?: extras.getString("title")
         ?: extras.getString("trackName")
@@ -9549,6 +9606,13 @@ object MusicPlayerEngine {
           sourcePackage = senderPkg,
           sourceAppName = appLabel,
           context = context,
+        ) ||
+        isEmptyExternalSystemMediaMetadata(
+          title = title,
+          artist = artist,
+          album = album,
+          sourcePackage = senderPkg,
+          sourceAppName = appLabel,
         )
       ) {
         return
@@ -9671,8 +9735,7 @@ object MusicPlayerEngine {
 
   /**
    * Determines whether an external [MediaController] should be treated as actively playing.
-   * Idle/empty sessions (`STATE_NONE` or `null` with no track metadata) are never inferred as
-   * playing solely from a system audio stream flag.
+   * Empty sessions (no real track metadata) are never treated as playing and never take over focus.
    */
   internal fun resolveExternalControllerIsPlaying(
     playbackState: Int?,
@@ -9680,6 +9743,7 @@ object MusicPlayerEngine {
     hasOngoingNotification: Boolean,
     systemMusicStreamActive: Boolean,
   ): Boolean {
+    if (!hasTrackMetadata) return false
     if (isPlaybackStateActive(playbackState)) return true
     val explicitlyInactive =
       playbackState == PlaybackState.STATE_NONE ||
@@ -9687,7 +9751,6 @@ object MusicPlayerEngine {
         playbackState == PlaybackState.STATE_STOPPED ||
         playbackState == PlaybackState.STATE_ERROR
     if (explicitlyInactive) return false
-    if (playbackState == null && !hasTrackMetadata) return false
     return hasOngoingNotification || systemMusicStreamActive
   }
 
@@ -9854,12 +9917,12 @@ object MusicPlayerEngine {
   ) {
     try {
       val ownPkg = context.packageName
-      // Purge any phone/call session that may have been cached previously
-      if (isIgnoredPhoneOrCallSystemMediaInfo(externalSystemMediaInfo, context)) {
+      // Purge any phone/call or empty session that may have been cached previously
+      if (isIgnoredExternalSystemMediaInfo(externalSystemMediaInfo, context)) {
         externalSystemMediaInfo = null
         refreshAllWidgetsForMediaStateChange(context)
       }
-      if (isIgnoredPhoneOrCallSystemMediaInfo(lastBroadcastMediaInfo, context)) {
+      if (isIgnoredExternalSystemMediaInfo(lastBroadcastMediaInfo, context)) {
         lastBroadcastMediaInfo = null
       }
       val ignoredNotifPkgs = activeMediaNotifications.values
@@ -9879,9 +9942,45 @@ object MusicPlayerEngine {
         activeMediaNotifications.remove(pkg)
       }
 
+      fun controllerHasTrackMetadata(ctrl: MediaController): Boolean {
+        return try {
+          val m = ctrl.metadata
+          val d = m?.description
+          val n = activeMediaNotifications[ctrl.packageName]
+          val t = m?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ?: d?.title?.toString()
+            ?: n?.title
+            ?: ""
+          val a = m?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: m?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            ?: d?.subtitle?.toString()
+            ?: n?.artist
+            ?: ""
+          val alb = m?.getString(MediaMetadata.METADATA_KEY_ALBUM)
+            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION)
+            ?: d?.description?.toString()
+            ?: n?.album
+            ?: ""
+          val appLabel = resolveAppLabel(context, ctrl.packageName)
+          !isEmptyExternalSystemMediaMetadata(
+            title = t,
+            artist = a,
+            album = alb,
+            sourcePackage = ctrl.packageName,
+            sourceAppName = appLabel,
+          )
+        } catch (_: Throwable) {
+          false
+        }
+      }
+
       val externalControllers = controllers.orEmpty().filter {
         try {
-          it.packageName != ownPkg && !isIgnoredPhoneOrCallMediaController(context, it)
+          it.packageName != ownPkg &&
+            !isIgnoredPhoneOrCallMediaController(context, it) &&
+            controllerHasTrackMetadata(it)
         } catch (_: Throwable) {
           false
         }
@@ -9889,9 +9988,10 @@ object MusicPlayerEngine {
       val systemMusicStreamActive = isExternalAudioPlaybackActive(context)
 
       if (externalControllers.isEmpty()) {
-        // Check cached media notifications from ToolboxMediaListenerService
+        // Check cached media notifications from ToolboxMediaListenerService (ignoring empty sessions)
         val latestNotif = activeMediaNotifications.values
           .filter { notif ->
+            val notifAppLabel = resolveAppLabel(context, notif.packageName)
             notif.packageName != ownPkg &&
               !isIgnoredPhoneOrCallPackage(context, notif.packageName) &&
               !isIgnoredPhoneOrCallMediaMetadata(
@@ -9899,8 +9999,15 @@ object MusicPlayerEngine {
                 artist = notif.artist,
                 album = notif.album,
                 sourcePackage = notif.packageName,
-                sourceAppName = resolveAppLabel(context, notif.packageName),
+                sourceAppName = notifAppLabel,
                 context = context,
+              ) &&
+              !isEmptyExternalSystemMediaMetadata(
+                title = notif.title,
+                artist = notif.artist,
+                album = notif.album,
+                sourcePackage = notif.packageName,
+                sourceAppName = notifAppLabel,
               )
           }
           .maxByOrNull { (if (it.isOngoing) 1_000_000_000_000L else 0L) + it.postedAtMs }
@@ -9926,7 +10033,7 @@ object MusicPlayerEngine {
         }
 
         // Check standard Android music broadcast info
-        val broadcastInfo = lastBroadcastMediaInfo?.takeUnless { isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
+        val broadcastInfo = lastBroadcastMediaInfo?.takeUnless { isIgnoredExternalSystemMediaInfo(it, context) }
         if (broadcastInfo != null) {
           val nowElapsed = safeElapsedRealtimeMs()
           val recentlyBroadcast = lastBroadcastReceivedElapsedMs > 0L &&
@@ -9946,35 +10053,27 @@ object MusicPlayerEngine {
           return
         }
 
-        // Check active external AudioPlaybackConfiguration package
+        // Check active external AudioPlaybackConfiguration package — only update an existing
+        // non-empty track session; never fabricate an empty placeholder session.
         val activeExternalPkg = findActiveExternalPlaybackPackage(context)
         if (activeExternalPkg != null && !isIgnoredPhoneOrCallPackage(context, activeExternalPkg)) {
           val appLabel = resolveAppLabel(context, activeExternalPkg)
           if (!isIgnoredPhoneOrCallAppName(appLabel)) {
-            val existing = externalSystemMediaInfo
+            val existing = externalSystemMediaInfo?.takeUnless { isIgnoredExternalSystemMediaInfo(it, context) }
             if (existing != null && existing.sourcePackage == activeExternalPkg) {
               externalMediaSetFromSystemSync = true
               if (!existing.isPlaying) {
                 externalSystemMediaInfo = existing.copy(isPlaying = true)
                 refreshAllWidgetsForMediaStateChange(context)
               }
-            } else {
-              val iconBmp = loadAppIconBitmap(context, activeExternalPkg)
-              applyExternalSystemMediaMetadata(
-                title = appLabel.ifBlank { "System Media" },
-                sourcePackage = activeExternalPkg,
-                sourceAppName = appLabel,
-                isPlaying = true,
-                artworkBitmap = iconBmp,
-                fromSystemSync = true,
-              )
+              return
             }
-            return
           }
         }
 
         // Fallback when the user explicitly launched a preferred external music app from Toolbox
-        // and system audio playback is active (e.g., before Notification Access is granted)
+        // and system audio playback is active — only resume an existing non-empty track session;
+        // never fabricate an empty placeholder session.
         val launchedApp = lastLaunchedPreferredMusicApp
         if (
           systemMusicStreamActive &&
@@ -9983,10 +10082,7 @@ object MusicPlayerEngine {
           !isIgnoredPhoneOrCallAppName(launchedApp.label)
         ) {
           val fallbackPkg = launchedApp.packageName.trim()
-          val fallbackLabel = launchedApp.label.ifBlank {
-            resolveAppLabel(context, fallbackPkg).ifBlank { "Android Media Player" }
-          }
-          val existing = externalSystemMediaInfo
+          val existing = externalSystemMediaInfo?.takeUnless { isIgnoredExternalSystemMediaInfo(it, context) }
           if (existing != null && existing.isExternalApp && (fallbackPkg.isBlank() || existing.sourcePackage == fallbackPkg)) {
             externalMediaSetFromSystemSync = true
             if (!existing.isPlaying) {
@@ -9996,20 +10092,8 @@ object MusicPlayerEngine {
               )
               refreshAllWidgetsForMediaStateChange(context)
             }
-          } else {
-            val iconBmp = loadAppIconBitmap(context, fallbackPkg)
-            val accentRgb = launchedApp.accentRgb.takeIf { it != 0 }
-            applyExternalSystemMediaMetadata(
-              title = fallbackLabel,
-              sourcePackage = fallbackPkg,
-              sourceAppName = fallbackLabel,
-              isPlaying = true,
-              artworkBitmap = iconBmp,
-              notificationColorRgb = accentRgb,
-              fromSystemSync = true,
-            )
+            return
           }
-          return
         }
 
         if ((activeExternalMediaController != null || externalMediaSetFromSystemSync) && externalSystemMediaInfo != null) {
@@ -10019,33 +10103,6 @@ object MusicPlayerEngine {
           refreshAllWidgetsForMediaStateChange(context)
         }
         return
-      }
-
-      fun controllerHasTrackMetadata(ctrl: MediaController): Boolean {
-        return try {
-          val m = ctrl.metadata
-          val d = m?.description
-          val n = activeMediaNotifications[ctrl.packageName]
-          val t = m?.getString(MediaMetadata.METADATA_KEY_TITLE)
-            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-            ?: d?.title?.toString()
-            ?: n?.title
-            ?: ""
-          val a = m?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: m?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-            ?: d?.subtitle?.toString()
-            ?: n?.artist
-            ?: ""
-          val alb = m?.getString(MediaMetadata.METADATA_KEY_ALBUM)
-            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION)
-            ?: d?.description?.toString()
-            ?: n?.album
-            ?: ""
-          t.isNotBlank() || a.isNotBlank() || alb.isNotBlank()
-        } catch (_: Throwable) {
-          false
-        }
       }
 
       fun isControllerPlaying(ctrl: MediaController): Boolean {
@@ -11032,7 +11089,7 @@ object MusicPlayerEngine {
    */
   fun resolveExternalSystemMediaPackage(context: Context? = monitoredAppContext): String {
     val ownPkg = context?.packageName.orEmpty()
-    val info = externalSystemMediaInfo?.takeUnless { isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
+    val info = externalSystemMediaInfo?.takeUnless { isIgnoredExternalSystemMediaInfo(it, context) }
     val fromInfoPkg = info?.sourcePackage?.trim().orEmpty()
     if (fromInfoPkg.isNotEmpty() && fromInfoPkg != ownPkg && !isIgnoredPhoneOrCallPackage(context, fromInfoPkg)) {
       return fromInfoPkg

@@ -365,7 +365,7 @@ object MusicPlayerWidgets {
         } catch (_: Throwable) {}
       }
       MusicPlayerEngine.externalSystemMediaInfo
-        ?.takeUnless { MusicPlayerEngine.isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
+        ?.takeUnless { MusicPlayerEngine.isIgnoredExternalSystemMediaInfo(it, context) }
     },
     decodeArtwork: Boolean = true,
   ): MusicPlayerWidgetState {
@@ -2194,7 +2194,7 @@ object MusicPlayerWidgets {
       } catch (_: Throwable) {}
     }
     val external = MusicPlayerEngine.externalSystemMediaInfo
-      ?.takeUnless { MusicPlayerEngine.isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
+      ?.takeUnless { MusicPlayerEngine.isIgnoredExternalSystemMediaInfo(it, context) }
 
     if (
       !forceInternalSession &&

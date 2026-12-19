@@ -986,7 +986,7 @@ fun MusicPlayerScreen(
 
   val isInternalActiveMedia = session.isActiveSystemMediaPlayer
   val externalSystemMedia = MusicPlayerEngine.externalSystemMediaInfo
-    ?.takeUnless { MusicPlayerEngine.isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
+    ?.takeUnless { MusicPlayerEngine.isIgnoredExternalSystemMediaInfo(it, context) }
   var isControllingExternalMedia by remember {
     mutableStateOf(
       !isInternalActiveMedia &&

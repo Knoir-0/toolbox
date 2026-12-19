@@ -4034,10 +4034,18 @@ class MusicPlayerEngineTest {
           systemMusicStreamActive = true,
         )
       )
-      assertTrue(
+      assertFalse(
         MusicPlayerEngine.resolveExternalControllerIsPlaying(
           playbackState = android.media.session.PlaybackState.STATE_PLAYING,
           hasTrackMetadata = false,
+          hasOngoingNotification = false,
+          systemMusicStreamActive = false,
+        )
+      )
+      assertTrue(
+        MusicPlayerEngine.resolveExternalControllerIsPlaying(
+          playbackState = android.media.session.PlaybackState.STATE_PLAYING,
+          hasTrackMetadata = true,
           hasOngoingNotification = false,
           systemMusicStreamActive = false,
         )
@@ -4063,8 +4071,10 @@ class MusicPlayerEngineTest {
         )
       )
 
-      // 3. A placeholder system-sync update (e.g. "YouTube Music" with no track/artist/album) during
-      //    the pause drain grace window must NOT steal Toolbox's audio focus or take over activeSystemMediaInfo.
+      // 3. An empty/placeholder external session (e.g. "YouTube Music" or blank title with no
+      //    artist/album) must NEVER steal Toolbox's audio focus or populate externalSystemMediaInfo,
+      //    whether inside or outside the pause drain grace window.
+      MusicPlayerEngine.clearInternalPlaybackPaused()
       MusicPlayerEngine.applyExternalSystemMediaMetadata(
         title = "YouTube Music",
         artist = "",
@@ -4076,6 +4086,37 @@ class MusicPlayerEngineTest {
       )
       assertTrue(session.hasSystemAudioFocus)
       assertTrue(session.isActiveSystemMediaPlayer)
+      assertNull(MusicPlayerEngine.externalSystemMediaInfo)
+      assertEquals(false, MusicPlayerEngine.activeSystemMediaInfo?.isExternalApp)
+
+      MusicPlayerEngine.applyExternalSystemMediaMetadata(
+        title = "",
+        artist = "",
+        album = "",
+        sourcePackage = "com.google.android.apps.youtube.music",
+        sourceAppName = "YouTube Music",
+        isPlaying = true,
+        fromSystemSync = true,
+      )
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+      assertNull(MusicPlayerEngine.externalSystemMediaInfo)
+
+      MusicPlayerEngine.updateExternalSystemMediaSession(
+        SystemMediaPlayingInfo(
+          title = "YouTube Music",
+          artist = "",
+          album = "",
+          sourcePackage = "com.google.android.apps.youtube.music",
+          sourceAppName = "YouTube Music",
+          isExternalApp = true,
+          isPlaying = true,
+          palette = MusicPlayerEngine.defaultFallbackPalette,
+        )
+      )
+      assertTrue(session.hasSystemAudioFocus)
+      assertTrue(session.isActiveSystemMediaPlayer)
+      assertNull(MusicPlayerEngine.externalSystemMediaInfo)
 
       // 4. A real external track with metadata DOES legitimately take over when Toolbox is paused.
       MusicPlayerEngine.applyExternalSystemMediaMetadata(
@@ -4090,6 +4131,18 @@ class MusicPlayerEngineTest {
       assertFalse(session.hasSystemAudioFocus)
       assertFalse(session.isActiveSystemMediaPlayer)
       assertEquals("Real Song", MusicPlayerEngine.activeSystemMediaInfo?.title)
+
+      // 4b. A subsequent empty session from another app must not overwrite a real active external session.
+      MusicPlayerEngine.applyExternalSystemMediaMetadata(
+        title = "YouTube Music",
+        artist = "",
+        album = "",
+        sourcePackage = "com.google.android.apps.youtube.music",
+        sourceAppName = "YouTube Music",
+        isPlaying = true,
+        fromSystemSync = true,
+      )
+      assertEquals("Real Song", MusicPlayerEngine.externalSystemMediaInfo?.title)
 
       // 5. Resuming Toolbox clears the pause drain grace timestamp and reclaims ownership
       session.setPlayingState(true)

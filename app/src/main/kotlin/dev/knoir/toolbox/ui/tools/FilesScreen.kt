@@ -359,9 +359,11 @@ fun FilesScreen(
   }
 
   val legacyPermissionLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestPermission()
-  ) { isGranted ->
-    systemHasPermission = isGranted
+    contract = ActivityResultContracts.RequestMultiplePermissions()
+  ) { results ->
+    systemHasPermission =
+      (results.values.isNotEmpty() && results.values.all { it }) ||
+        FileManagerEngine.hasStoragePermission(context)
     storageRevision++
   }
 
@@ -400,7 +402,12 @@ fun FilesScreen(
         }
       }
     } else {
-      legacyPermissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+      legacyPermissionLauncher.launch(
+        arrayOf(
+          android.Manifest.permission.READ_EXTERNAL_STORAGE,
+          android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        )
+      )
     }
   }
 

@@ -4,11 +4,14 @@ import dev.knoir.toolbox.ui.theme.toolboxScreenBackground
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -387,31 +390,59 @@ fun DocumentViewerScreen(
             overwriteOriginal &&
               DocumentViewerEngine.isPdfFile(srcFile) &&
               srcFile.parentFile?.canWrite() == true
-          val targetFile =
+          val (targetFile, usedAppFallbackDir) =
             if (canOverwriteAsPdf) {
-              srcFile
+              srcFile to false
             } else {
-              val baseDir =
+              val writablePublicDir =
                 srcFile.parentFile?.takeIf { it.exists() && it.canWrite() }
                   ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    ?.takeIf { it.exists() || it.mkdirs() }
+                    ?.takeIf { (it.exists() || it.mkdirs()) && it.canWrite() }
+              val fallbackDir =
+                context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
+                  ?.apply { mkdirs() }
                   ?: context.filesDir
+              val baseDir = writablePublicDir ?: fallbackDir
               val cleanName =
                 if (outputFileName.lowercase().endsWith(".pdf")) {
                   outputFileName
                 } else {
                   "$outputFileName.pdf"
                 }
-              File(baseDir, cleanName)
+              File(baseDir, cleanName) to (writablePublicDir == null)
             }
 
           val result =
             withContext(Dispatchers.IO) {
-              DocumentViewerEngine.saveEditedDocumentAsPdf(
+              val saveResult = DocumentViewerEngine.saveEditedDocumentAsPdf(
                 sourceFile = srcFile,
                 outputFile = targetFile,
                 pageEdits = editHistory.currentEdits,
               )
+              if (saveResult.isSuccess && usedAppFallbackDir && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val savedFile = saveResult.getOrNull()
+                if (savedFile != null && savedFile.exists()) {
+                  runCatching {
+                    val values = ContentValues().apply {
+                      put(MediaStore.Downloads.DISPLAY_NAME, savedFile.name)
+                      put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                      put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                      put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val resolver = context.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                      resolver.openOutputStream(uri)?.use { out ->
+                        savedFile.inputStream().use { input -> input.copyTo(out) }
+                      }
+                      values.clear()
+                      values.put(MediaStore.Downloads.IS_PENDING, 0)
+                      resolver.update(uri, values, null, null)
+                    }
+                  }
+                }
+              }
+              saveResult
             }
           isSavingDocument = false
           showSaveDialog = false

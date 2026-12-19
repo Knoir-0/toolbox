@@ -1359,10 +1359,15 @@ object FileManagerEngine {
       if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
         android.os.Environment.isExternalStorageManager()
       } else {
-        androidx.core.content.ContextCompat.checkSelfPermission(
+        val hasRead = androidx.core.content.ContextCompat.checkSelfPermission(
           context,
           android.Manifest.permission.READ_EXTERNAL_STORAGE,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hasWrite = androidx.core.content.ContextCompat.checkSelfPermission(
+          context,
+          android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        hasRead && hasWrite
       }
     } catch (_: Throwable) {
       true

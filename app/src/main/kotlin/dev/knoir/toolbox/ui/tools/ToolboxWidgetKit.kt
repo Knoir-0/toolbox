@@ -313,7 +313,7 @@ object ToolboxWidgetKit {
       }
     }
     val externalMedia = MusicPlayerEngine.externalSystemMediaInfo
-      ?.takeUnless { MusicPlayerEngine.isIgnoredPhoneOrCallSystemMediaInfo(it, context) }
+      ?.takeUnless { MusicPlayerEngine.isIgnoredExternalSystemMediaInfo(it, context) }
     val isMusicPlaying = MusicPlayerEngine.isMusicPlayingOverride
       ?: (internalActive || (externalMedia?.isPlaying == true))
     val musicPalette = when {

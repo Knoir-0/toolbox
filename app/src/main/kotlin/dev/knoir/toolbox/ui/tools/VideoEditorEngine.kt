@@ -1771,7 +1771,7 @@ object VideoEditorEngine {
   fun getDefaultExportDirectory(context: Context): File {
     val root = FileManagerEngine.getUserRootDirectory()
     val moviesDir = File(root, DEFAULT_VIDEO_EXPORT_SUBFOLDER)
-    if (moviesDir.exists() || moviesDir.mkdirs() || root.canWrite()) {
+    if ((moviesDir.exists() || moviesDir.mkdirs()) && moviesDir.canWrite()) {
       return moviesDir
     }
     val extMovies = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir

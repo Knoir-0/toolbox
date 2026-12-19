@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Environment
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -215,16 +216,23 @@ fun ArchiveScreen(
   val isInspection = LocalInspectionMode.current
   val coroutineScope = rememberCoroutineScope()
 
-  val defaultBrowseDir = remember(initialDirectory, initialFile, isInspection) {
-    initialDirectory
-      ?: initialFile?.parentFile
-      ?: if (isInspection) {
-        File("/storage/emulated/0/Download")
-      } else {
-        val root = FileManagerEngine.getUserRootDirectory()
-        val download = File(root, "Download")
-        if (download.exists() && download.isDirectory) download else root
+  val defaultBrowseDir = remember(initialDirectory, initialFile, isInspection, context) {
+    val preferred = initialDirectory?.takeIf { it.exists() && it.isDirectory && it.canWrite() }
+      ?: initialFile?.parentFile?.takeIf { it.exists() && it.isDirectory && it.canWrite() }
+    preferred ?: if (isInspection) {
+      File("/storage/emulated/0/Download")
+    } else {
+      val root = FileManagerEngine.getUserRootDirectory()
+      val download = File(root, "Download")
+      when {
+        download.exists() && download.isDirectory && download.canWrite() -> download
+        root.exists() && root.isDirectory && root.canWrite() -> root
+        else -> File(
+          context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+          "Archives",
+        ).apply { mkdirs() }
       }
+    }
   }
 
   var activeArchiveFile by remember(initialFile?.absolutePath) {
@@ -675,7 +683,8 @@ fun ArchiveScreen(
       )
     } else if (showCreateZipDialog) {
       CreateZipArchiveFullScreenView(
-        initialDirectory = activeArchiveFile?.parentFile ?: defaultBrowseDir,
+        initialDirectory = activeArchiveFile?.parentFile?.takeIf { it.exists() && it.isDirectory && it.canWrite() }
+          ?: defaultBrowseDir,
         initialSelectedFiles = preselectedFilesForZip,
         onDismiss = {
           showCreateZipDialog = false
@@ -3162,13 +3171,21 @@ private fun ExtractArchiveDialog(
   onDismiss: () -> Unit,
   onConfirmExtract: (destinationDir: File, preserveStructure: Boolean, overwriteExisting: Boolean) -> Unit,
 ) {
+  val context = LocalContext.current
   val rootDir = remember { FileManagerEngine.getUserRootDirectory() }
+  val appArchivesDir = remember(context) {
+    File(
+      context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+      "Archives",
+    ).apply { mkdirs() }
+  }
   var selectedBaseDir by remember {
     mutableStateOf(
-      if (initialDestinationDir.exists() && initialDestinationDir.isDirectory) {
-        initialDestinationDir
-      } else {
-        rootDir
+      when {
+        initialDestinationDir.exists() && initialDestinationDir.isDirectory && initialDestinationDir.canWrite() ->
+          initialDestinationDir
+        rootDir.exists() && rootDir.isDirectory && rootDir.canWrite() -> rootDir
+        else -> appArchivesDir
       }
     )
   }
@@ -3177,12 +3194,25 @@ private fun ExtractArchiveDialog(
   var preserveStructure by rememberSaveable { mutableStateOf(true) }
   var overwriteExisting by rememberSaveable { mutableStateOf(true) }
 
-  val quickFolders = remember(rootDir, initialDestinationDir) {
+  val quickFolders = remember(rootDir, initialDestinationDir, appArchivesDir) {
+    val downloadDir = File(rootDir, "Download")
+    val documentsDir = File(rootDir, "Documents")
     buildList {
-      add("Archive Folder" to initialDestinationDir)
-      add("Download" to File(rootDir, "Download"))
-      add("Documents" to File(rootDir, "Documents"))
-      add("Storage" to rootDir)
+      if (initialDestinationDir.exists() && initialDestinationDir.isDirectory && initialDestinationDir.canWrite()) {
+        add("Archive Folder" to initialDestinationDir)
+      }
+      if (downloadDir.exists() && downloadDir.isDirectory && downloadDir.canWrite()) {
+        add("Download" to downloadDir)
+      }
+      if (documentsDir.exists() && documentsDir.isDirectory && documentsDir.canWrite()) {
+        add("Documents" to documentsDir)
+      }
+      if (rootDir.exists() && rootDir.isDirectory && rootDir.canWrite()) {
+        add("Storage" to rootDir)
+      }
+      if (isEmpty() || !rootDir.canWrite()) {
+        add("App Archives" to appArchivesDir)
+      }
     }.distinctBy { it.second.absolutePath }
   }
 

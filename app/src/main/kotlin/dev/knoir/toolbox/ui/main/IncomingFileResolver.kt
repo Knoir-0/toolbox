@@ -105,7 +105,7 @@ fun resolveIncomingIntentFile(
   if (rawExtra != null) {
     val extraFile = File(rawExtra)
     if (isProtectedAppPrivateFile(extraFile, appDataDirs)) return null
-    if (extraFile.exists()) return extraFile
+    if (extraFile.exists() && extraFile.canRead()) return extraFile
   }
 
   val uri = parseIncomingExternalUri(intent) ?: return null
@@ -115,7 +115,7 @@ fun resolveIncomingIntentFile(
       if (!path.isNullOrBlank()) {
         val f = File(path)
         if (isProtectedAppPrivateFile(f, appDataDirs)) return null
-        if (f.exists()) return f
+        if (f.exists() && f.canRead()) return f
       }
     }
     val expectedProviderAuthority = try {
@@ -127,11 +127,11 @@ fun resolveIncomingIntentFile(
       val providerFile = dev.knoir.toolbox.ui.tools.ToolboxFileProvider.resolveFileFromUri(context, uri)
         ?: return null
       if (isProtectedAppPrivateFile(providerFile, appDataDirs)) return null
-      if (providerFile.exists()) return providerFile
+      if (providerFile.exists() && providerFile.canRead()) return providerFile
     } else {
       dev.knoir.toolbox.ui.tools.ToolboxFileProvider.resolveFileFromUri(context, uri)?.let { providerFile ->
         if (isProtectedAppPrivateFile(providerFile, appDataDirs)) return null
-        if (providerFile.exists()) return providerFile
+        if (providerFile.exists() && providerFile.canRead()) return providerFile
       }
     }
     if (android.provider.DocumentsContract.isDocumentUri(context, uri) &&
@@ -151,7 +151,7 @@ fun resolveIncomingIntentFile(
       }
       if (candidate != null) {
         if (isProtectedAppPrivateFile(candidate, appDataDirs)) return null
-        if (candidate.exists()) return candidate
+        if (candidate.exists() && candidate.canRead()) return candidate
       }
     }
   } catch (_: Throwable) {}

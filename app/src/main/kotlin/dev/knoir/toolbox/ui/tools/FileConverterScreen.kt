@@ -1185,7 +1185,7 @@ internal fun resolveRealFileFromUri(context: Context, uri: Uri): File? {
     }
 
     ToolboxFileProvider.resolveFileFromUri(context, uri)?.let { providerFile ->
-      if (providerFile.exists() && providerFile.isFile) return providerFile
+      if (providerFile.exists() && providerFile.isFile && providerFile.canRead()) return providerFile
     }
 
     val contentResolver = context.contentResolver
@@ -1201,16 +1201,16 @@ internal fun resolveRealFileFromUri(context: Context, uri: Uri): File? {
           val rel = split.getOrNull(1).orEmpty()
           if ("primary".equals(type, ignoreCase = true)) {
             val candidate = File(rootDir, rel)
-            if (candidate.exists() && candidate.isFile) return candidate
+            if (candidate.exists() && candidate.isFile && candidate.canRead()) return candidate
           } else if (type.isNotEmpty()) {
             val secondary = File("/storage/$type", rel)
-            if (secondary.exists() && secondary.isFile) return secondary
+            if (secondary.exists() && secondary.isFile && secondary.canRead()) return secondary
           }
         }
         "com.android.providers.downloads.documents" -> {
           if (docId.startsWith("raw:")) {
             val rawFile = File(docId.removePrefix("raw:"))
-            if (rawFile.exists() && rawFile.isFile) return rawFile
+            if (rawFile.exists() && rawFile.isFile && rawFile.canRead()) return rawFile
           }
           val idLong = docId.removePrefix("msf:").toLongOrNull()
           if (idLong != null) {
@@ -1235,7 +1235,7 @@ internal fun resolveRealFileFromUri(context: Context, uri: Uri): File? {
                       val dataPath = c.getString(idx)
                       if (!dataPath.isNullOrBlank()) {
                         val f = File(dataPath)
-                        if (f.exists() && f.isFile) return f
+                        if (f.exists() && f.isFile && f.canRead()) return f
                       }
                     }
                   }
@@ -1286,7 +1286,7 @@ internal fun resolveRealFileFromUri(context: Context, uri: Uri): File? {
                   val dataPath = c.getString(dataIdx)
                   if (!dataPath.isNullOrBlank()) {
                     val f = File(dataPath)
-                    if (f.exists() && f.isFile) return f
+                    if (f.exists() && f.isFile && f.canRead()) return f
                   }
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1296,7 +1296,7 @@ internal fun resolveRealFileFromUri(context: Context, uri: Uri): File? {
                   val dispName = if (nameIdx >= 0) c.getString(nameIdx) else null
                   if (!relPath.isNullOrBlank() && !dispName.isNullOrBlank()) {
                     val f = File(File(rootDir, relPath), dispName)
-                    if (f.exists() && f.isFile) return f
+                    if (f.exists() && f.isFile && f.canRead()) return f
                   }
                 }
               }
@@ -1330,7 +1330,7 @@ internal fun resolveRealFileFromUri(context: Context, uri: Uri): File? {
             val dataPath = c.getString(dataIdx)
             if (!dataPath.isNullOrBlank()) {
               val f = File(dataPath)
-              if (f.exists() && f.isFile) return f
+              if (f.exists() && f.isFile && f.canRead()) return f
             }
           }
           val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -1343,7 +1343,7 @@ internal fun resolveRealFileFromUri(context: Context, uri: Uri): File? {
             val dispName = displayName
             if (!relPath.isNullOrBlank() && !dispName.isNullOrBlank()) {
               val f = File(File(rootDir, relPath), dispName)
-              if (f.exists() && f.isFile) return f
+              if (f.exists() && f.isFile && f.canRead()) return f
             }
           }
         }
@@ -1355,12 +1355,12 @@ internal fun resolveRealFileFromUri(context: Context, uri: Uri): File? {
     if (rawPath.contains("/storage/emulated/0/")) {
       val sub = rawPath.substringAfter("/storage/emulated/0/")
       val candidate = File(rootDir, sub)
-      if (candidate.exists() && candidate.isFile) return candidate
+      if (candidate.exists() && candidate.isFile && candidate.canRead()) return candidate
     }
     if (rawPath.contains("primary:")) {
       val sub = rawPath.substringAfter("primary:")
       val candidate = File(rootDir, sub)
-      if (candidate.exists() && candidate.isFile) return candidate
+      if (candidate.exists() && candidate.isFile && candidate.canRead()) return candidate
     }
 
     // 4. If we at least got a displayName, check common user directories for an exact match

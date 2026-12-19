@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Environment
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -199,11 +200,15 @@ internal fun CreateZipArchiveFullScreenView(
   val haptic = LocalHapticFeedback.current
   val coroutineScope = rememberCoroutineScope()
   val rootDir = remember { FileManagerEngine.getUserRootDirectory() }
-  val outputDir = remember(initialDirectory) {
-    if (initialDirectory.exists() && initialDirectory.isDirectory) {
-      initialDirectory
-    } else {
-      rootDir
+  val outputDir = remember(initialDirectory, context) {
+    when {
+      initialDirectory.exists() && initialDirectory.isDirectory && initialDirectory.canWrite() ->
+        initialDirectory
+      rootDir.exists() && rootDir.isDirectory && rootDir.canWrite() -> rootDir
+      else -> File(
+        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+        "Archives",
+      ).apply { mkdirs() }
     }
   }
   var selectedFiles by remember {
