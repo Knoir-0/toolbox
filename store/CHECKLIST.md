@@ -20,18 +20,12 @@ Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both th
   - Implemented zero-dependency pure-Kotlin Wireless ADB under `dev.knoir.toolbox.adb` (`AdbKeyManager`, `AdbSpake2`, `AdbPairingClient`, `AdbTransport`) using platform `SSLSockets.exportKeyingMaterial` (Android 12+), BoringSSL-compatible SPAKE2 over Ed25519 + AES-128-GCM, `STLS`/legacy `AUTH` handshake, `shell,v2` execution, and built-in `adb` CLI commands in `TerminalController` (retaining existing `NsdManager` mDNS discovery).
   - Deleted `app/src/main/jniLibs/arm64-v8a/libadb.so` (4.9 MB, 4 KB aligned).
   - Switched `jniLibs { useLegacyPackaging = false }` in `app/build.gradle.kts`.
-- [ ] **Disable AGP's encrypted Google `DEPENDENCY_INFO_BLOCK`**
-  - Add to `android { ... }` in `app/build.gradle.kts` (required by F-Droid; zero downside on Play Store):
-    ```kotlin
-    dependenciesInfo {
-      includeInApk = false
-      includeInBundle = false
-    }
-    ```
-- [ ] **Remove `USE_EXACT_ALARM` from `AndroidManifest.xml`**
-  - Strictly restricted by Google Play to Alarm Clock and Calendar apps. `SCHEDULE_EXACT_ALARM` is already declared and handles To Do & Calendar reminders cleanly on both stores.
-- [ ] **Make `StripUnusedMaterialIconsTask` 100% deterministic**
-  - Already pins zip entry timestamps (`347155260000L`) in `app/build.gradle.kts`; sort zip entries by name before writing so builds are byte-identical for F-Droid Reproducible Builds.
+- [x] **Disable AGP's encrypted Google `DEPENDENCY_INFO_BLOCK`**
+  - Added `dependenciesInfo { includeInApk = false; includeInBundle = false }` inside `android { ... }` in `app/build.gradle.kts` (required by F-Droid; zero downside on Play Store).
+- [x] **Remove `USE_EXACT_ALARM` from `AndroidManifest.xml`**
+  - Removed `android.permission.USE_EXACT_ALARM` from `app/src/main/AndroidManifest.xml` and `AppPermission.SCHEDULE_EXACT_ALARM.manifestPermissions` in `AppPermissionsAndErrorLogs.kt`. `SCHEDULE_EXACT_ALARM` handles To Do & Calendar reminders cleanly on both stores.
+- [x] **Make `StripUnusedMaterialIconsTask` 100% deterministic**
+  - Sorted filtered zip entries by `entry.name` and pinned timestamps with timezone-independent `LocalDateTime.of(1981, 1, 1, 0, 1)` (`ZipEntry.timeLocal`) in `app/build.gradle.kts`; verified identical SHA-256 across `TZ=UTC` and `TZ=America/Chicago`.
 - [ ] **Audit remaining native/ML dependencies for FOSS, licensing & 16 KB alignment**
   - Run `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` to confirm zero `com.google.android.gms` or proprietary transitive dependencies (especially from `com.google.mediapipe:tasks-vision:1.2.3`).
   - Confirm `ffmpeg-kit-16kb` (6.1.1) and `whisper-android` (1.0.0) licenses are GPL v3.0 compatible and accepted by `fdroid scanner`.

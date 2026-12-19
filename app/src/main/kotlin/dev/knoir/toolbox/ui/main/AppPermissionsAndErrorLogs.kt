@@ -148,10 +148,7 @@ enum class AppPermission(
   SCHEDULE_EXACT_ALARM(
     title = "Exact Alarms",
     manifestPermission = "android.permission.SCHEDULE_EXACT_ALARM",
-    manifestPermissions = listOf(
-      "android.permission.SCHEDULE_EXACT_ALARM",
-      "android.permission.USE_EXACT_ALARM",
-    ),
+    manifestPermissions = listOf("android.permission.SCHEDULE_EXACT_ALARM"),
     description = "Schedule exact-time reminders for tasks and calendar events",
     toolsUsingPermission = listOf(
       Tool.TODO_LIST,

@@ -1,4 +1,5 @@
 import org.gradle.process.CommandLineArgumentProvider
+import java.time.LocalDateTime
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -53,6 +54,11 @@ android {
 
   androidResources {
     noCompress += "tflite"
+  }
+
+  dependenciesInfo {
+    includeInApk = false
+    includeInBundle = false
   }
 
   packaging {
@@ -121,19 +127,20 @@ abstract class StripUnusedMaterialIconsTask : DefaultTask() {
     outFile.parentFile.mkdirs()
 
     fun copyFilteredClasses(classesInputZip: ZipFile, zos: ZipOutputStream) {
-      val entries = classesInputZip.entries()
-      while (entries.hasMoreElements()) {
-        val entry = entries.nextElement()
-        val name = entry.name
-        val keep = !name.endsWith("Kt.class") || name in usedClasses
-        if (keep && !entry.isDirectory) {
-          val newEntry = ZipEntry(name)
-          newEntry.time = 347155260000L
+      val deterministicTime = LocalDateTime.of(1981, 1, 1, 0, 1)
+      classesInputZip.entries()
+        .asSequence()
+        .filter { entry ->
+          !entry.isDirectory && (!entry.name.endsWith("Kt.class") || entry.name in usedClasses)
+        }
+        .sortedBy { it.name }
+        .forEach { entry ->
+          val newEntry = ZipEntry(entry.name)
+          newEntry.timeLocal = deterministicTime
           zos.putNextEntry(newEntry)
           classesInputZip.getInputStream(entry).use { it.copyTo(zos) }
           zos.closeEntry()
         }
-      }
     }
 
     ZipOutputStream(outFile.outputStream().buffered()).use { zos ->
@@ -214,7 +221,7 @@ dependencies {
   // ZXing (QR Code Reader & Barcode Scanner)
   implementation(libs.zxing.core)
 
-  // Google ML Kit Text Recognition v2 (On-device OCR for Document / Note Scanner & Gallery Search)
+  // ONNX Runtime Android (On-device FOSS PaddleOCR PP-OCRv5 for Document / Note Scanner, Viewer & Gallery Search)
   implementation(libs.onnxruntime.android)
   // MediaPipe Tasks Vision (On-device EfficientDet-Lite2 Object Detection & EfficientNet-Lite2 Image Classification)
   implementation(libs.mediapipe.tasks.vision)
