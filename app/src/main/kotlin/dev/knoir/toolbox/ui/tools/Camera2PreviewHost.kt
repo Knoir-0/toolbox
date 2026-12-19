@@ -282,6 +282,7 @@ internal fun HardwareCamera2Preview(
   onVideoControllerReady: (CameraHardwareVideoController?) -> Unit = {},
   onStillControllerReady: (CameraHardwareStillController?) -> Unit = {},
   onNightTelemetryUpdated: (CameraNightTelemetry) -> Unit = {},
+  onHardwareAfStatusChanged: (CameraHardwareAfStatus) -> Unit = {},
   onPreviewFrameUpdated: (() -> Unit)? = null,
   latestAnalysisBitmapRef: java.util.concurrent.atomic.AtomicReference<Bitmap?>? = null,
   modifier: Modifier = Modifier,
@@ -293,6 +294,7 @@ internal fun HardwareCamera2Preview(
   val currentOnVideoControllerReady by rememberUpdatedState(onVideoControllerReady)
   val currentOnStillControllerReady by rememberUpdatedState(onStillControllerReady)
   val currentOnNightTelemetryUpdated by rememberUpdatedState(onNightTelemetryUpdated)
+  val currentOnHardwareAfStatusChanged by rememberUpdatedState(onHardwareAfStatusChanged)
   val currentOnPreviewFrameUpdated by rememberUpdatedState(onPreviewFrameUpdated)
   val currentZoomLevel by rememberUpdatedState(zoomLevel)
   val currentMinZoom by rememberUpdatedState(minZoom)
@@ -314,7 +316,11 @@ internal fun HardwareCamera2Preview(
   var lastAppliedManualOverride by remember { mutableStateOf(false) }
   var lastAppliedAfTarget by remember { mutableStateOf<CameraSmartFocusTarget?>(null) }
   var lastAppliedAfUptimeMs by remember { mutableLongStateOf(0L) }
+  var lastAppliedAfMode by remember { mutableStateOf<Int?>(null) }
+  var lastAppliedAfMeteringRect by remember { mutableStateOf<MeteringRectangle?>(null) }
   var lastAppliedControlSignature by remember { mutableStateOf<List<Any?>?>(null) }
+  val hardwareAfStatusRef = remember { java.util.concurrent.atomic.AtomicReference(CameraHardwareAfStatus()) }
+  val lastFastMotionUptimeMsRef = remember { java.util.concurrent.atomic.AtomicLong(0L) }
   var surfaceReadyTrigger by remember { mutableIntStateOf(0) }
   var isLifecycleResumed by remember {
     mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -431,6 +437,58 @@ internal fun HardwareCamera2Preview(
     }
   }
 
+  // Lightweight IMU motion gate: tracks fast camera panning via gyroscope (or linear acceleration fallback)
+  // so continuous Smart AF defers hardware region pushes while the phone is moving quickly.
+  DisposableEffect(context, isLifecycleResumed) {
+    if (!isLifecycleResumed) {
+      return@DisposableEffect onDispose {}
+    }
+    val sensorManager = try {
+      context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    } catch (_: Throwable) {
+      null
+    }
+    val gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    val accelSensor = if (gyroSensor == null) {
+      sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+    } else {
+      null
+    }
+    val motionSensor = gyroSensor ?: accelSensor
+    if (sensorManager == null || motionSensor == null) {
+      return@DisposableEffect onDispose {}
+    }
+    val isGyro = gyroSensor != null
+    val listener = object : SensorEventListener {
+      override fun onSensorChanged(event: SensorEvent?) {
+        val values = event?.values ?: return
+        if (values.size < 3) return
+        val mag = sqrt(values[0] * values[0] + values[1] * values[1] + values[2] * values[2])
+        val threshold = if (isGyro) {
+          STICKY_AF_GYRO_MOTION_THRESHOLD_RAD_PER_SEC
+        } else {
+          STICKY_AF_ACCEL_MOTION_THRESHOLD_MPS2
+        }
+        if (mag.isFinite() && mag >= threshold) {
+          lastFastMotionUptimeMsRef.set(android.os.SystemClock.uptimeMillis())
+        }
+      }
+
+      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+    try {
+      sensorManager.registerListener(listener, motionSensor, SensorManager.SENSOR_DELAY_UI)
+    } catch (_: Throwable) {
+      // Ignore sensor registration errors on headless/emulator devices
+    }
+    onDispose {
+      try {
+        sensorManager.unregisterListener(listener)
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
   fun getDisplayRotationDegrees(tv: TextureView): Int {
     @Suppress("DEPRECATION")
     val rotation = try {
@@ -502,11 +560,15 @@ internal fun HardwareCamera2Preview(
     )
     val controlsChanged = controlSignature != lastAppliedControlSignature
     val nowUptimeMs = android.os.SystemClock.uptimeMillis()
+    val afStatus = hardwareAfStatusRef.get()
+    val isDeviceMovingFast = (nowUptimeMs - lastFastMotionUptimeMsRef.get()) < STICKY_AF_MOTION_SETTLE_HOLD_MS
     val afUpdateNeeded = CameraEngine.shouldUpdateHardwareAfRegion(
       lastAppliedTarget = lastAppliedAfTarget,
       candidateTarget = focusTarget,
       lastAppliedUptimeMs = lastAppliedAfUptimeMs,
       nowUptimeMs = nowUptimeMs,
+      isHardwareAfScanning = afStatus.isScanning,
+      isDeviceMovingFast = isDeviceMovingFast,
     )
     if (!controlsChanged && !afUpdateNeeded) {
       return@LaunchedEffect
@@ -558,47 +620,69 @@ internal fun HardwareCamera2Preview(
         val maxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
         val maxAeRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
         val availableAfModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+        val isManual = focusTarget?.isManualOverride == true
+        val fullFrameResetRegion = arrayOf(MeteringRectangle(0, 0, 0, 0, 0))
 
-        if (activeArray != null && focusTarget != null) {
-          val meteringZoom = if (usedControlZoomRatio) {
-            CameraEngine.computeResidualDigitalZoom(
-              sensorTargetZoom = sensorTargetZoom,
-              appliedHardwareZoom = hwZoomApplied,
+        if (afUpdateNeeded) {
+          if (activeArray != null && focusTarget != null) {
+            val meteringZoom = if (usedControlZoomRatio) {
+              CameraEngine.computeResidualDigitalZoom(
+                sensorTargetZoom = sensorTargetZoom,
+                appliedHardwareZoom = hwZoomApplied,
+              )
+            } else {
+              sensorTargetZoom.coerceAtLeast(1.0f)
+            }
+            // Send destination coordinates for continuous Smart AF so the optical lens begins pulling
+            // smoothly immediately instead of chasing intermediate glide frames.
+            val hardwareTarget = CameraEngine.buildHardwareAfMeteringTarget(focusTarget)
+            val tv = textureViewInstance
+            val sensorRegion = CameraEngine.computeSensorMeteringRegion(
+              sensorWidth = activeArray.width(),
+              sensorHeight = activeArray.height(),
+              target = hardwareTarget,
+              sensorOrientationDegrees = activeSensorOrientation,
+              lensFacing = lensFacing,
+              mirrorFront = mirrorFront,
+              zoom = meteringZoom,
+              weight = MeteringRectangle.METERING_WEIGHT_MAX,
+              viewWidth = tv?.width ?: 0,
+              viewHeight = tv?.height ?: 0,
+              previewWidth = activePreviewSize.first,
+              previewHeight = activePreviewSize.second,
             )
-          } else {
-            sensorTargetZoom.coerceAtLeast(1.0f)
-          }
-          // Send destination coordinates for continuous Smart AF so the optical lens begins pulling
-          // smoothly immediately instead of chasing intermediate glide frames.
-          val hardwareTarget = CameraEngine.buildHardwareAfMeteringTarget(focusTarget)
-          val sensorRegion = CameraEngine.computeSensorMeteringRegion(
-            sensorWidth = activeArray.width(),
-            sensorHeight = activeArray.height(),
-            target = hardwareTarget,
-            sensorOrientationDegrees = activeSensorOrientation,
-            lensFacing = lensFacing,
-            mirrorFront = mirrorFront,
-            zoom = meteringZoom,
-            weight = MeteringRectangle.METERING_WEIGHT_MAX,
-          )
-          if (sensorRegion != null) {
-            val meteringRect = MeteringRectangle(
-              activeArray.left + sensorRegion.left,
-              activeArray.top + sensorRegion.top,
-              sensorRegion.width,
-              sensorRegion.height,
-              sensorRegion.weight,
-            )
+            if (sensorRegion != null) {
+              val meteringRect = MeteringRectangle(
+                activeArray.left + sensorRegion.left,
+                activeArray.top + sensorRegion.top,
+                sensorRegion.width,
+                sensorRegion.height,
+                sensorRegion.weight,
+              )
+              if (maxAfRegions > 0) {
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(meteringRect))
+                lastAppliedAfMeteringRect = meteringRect
+              }
+              // Only couple tight AE metering on explicit manual tap-to-focus; keep full-frame AE
+              // during continuous Smart AF so minor target shifts never cause exposure pumping.
+              if (maxAeRegions > 0) {
+                builder.set(
+                  CaptureRequest.CONTROL_AE_REGIONS,
+                  if (isManual) arrayOf(meteringRect) else fullFrameResetRegion,
+                )
+              }
+            }
+          } else if (focusTarget == null) {
             if (maxAfRegions > 0) {
-              builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(meteringRect))
+              builder.set(CaptureRequest.CONTROL_AF_REGIONS, fullFrameResetRegion)
+              lastAppliedAfMeteringRect = null
             }
             if (maxAeRegions > 0) {
-              builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(meteringRect))
+              builder.set(CaptureRequest.CONTROL_AE_REGIONS, fullFrameResetRegion)
             }
           }
         }
 
-        val isManual = focusTarget?.isManualOverride == true
         val smoothAfMode = CameraEngine.selectSmoothHardwareAfMode(
           availableAfModes = availableAfModes,
           captureMode = captureMode,
@@ -607,9 +691,18 @@ internal fun HardwareCamera2Preview(
 
         if (isManual && smoothAfMode == CaptureRequest.CONTROL_AF_MODE_AUTO) {
           builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
-          builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-          session.capture(builder.build(), null, null)
-          builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+          lastAppliedAfMode = CaptureRequest.CONTROL_AF_MODE_AUTO
+          // Only trigger a new AF lock scan when a manual tap actually occurred or moved,
+          // never when unrelated controls (zoom, EV, flash, Night Sight) change.
+          if (afUpdateNeeded) {
+            if (lastAppliedManualOverride) {
+              builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+              session.capture(builder.build(), null, null)
+            }
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+            session.capture(builder.build(), null, null)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+          }
           lastAppliedManualOverride = true
         } else {
           if (lastAppliedManualOverride) {
@@ -620,6 +713,7 @@ internal fun HardwareCamera2Preview(
           }
           if (smoothAfMode != null) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, smoothAfMode)
+            lastAppliedAfMode = smoothAfMode
           }
         }
 
@@ -633,7 +727,7 @@ internal fun HardwareCamera2Preview(
 
       session.setRepeatingRequest(builder.build(), activePreviewCaptureCallback, null)
       lastAppliedControlSignature = controlSignature
-      if (afUpdateNeeded && focusTarget != null) {
+      if (afUpdateNeeded) {
         lastAppliedAfTarget = focusTarget
         lastAppliedAfUptimeMs = nowUptimeMs
       }
@@ -747,6 +841,33 @@ internal fun HardwareCamera2Preview(
         result: TotalCaptureResult,
       ) {
         val nowMs = android.os.SystemClock.uptimeMillis()
+        val afState = try {
+          result.get(CaptureResult.CONTROL_AF_STATE)
+        } catch (_: Throwable) {
+          null
+        } ?: CaptureResult.CONTROL_AF_STATE_INACTIVE
+        val lensState = try {
+          result.get(CaptureResult.LENS_STATE)
+        } catch (_: Throwable) {
+          null
+        } ?: CaptureResult.LENS_STATE_STATIONARY
+        val prevAf = hardwareAfStatusRef.get()
+        val nextAf = CameraHardwareAfStatus(
+          afState = afState,
+          lensState = lensState,
+          updatedUptimeMs = nowMs,
+        )
+        hardwareAfStatusRef.set(nextAf)
+        if (!isDisposed && isLifecycleResumed &&
+          (prevAf.afState != afState || prevAf.lensState != lensState)
+        ) {
+          mainHandler.post {
+            if (!isDisposed && isLifecycleResumed) {
+              currentOnHardwareAfStatusChanged(nextAf)
+            }
+          }
+        }
+
         if ((nowMs - lastTelemetryEmitMs.get()) < 180L) return
         val iso = try {
           result.get(CaptureResult.SENSOR_SENSITIVITY)
@@ -1234,6 +1355,17 @@ internal fun HardwareCamera2Preview(
                     } catch (e: Throwable) { ToolboxLogger.w("CameraScreen", "Suppressed Throwable", e) }
                   }
 
+                  // If hardware AF is mid-sweep, allow a brief bounded settle wait (up to 350ms) so still
+                  // captures don't fire while the lens is actively moving.
+                  val settleDeadlineMs = android.os.SystemClock.uptimeMillis() + 350L
+                  while (!isDisposed &&
+                    isLifecycleResumed &&
+                    hardwareAfStatusRef.get().isScanning &&
+                    android.os.SystemClock.uptimeMillis() < settleDeadlineMs
+                  ) {
+                    delay(25L)
+                  }
+
                   val targetCount = if (useNightSight) burstPlan.totalFrames.coerceIn(3, 8) else 1
                   val includeHighlightFrame = useNightSight && burstPlan.includeHighlightProtectionFrame
                   val evRange: Range<Int>? = try {
@@ -1250,6 +1382,10 @@ internal fun HardwareCamera2Preview(
                       .coerceIn(evRange.lower, evRange.upper)
                   }
 
+                  val activeStillAfMode = lastAppliedAfMode ?: initialSmoothAfMode
+                  val activeStillAfRect = lastAppliedAfMeteringRect
+                  val stillMaxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+
                   val requests = ArrayList<CaptureRequest>(targetCount)
                   for (idx in 0 until targetCount) {
                     val isHighlightReq = includeHighlightFrame && idx == 0
@@ -1258,6 +1394,10 @@ internal fun HardwareCamera2Preview(
                       addTarget(surface)
                       set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                       set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+                      set(CaptureRequest.CONTROL_AF_MODE, activeStillAfMode)
+                      if (stillMaxAfRegions > 0 && activeStillAfRect != null) {
+                        set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(activeStillAfRect))
+                      }
                       try {
                         set(
                           CaptureRequest.NOISE_REDUCTION_MODE,
@@ -1940,7 +2080,11 @@ internal fun HardwareCamera2Preview(
       appliedHardwareZoom = 1.0f
       lastAppliedAfTarget = null
       lastAppliedAfUptimeMs = 0L
+      lastAppliedAfMode = null
+      lastAppliedAfMeteringRect = null
+      lastAppliedManualOverride = false
       lastAppliedControlSignature = null
+      hardwareAfStatusRef.set(CameraHardwareAfStatus())
       currentOnHardwareZoomChanged(1.0f)
     }
   }

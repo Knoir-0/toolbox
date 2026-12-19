@@ -1082,8 +1082,8 @@ class CameraEngineTest {
   }
 
   @Test
-  fun smartObjectAutofocus_andManual7sFocusOverride_prioritizeObjectsAndRespect7SecondOverrideWindow() {
-    assertEquals(7000L, MANUAL_FOCUS_OVERRIDE_DURATION_MS)
+  fun smartObjectAutofocus_andManual9sFocusOverride_prioritizeObjectsAndRespect9SecondOverrideWindow() {
+    assertEquals(9000L, MANUAL_FOCUS_OVERRIDE_DURATION_MS)
 
     // 1. ML Kit Object Detection candidate scoring prioritizes prominent central subjects over peripheral specks or background boxes
     val peripheralTinySpeck = RawDetectedObjectForFocus(
@@ -1244,7 +1244,7 @@ class CameraEngineTest {
     assertEquals(selectedTarget.normX, stabilizedTarget!!.normX, 0.001f)
     assertEquals(selectedTarget.normY, stabilizedTarget.normY, 0.001f)
 
-    // 3. Manual tap-to-focus override for 7 seconds (7000ms) before returning to smart autofocus
+    // 3. Manual tap-to-focus override for 9 seconds (9000ms) before returning to smart autofocus
     val tapTimeMs = 2000L
     val manualTarget = CameraEngine.createManualFocusTarget(
       normX = 0.78f,
@@ -1254,11 +1254,11 @@ class CameraEngineTest {
     assertEquals(CameraFocusSource.MANUAL_OVERRIDE, manualTarget.source)
     assertTrue(manualTarget.isManualOverride)
     assertFalse(manualTarget.isSmartObjectFocus)
-    assertEquals("Manual • 7s", manualTarget.badgeLabel)
+    assertEquals("Manual • 9s", manualTarget.badgeLabel)
 
-    // At t = 2000ms (0s elapsed), manual override is active with 7000ms remaining
+    // At t = 2000ms (0s elapsed), manual override is active with 9000ms remaining
     assertTrue(CameraEngine.isManualFocusOverrideActive(tapTimeMs, nowMs = 2000L))
-    assertEquals(7000L, CameraEngine.remainingManualFocusOverrideMs(tapTimeMs, nowMs = 2000L))
+    assertEquals(9000L, CameraEngine.remainingManualFocusOverrideMs(tapTimeMs, nowMs = 2000L))
     val resolvedAt0s = CameraEngine.resolveActiveFocusTarget(
       manualTarget = manualTarget,
       smartAutoTarget = selectedTarget,
@@ -1268,34 +1268,34 @@ class CameraEngineTest {
     assertEquals(0.78f, resolvedAt0s?.normX ?: 0f, 0.001f)
     assertEquals(0.32f, resolvedAt0s?.normY ?: 0f, 0.001f)
 
-    // At t = 7500ms (5.5s elapsed — past the old 5.0s timeout, still within 7s window), manual override is STILL active
-    assertTrue(CameraEngine.isManualFocusOverrideActive(tapTimeMs, nowMs = 7500L))
-    assertEquals(1500L, CameraEngine.remainingManualFocusOverrideMs(tapTimeMs, nowMs = 7500L))
-    val resolvedAt5_5s = CameraEngine.resolveActiveFocusTarget(
+    // At t = 9500ms (7.5s elapsed — past the old 7.0s timeout, still within 9s window), manual override is STILL active
+    assertTrue(CameraEngine.isManualFocusOverrideActive(tapTimeMs, nowMs = 9500L))
+    assertEquals(1500L, CameraEngine.remainingManualFocusOverrideMs(tapTimeMs, nowMs = 9500L))
+    val resolvedAt7_5s = CameraEngine.resolveActiveFocusTarget(
       manualTarget = manualTarget,
       smartAutoTarget = selectedTarget,
-      nowMs = 7500L,
+      nowMs = 9500L,
     )
-    assertEquals(CameraFocusSource.MANUAL_OVERRIDE, resolvedAt5_5s?.source)
-    assertEquals(0.78f, resolvedAt5_5s?.normX ?: 0f, 0.001f)
+    assertEquals(CameraFocusSource.MANUAL_OVERRIDE, resolvedAt7_5s?.source)
+    assertEquals(0.78f, resolvedAt7_5s?.normX ?: 0f, 0.001f)
 
-    // At t = 8999ms (6.999s elapsed), manual override is STILL active
-    assertTrue(CameraEngine.isManualFocusOverrideActive(tapTimeMs, nowMs = 8999L))
-    assertEquals(1L, CameraEngine.remainingManualFocusOverrideMs(tapTimeMs, nowMs = 8999L))
+    // At t = 10999ms (8.999s elapsed), manual override is STILL active
+    assertTrue(CameraEngine.isManualFocusOverrideActive(tapTimeMs, nowMs = 10999L))
+    assertEquals(1L, CameraEngine.remainingManualFocusOverrideMs(tapTimeMs, nowMs = 10999L))
 
-    // At t = 9000ms (7.0s elapsed), manual override expires and automatically returns to ML Kit smart object autofocus
-    assertFalse(CameraEngine.isManualFocusOverrideActive(tapTimeMs, nowMs = 9000L))
-    assertEquals(0L, CameraEngine.remainingManualFocusOverrideMs(tapTimeMs, nowMs = 9000L))
-    val resolvedAfter7s = CameraEngine.resolveActiveFocusTarget(
+    // At t = 11000ms (9.0s elapsed), manual override expires and automatically returns to ML Kit smart object autofocus
+    assertFalse(CameraEngine.isManualFocusOverrideActive(tapTimeMs, nowMs = 11000L))
+    assertEquals(0L, CameraEngine.remainingManualFocusOverrideMs(tapTimeMs, nowMs = 11000L))
+    val resolvedAfter9s = CameraEngine.resolveActiveFocusTarget(
       manualTarget = manualTarget,
       smartAutoTarget = selectedTarget,
-      nowMs = 9000L,
+      nowMs = 11000L,
     )
-    assertNotNull(resolvedAfter7s)
-    assertEquals(CameraFocusSource.ML_OBJECT_AUTO, resolvedAfter7s?.source)
-    assertEquals(selectedTarget.normX, resolvedAfter7s?.normX ?: 0f, 0.001f)
-    assertEquals(selectedTarget.normY, resolvedAfter7s?.normY ?: 0f, 0.001f)
-    assertEquals("Plant", resolvedAfter7s?.categoryLabel)
+    assertNotNull(resolvedAfter9s)
+    assertEquals(CameraFocusSource.ML_OBJECT_AUTO, resolvedAfter9s?.source)
+    assertEquals(selectedTarget.normX, resolvedAfter9s?.normX ?: 0f, 0.001f)
+    assertEquals(selectedTarget.normY, resolvedAfter9s?.normY ?: 0f, 0.001f)
+    assertEquals("Plant", resolvedAfter9s?.categoryLabel)
 
     // 4. Camera2 sensor metering region calculation for smart object bounding boxes and manual focus points
     val smartMetering = CameraEngine.computeSensorMeteringRegion(
@@ -2390,15 +2390,56 @@ class CameraEngineTest {
     val shiftedDest = glideFrame2.copy(targetNormX = 0.80f, targetNormY = 0.80f)
     assertFalse(
       "Destination shift within minIntervalMs is throttled",
-      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, shiftedDest, 1000L, 1100L),
+      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, shiftedDest, 1000L, 1300L),
+    )
+    assertFalse(
+      "Continuous AF update is deferred while hardware AF is actively scanning within maxScanDeferralMs",
+      CameraEngine.shouldUpdateHardwareAfRegion(
+        glideFrame1,
+        shiftedDest,
+        1000L,
+        1600L,
+        isHardwareAfScanning = true,
+      ),
     )
     assertTrue(
-      "Destination shift past minIntervalMs and minDeltaNorm triggers hardware AF update",
-      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, shiftedDest, 1000L, 1260L),
+      "Continuous AF update fires once maxScanDeferralMs expires even if still scanning",
+      CameraEngine.shouldUpdateHardwareAfRegion(
+        glideFrame1,
+        shiftedDest,
+        1000L,
+        2250L,
+        isHardwareAfScanning = true,
+      ),
+    )
+    assertFalse(
+      "Continuous AF update is paused while device is panning fast",
+      CameraEngine.shouldUpdateHardwareAfRegion(
+        glideFrame1,
+        shiftedDest,
+        1000L,
+        1600L,
+        isDeviceMovingFast = true,
+      ),
     )
     assertTrue(
-      "Manual tap-to-focus always updates hardware AF immediately",
-      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, manual, 1000L, 1010L),
+      "Destination shift past minIntervalMs and minDeltaNorm triggers hardware AF update when settled",
+      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, shiftedDest, 1000L, 1520L),
+    )
+    assertTrue(
+      "Clearing focusTarget back to null triggers hardware AF region reset",
+      CameraEngine.shouldUpdateHardwareAfRegion(glideFrame1, null, 1000L, 1020L),
+    )
+    assertTrue(
+      "Manual tap-to-focus always updates hardware AF immediately even if scanning or moving",
+      CameraEngine.shouldUpdateHardwareAfRegion(
+        glideFrame1,
+        manual,
+        1000L,
+        1010L,
+        isHardwareAfScanning = true,
+        isDeviceMovingFast = true,
+      ),
     )
     assertTrue(
       "Returning from manual override to Smart AF updates hardware AF immediately",
@@ -2409,19 +2450,71 @@ class CameraEngineTest {
     assertEquals(0.72f, hwTarget.clampedX, 1e-4f)
     assertEquals(0.76f, hwTarget.clampedY, 1e-4f)
 
-    // 4. Smooth hardware AF mode prefers CONTINUOUS_VIDEO for continuous Smart AF, AUTO for manual
+    // 4. Smooth hardware AF mode prefers CONTINUOUS_PICTURE for still modes, CONTINUOUS_VIDEO for VIDEO, AUTO for manual
     val modes = intArrayOf(
       android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_AUTO,
       android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
       android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
     )
     assertEquals(
-      android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+      android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
       CameraEngine.selectSmoothHardwareAfMode(modes, CameraCaptureMode.PHOTO, isManualOverride = false),
+    )
+    assertEquals(
+      android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+      CameraEngine.selectSmoothHardwareAfMode(modes, CameraCaptureMode.VIDEO, isManualOverride = false),
     )
     assertEquals(
       android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_AUTO,
       CameraEngine.selectSmoothHardwareAfMode(modes, CameraCaptureMode.PHOTO, isManualOverride = true),
+    )
+
+    // 4b. Multi-frame switch debounce resists single-frame challenger flicker and commits on consecutive frames
+    val lockedSubject = base.copy(targetNormX = 0.28f, targetNormY = 0.50f, trackingId = 10, timestampMs = 3000L)
+    val challenger = base.copy(targetNormX = 0.78f, targetNormY = 0.52f, trackingId = 77, timestampMs = 3240L)
+    val (deb1, res1) = CameraEngine.debounceSmartAutofocusTargetSwitch(
+      currentTarget = lockedSubject,
+      candidateTarget = challenger,
+      debounceState = null,
+      nowMs = 3240L,
+    )
+    assertNotNull("First challenger frame should be held in debounce state", deb1)
+    assertEquals(lockedSubject, res1)
+    val (deb2, res2) = CameraEngine.debounceSmartAutofocusTargetSwitch(
+      currentTarget = lockedSubject,
+      candidateTarget = challenger.copy(timestampMs = 3480L),
+      debounceState = deb1,
+      nowMs = 3480L,
+    )
+    assertEquals("Second consecutive challenger frame commits the switch and clears debounce state", null, deb2)
+    assertEquals(77, res2.trackingId)
+
+    // 4c. Aspect-ratio center-crop mapping pulls off-center taps inward along cropped axis
+    val edgeManual = CameraEngine.createManualFocusTarget(0.90f, 0.50f, timestampMs = 4000L)
+    val uncroppedRegion = CameraEngine.computeSensorMeteringRegion(
+      sensorWidth = 4000,
+      sensorHeight = 3000,
+      target = edgeManual,
+      sensorOrientationDegrees = 90,
+    )
+    val cropped16x9Region = CameraEngine.computeSensorMeteringRegion(
+      sensorWidth = 4000,
+      sensorHeight = 3000,
+      target = edgeManual,
+      sensorOrientationDegrees = 90,
+      viewWidth = 1080,
+      viewHeight = 1920,
+      previewWidth = 1440,
+      previewHeight = 1080,
+    )
+    assertNotNull(uncroppedRegion)
+    assertNotNull(cropped16x9Region)
+    // In 90° sensor orientation, viewfinder X maps to inverted sensor Y; cropping horizontally pulls tap closer to sensor center Y (1500)
+    val uncroppedCenterY = (uncroppedRegion!!.top + uncroppedRegion.bottom) / 2
+    val croppedCenterY = (cropped16x9Region!!.top + cropped16x9Region.bottom) / 2
+    assertTrue(
+      "Center-cropped 16:9 viewfinder X=0.90 should map closer to sensor center Y than uncropped 4:3 ($croppedCenterY > $uncroppedCenterY)",
+      croppedCenterY > uncroppedCenterY,
     )
 
     // 5. Background ImageReader YUV size selector picks lightweight ~360px aspect-matched stream

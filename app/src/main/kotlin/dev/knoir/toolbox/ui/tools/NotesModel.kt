@@ -345,6 +345,35 @@ data class NotesHistorySnapshot(
   val labels: List<String> = emptyList(),
 )
 
+/**
+ * Classifies an edit made inside [SingleNoteView] so rapid character typing or a single
+ * checklist drag gesture can be coalesced into one undo step while discrete actions remain separate.
+ */
+sealed interface NoteEditorEditKind {
+  data object TitleText : NoteEditorEditKind
+  data object BodyText : NoteEditorEditKind
+  data class ChecklistItemText(val itemId: String) : NoteEditorEditKind
+  data object ChecklistDrag : NoteEditorEditKind
+  data object Discrete : NoteEditorEditKind
+}
+
+/**
+ * Undo/Redo history state for a single note or checklist being edited in [SingleNoteView].
+ */
+data class NoteEditorHistoryState(
+  val current: NoteItem,
+  val undoStack: List<NoteItem> = emptyList(),
+  val redoStack: List<NoteItem> = emptyList(),
+  val lastEditKind: NoteEditorEditKind? = null,
+  val lastEditTimestampMs: Long = 0L,
+) {
+  val canUndo: Boolean get() = undoStack.isNotEmpty()
+  val canRedo: Boolean get() = redoStack.isNotEmpty()
+}
+
+const val MAX_NOTE_EDITOR_HISTORY = 50
+const val NOTE_EDITOR_TEXT_COALESCE_WINDOW_MS = 800L
+
 const val MIN_NOTES_GRID_COLUMNS = 2
 const val MAX_NOTES_GRID_COLUMNS = 3
 const val DEFAULT_NOTES_GRID_COLUMNS = 2
@@ -2477,5 +2506,151 @@ object NotesEngine {
         FilteredNotesResult(pinned = pinned, others = others)
       }
     }
+  }
+
+  private fun classifyEditorChange(
+    previous: NoteItem,
+    next: NoteItem,
+    isChecklistDragActive: Boolean,
+  ): Pair<NoteEditorEditKind, Pair<String, String>?> {
+    if (isChecklistDragActive) {
+      return NoteEditorEditKind.ChecklistDrag to null
+    }
+    if (previous.copy(title = next.title) == next && previous.title != next.title) {
+      return NoteEditorEditKind.TitleText to (previous.title to next.title)
+    }
+    if (previous.copy(content = next.content) == next && previous.content != next.content) {
+      return NoteEditorEditKind.BodyText to (previous.content to next.content)
+    }
+    if (
+      previous.copy(checklistItems = next.checklistItems) == next &&
+      previous.checklistItems.size == next.checklistItems.size
+    ) {
+      var changedItemId: String? = null
+      var changedTexts: Pair<String, String>? = null
+      var onlySingleItemTextChanged = true
+      for (index in previous.checklistItems.indices) {
+        val oldItem = previous.checklistItems[index]
+        val newItem = next.checklistItems[index]
+        if (oldItem == newItem) continue
+        if (
+          oldItem.id == newItem.id &&
+          oldItem.isChecked == newItem.isChecked &&
+          oldItem.indentLevel == newItem.indentLevel &&
+          oldItem.text != newItem.text &&
+          changedItemId == null
+        ) {
+          changedItemId = oldItem.id
+          changedTexts = oldItem.text to newItem.text
+        } else {
+          onlySingleItemTextChanged = false
+          break
+        }
+      }
+      if (onlySingleItemTextChanged && changedItemId != null) {
+        return NoteEditorEditKind.ChecklistItemText(changedItemId) to changedTexts
+      }
+    }
+    return NoteEditorEditKind.Discrete to null
+  }
+
+  private fun isSmallIncrementalTextEdit(oldText: String, newText: String): Boolean {
+    val lengthDelta = kotlin.math.abs(newText.length - oldText.length)
+    if (lengthDelta != 1) return false
+    if (newText.length > oldText.length) {
+      val addedNewline = newText.count { it == '\n' } > oldText.count { it == '\n' }
+      if (addedNewline) return false
+    }
+    return true
+  }
+
+  /**
+   * Records a draft change in [SingleNoteView], coalescing continuous single-character typing
+   * within [NOTE_EDITOR_TEXT_COALESCE_WINDOW_MS] and active checklist drag gestures into a single
+   * undo entry while preserving distinct snapshots for discrete edits.
+   */
+  fun recordEditorChange(
+    state: NoteEditorHistoryState,
+    nextDraft: NoteItem,
+    nowMs: Long = System.currentTimeMillis(),
+    isChecklistDragActive: Boolean = false,
+  ): NoteEditorHistoryState {
+    if (nextDraft == state.current) return state
+    val (editKind, textPair) = classifyEditorChange(
+      previous = state.current,
+      next = nextDraft,
+      isChecklistDragActive = isChecklistDragActive,
+    )
+    val shouldCoalesce = state.undoStack.isNotEmpty() &&
+      editKind == state.lastEditKind &&
+      when (editKind) {
+        NoteEditorEditKind.ChecklistDrag -> true
+        NoteEditorEditKind.TitleText,
+        NoteEditorEditKind.BodyText,
+        is NoteEditorEditKind.ChecklistItemText -> {
+          val elapsed = nowMs - state.lastEditTimestampMs
+          elapsed in 0L..NOTE_EDITOR_TEXT_COALESCE_WINDOW_MS &&
+            textPair != null &&
+            isSmallIncrementalTextEdit(textPair.first, textPair.second)
+        }
+        NoteEditorEditKind.Discrete -> false
+      }
+
+    val updatedUndoStack = if (shouldCoalesce) {
+      state.undoStack
+    } else {
+      listOf(state.current) + state.undoStack.take(MAX_NOTE_EDITOR_HISTORY - 1)
+    }
+
+    return NoteEditorHistoryState(
+      current = nextDraft,
+      undoStack = updatedUndoStack,
+      redoStack = emptyList(),
+      lastEditKind = editKind,
+      lastEditTimestampMs = nowMs,
+    )
+  }
+
+  /**
+   * Ends an active checklist drag coalescing group so subsequent drags create separate undo steps.
+   */
+  fun finishEditorChecklistDrag(state: NoteEditorHistoryState): NoteEditorHistoryState {
+    return if (state.lastEditKind == NoteEditorEditKind.ChecklistDrag) {
+      state.copy(lastEditKind = null)
+    } else {
+      state
+    }
+  }
+
+  /**
+   * Restores the previous snapshot from [NoteEditorHistoryState.undoStack] and pushes the current
+   * draft onto [NoteEditorHistoryState.redoStack].
+   */
+  fun undoEditorChange(state: NoteEditorHistoryState): NoteEditorHistoryState {
+    if (!state.canUndo) return state
+    val previous = state.undoStack.first()
+    return NoteEditorHistoryState(
+      current = previous,
+      undoStack = state.undoStack.drop(1),
+      redoStack = listOf(state.current) + state.redoStack.take(MAX_NOTE_EDITOR_HISTORY - 1),
+      lastEditKind = null,
+      lastEditTimestampMs = 0L,
+    )
+  }
+
+  /**
+   * Reapplies the next snapshot from [NoteEditorHistoryState.redoStack] and pushes the current
+   * draft onto [NoteEditorHistoryState.undoStack].
+   */
+  fun redoEditorChange(state: NoteEditorHistoryState): NoteEditorHistoryState {
+    if (!state.canRedo) return state
+    val next = state.redoStack.first()
+    return NoteEditorHistoryState(
+      current = next,
+      undoStack = listOf(state.current) + state.undoStack.take(MAX_NOTE_EDITOR_HISTORY - 1),
+      redoStack = state.redoStack.drop(1),
+      lastEditKind = null,
+      lastEditTimestampMs = 0L,
+    )
   }
 }

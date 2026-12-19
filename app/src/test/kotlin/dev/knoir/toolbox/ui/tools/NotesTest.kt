@@ -1118,4 +1118,83 @@ class NotesTest {
       }
     }
   }
+
+  @Test
+  fun editorHistory_undoRedoAndCoalescing_workForNotesAndChecklists() {
+    val initial = NoteItem(
+      id = "edit-1",
+      title = "Trip",
+      content = "Pack",
+      isChecklist = false,
+    )
+    var history = NoteEditorHistoryState(current = initial)
+    assertFalse(history.canUndo)
+    assertFalse(history.canRedo)
+
+    // Rapid single-character typing in title coalesces into one undo step
+    history = NotesEngine.recordEditorChange(history, history.current.copy(title = "Trips"), nowMs = 1000L)
+    history = NotesEngine.recordEditorChange(history, history.current.copy(title = "Trips!"), nowMs = 1200L)
+    assertTrue(history.canUndo)
+    assertFalse(history.canRedo)
+    assertEquals(1, history.undoStack.size)
+    assertEquals("Trips!", history.current.title)
+
+    // Editing a different field (content) after or within the window pushes a separate step
+    history = NotesEngine.recordEditorChange(history, history.current.copy(content = "Pack tent"), nowMs = 1300L)
+    assertEquals(2, history.undoStack.size)
+
+    // Discrete action (pin) pushes a separate step
+    history = NotesEngine.recordEditorChange(history, history.current.copy(isPinned = true), nowMs = 1400L)
+    assertEquals(3, history.undoStack.size)
+
+    // Undo step by step
+    history = NotesEngine.undoEditorChange(history)
+    assertFalse(history.current.isPinned)
+    assertTrue(history.canRedo)
+
+    history = NotesEngine.undoEditorChange(history)
+    assertEquals("Pack", history.current.content)
+
+    history = NotesEngine.undoEditorChange(history)
+    assertEquals("Trip", history.current.title)
+    assertFalse(history.canUndo)
+    assertTrue(history.canRedo)
+
+    // Redo restores step by step
+    history = NotesEngine.redoEditorChange(history)
+    assertEquals("Trips!", history.current.title)
+
+    // New edit clears redo stack
+    history = NotesEngine.recordEditorChange(history, history.current.copy(color = NoteColor.MINT), nowMs = 5000L)
+    assertFalse(history.canRedo)
+    assertEquals(NoteColor.MINT, history.current.color)
+
+    // Checklist drag coalesces multiple intermediate reorders into a single undo entry
+    val itemA = NoteChecklistItem(id = "a", text = "A")
+    val itemB = NoteChecklistItem(id = "b", text = "B")
+    val itemC = NoteChecklistItem(id = "c", text = "C")
+    var checklistHistory = NoteEditorHistoryState(
+      current = NoteItem(id = "chk-hist", title = "List", isChecklist = true, checklistItems = listOf(itemA, itemB, itemC)),
+    )
+    checklistHistory = NotesEngine.recordEditorChange(
+      checklistHistory,
+      checklistHistory.current.copy(checklistItems = listOf(itemB, itemA, itemC)),
+      nowMs = 100L,
+      isChecklistDragActive = true,
+    )
+    checklistHistory = NotesEngine.recordEditorChange(
+      checklistHistory,
+      checklistHistory.current.copy(checklistItems = listOf(itemB, itemC, itemA)),
+      nowMs = 150L,
+      isChecklistDragActive = true,
+    )
+    checklistHistory = NotesEngine.finishEditorChecklistDrag(checklistHistory)
+    assertEquals(1, checklistHistory.undoStack.size)
+
+    checklistHistory = NotesEngine.undoEditorChange(checklistHistory)
+    assertEquals(listOf("a", "b", "c"), checklistHistory.current.checklistItems.map { it.id })
+
+    checklistHistory = NotesEngine.redoEditorChange(checklistHistory)
+    assertEquals(listOf("b", "c", "a"), checklistHistory.current.checklistItems.map { it.id })
+  }
 }

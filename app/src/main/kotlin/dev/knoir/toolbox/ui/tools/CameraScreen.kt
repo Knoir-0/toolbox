@@ -627,7 +627,7 @@ fun CameraScreen(
     selectCameraDevice(nextDevice)
   }
 
-  // Smart ML Kit Object Detection Autofocus & 7-second Manual Focus Override state
+  // Smart ML Kit Object Detection Autofocus & 9-second Manual Focus Override state
   var smartAutoFocusTarget by remember {
     mutableStateOf(
       CameraEngine.selectSmartAutofocusTargetFromVisionTags(
@@ -641,6 +641,8 @@ fun CameraScreen(
   var smartFocusSampledColorHex by remember { mutableStateOf<String?>(null) }
   var focusTriggerCounter by remember { mutableIntStateOf(0) }
   var smartFocusOneEuroState by remember { mutableStateOf<CameraAutofocusOneEuroState?>(null) }
+  var smartFocusSwitchDebounceState by remember { mutableStateOf<CameraAutofocusSwitchDebounceState?>(null) }
+  var hardwareAfStatus by remember { mutableStateOf(CameraHardwareAfStatus()) }
   var inlineColorPickerHex by rememberSaveable { mutableStateOf<String?>(null) }
 
   val activeFocusTarget = remember(manualFocusTarget, smartAutoFocusTarget) {
@@ -649,9 +651,19 @@ fun CameraScreen(
 
   fun applyFilteredSmartFocusDetection(resolvedTarget: CameraSmartFocusTarget): CameraSmartFocusTarget {
     val nowMs = System.currentTimeMillis()
+    val (nextDebounceState, confirmedTarget) = CameraEngine.debounceSmartAutofocusTargetSwitch(
+      currentTarget = smartAutoFocusTarget,
+      candidateTarget = resolvedTarget,
+      debounceState = smartFocusSwitchDebounceState,
+      nowMs = nowMs,
+    )
+    smartFocusSwitchDebounceState = nextDebounceState
+    if (confirmedTarget === smartAutoFocusTarget) {
+      return confirmedTarget
+    }
     val (nextFilterState, filteredTarget) = CameraEngine.filterSmartAutofocusGoalWithOneEuro(
       state = smartFocusOneEuroState,
-      rawTarget = resolvedTarget,
+      rawTarget = confirmedTarget,
       nowMs = nowMs,
     )
     smartFocusOneEuroState = nextFilterState
@@ -675,7 +687,7 @@ fun CameraScreen(
     }
   }
 
-  // Manual tap-to-focus overrides smart ML Kit autofocus for 7 seconds (MANUAL_FOCUS_OVERRIDE_DURATION_MS)
+  // Manual tap-to-focus overrides smart ML Kit autofocus for 9 seconds (MANUAL_FOCUS_OVERRIDE_DURATION_MS)
   // before automatically gliding back to smart object detection autofocus.
   LaunchedEffect(focusTriggerCounter) {
     if (manualFocusTarget != null || focusPointNormalized != null) {
@@ -687,6 +699,7 @@ fun CameraScreen(
           smartTarget = smartAutoFocusTarget,
         ) ?: smartAutoFocusTarget
         smartFocusOneEuroState = null
+        smartFocusSwitchDebounceState = null
       }
       manualFocusTarget = null
       focusPointNormalized = null
@@ -1563,7 +1576,7 @@ fun CameraScreen(
   }
 
   // Continuous live autofocus hex color sampling loop (~12 Hz) across all capture modes and during both
-  // Smart Autofocus and 7-second Manual Tap-to-Focus overrides.
+  // Smart Autofocus and 9-second Manual Tap-to-Focus overrides.
   LaunchedEffect(
     activeTextureView,
     hasCameraPermission,
@@ -1584,7 +1597,7 @@ fun CameraScreen(
   }
 
   // Continuous live frame ML Kit Object Detection for Smart Autofocus across camera modes.
-  // Pauses automatic focus target updates while a 7-second manual focus override is active,
+  // Pauses automatic focus target updates while a 9-second manual focus override is active,
   // and defers to the Vision mode detection pipeline when in VISION mode so two detectors do not fight.
   LaunchedEffect(
     activeTextureView,
@@ -1613,6 +1626,7 @@ fun CameraScreen(
             fallbackToSalientRegion = true,
             streamMode = true,
             context = context,
+            isHardwareAfScanning = hardwareAfStatus.isScanning,
           )
         }
         if (detectedTarget != null && manualFocusTarget == null) {
@@ -1755,6 +1769,7 @@ fun CameraScreen(
               fallbackToSalientRegion = true,
               streamMode = true,
               context = context,
+              isHardwareAfScanning = hardwareAfStatus.isScanning,
             )
           }
           if (fallbackFocus != null && manualFocusTarget == null) {
@@ -2361,6 +2376,7 @@ fun CameraScreen(
               val normY = rawY.coerceIn(0.08f, 0.92f)
               val manualTarget = CameraEngine.createManualFocusTarget(normX = normX, normY = normY)
               manualFocusTarget = manualTarget
+              smartFocusSwitchDebounceState = null
               focusPointNormalized = Offset(manualTarget.clampedX, manualTarget.clampedY)
               refreshLiveFocusColorSample(forceGrabBitmap = true)
               focusTriggerCounter++
@@ -2391,6 +2407,7 @@ fun CameraScreen(
             onVideoControllerReady = { controller -> activeVideoController = controller },
             onStillControllerReady = { controller -> activeStillController = controller },
             onNightTelemetryUpdated = { telemetry -> hardwareNightTelemetry = telemetry },
+            onHardwareAfStatusChanged = { status -> hardwareAfStatus = status },
             latestAnalysisBitmapRef = latestBackgroundAnalysisBitmapRef,
             modifier = Modifier.fillMaxSize(),
           )

@@ -12,7 +12,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -34,6 +36,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -58,6 +61,7 @@ import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
@@ -97,6 +101,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatColorReset
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
@@ -148,12 +153,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -177,7 +185,9 @@ import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -186,6 +196,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -208,6 +219,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * Full-screen single note view for viewing and editing an existing note when tapped on the board,
@@ -223,20 +235,87 @@ internal fun SingleNoteView(
   onMoveToTrash: (String) -> Unit,
   onDeletePermanently: (String) -> Unit,
   onRestoreFromTrash: (String) -> Unit,
-  onCopyToClipboard: (NoteItem) -> Unit,
 ) {
-  var draft by remember(initialNote.id) { mutableStateOf(initialNote) }
+  var historyState by remember(initialNote.id) {
+    mutableStateOf(NoteEditorHistoryState(current = initialNote))
+  }
+  var isChecklistDragActive by remember(initialNote.id) { mutableStateOf(false) }
+  val draft = historyState.current
+  val canUndo = historyState.canUndo
+  val canRedo = historyState.canRedo
   var newlyCreatedLabels by remember(initialNote.id) { mutableStateOf(listOf<String>()) }
   var newChecklistItemText by remember(initialNote.id) { mutableStateOf("") }
   var focusContentAtEndAction by remember(initialNote.id) { mutableStateOf<(() -> Unit)?>(null) }
   var isColorSelectorOpen by remember(initialNote.id) { mutableStateOf(false) }
   var isLabelControlsOpen by remember(initialNote.id) { mutableStateOf(false) }
   val haptic = LocalHapticFeedback.current
+  val focusManager = LocalFocusManager.current
+  val editorCoroutineScope = rememberCoroutineScope()
   val checklistInputFocusRequester = remember { FocusRequester() }
   val keyboardController = LocalSoftwareKeyboardController.current
   val currentDraft by rememberUpdatedState(draft)
   val currentNewlyCreatedLabels by rememberUpdatedState(newlyCreatedLabels)
   val currentOnAutoSave by rememberUpdatedState(onAutoSave)
+
+  val hasCheckedItems = draft.isChecklist && draft.checkedItems.isNotEmpty()
+  var checkedSheetTargetExpanded by rememberSaveable(initialNote.id) { mutableStateOf(false) }
+  val checkedSheetExpandAnimatable = remember(initialNote.id) {
+    Animatable(if (checkedSheetTargetExpanded) 1f else 0f)
+  }
+  val checkedSheetFraction = checkedSheetExpandAnimatable.value.coerceIn(0f, 1f)
+  val isCheckedSheetExpanded = checkedSheetTargetExpanded || checkedSheetFraction > 0.5f
+
+  fun animateCheckedSheetTo(expanded: Boolean) {
+    if (checkedSheetTargetExpanded != expanded) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    if (expanded) {
+      isColorSelectorOpen = false
+      isLabelControlsOpen = false
+      focusManager.clearFocus()
+    }
+    checkedSheetTargetExpanded = expanded
+    editorCoroutineScope.launch {
+      checkedSheetExpandAnimatable.animateTo(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioNoBouncy,
+          stiffness = Spring.StiffnessMediumLow,
+        ),
+      )
+    }
+  }
+
+  fun toggleCheckedSheet() {
+    animateCheckedSheetTo(!checkedSheetTargetExpanded)
+  }
+
+  LaunchedEffect(hasCheckedItems) {
+    if (!hasCheckedItems && (checkedSheetTargetExpanded || checkedSheetExpandAnimatable.value > 0f)) {
+      checkedSheetTargetExpanded = false
+      checkedSheetExpandAnimatable.snapTo(0f)
+    }
+  }
+
+  fun updateDraft(nextDraft: NoteItem) {
+    historyState = NotesEngine.recordEditorChange(
+      state = historyState,
+      nextDraft = nextDraft,
+      isChecklistDragActive = isChecklistDragActive,
+    )
+  }
+
+  fun undoDraft() {
+    if (!historyState.canUndo) return
+    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    historyState = NotesEngine.undoEditorChange(historyState)
+  }
+
+  fun redoDraft() {
+    if (!historyState.canRedo) return
+    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    historyState = NotesEngine.redoEditorChange(historyState)
+  }
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner, initialNote.id) {
     val observer = LifecycleEventObserver { _, event ->
@@ -261,12 +340,33 @@ internal fun SingleNoteView(
   }
 
   BackHandler {
-    onSaveAndDismiss(draft, newlyCreatedLabels)
+    if (isCheckedSheetExpanded) {
+      focusManager.clearFocus()
+      animateCheckedSheetTo(false)
+    } else {
+      onSaveAndDismiss(draft, newlyCreatedLabels)
+    }
   }
 
   val backgroundColor = resolveNoteCardColor(draft.color, isElevatedSurface = false)
   val topBarColor = resolveNoteCardColor(draft.color, isElevatedSurface = true)
   val density = LocalDensity.current
+  val defaultCheckedDragRangePx = with(density) { 280.dp.toPx() }
+  val collapsedCheckedHandleBottomPaddingPx = with(density) { 4.dp.toPx() }
+  var maxEditorZoneHeightPx by remember(initialNote.id) { mutableFloatStateOf(0f) }
+  var settledCheckedSheetHeightPx by remember(initialNote.id) { mutableIntStateOf(0) }
+  val checkedSheetDragRangePx = when {
+    maxEditorZoneHeightPx > 80f -> maxEditorZoneHeightPx + collapsedCheckedHandleBottomPaddingPx
+    settledCheckedSheetHeightPx > 80 -> settledCheckedSheetHeightPx.toFloat()
+    else -> defaultCheckedDragRangePx
+  }
+  val currentCheckedSheetDragRangePx by rememberUpdatedState(checkedSheetDragRangePx)
+  val targetCheckedSheetHeightPx = when {
+    settledCheckedSheetHeightPx > 0 -> settledCheckedSheetHeightPx
+    maxEditorZoneHeightPx > 0f -> (maxEditorZoneHeightPx + collapsedCheckedHandleBottomPaddingPx).roundToInt()
+    else -> 0
+  }
+  val targetEditorZoneHeightPx = maxEditorZoneHeightPx.roundToInt()
   var singleNoteCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
   var editorViewportCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
   var editorBottomChromeInsetPx by remember { mutableIntStateOf(0) }
@@ -331,11 +431,51 @@ internal fun SingleNoteView(
           }
         } else {
           IconButton(
+            onClick = { undoDraft() },
+            enabled = canUndo,
+            modifier = Modifier
+              .size(36.dp)
+              .testTag("editor_undo_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.Undo,
+              contentDescription = "Undo",
+              tint = if (canUndo) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+              },
+              modifier = Modifier.size(20.dp),
+            )
+          }
+
+          IconButton(
+            onClick = { redoDraft() },
+            enabled = canRedo,
+            modifier = Modifier
+              .size(36.dp)
+              .testTag("editor_redo_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.Redo,
+              contentDescription = "Redo",
+              tint = if (canRedo) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+              },
+              modifier = Modifier.size(20.dp),
+            )
+          }
+
+          IconButton(
             onClick = {
               val newPinned = !draft.isPinned
-              draft = draft.copy(
-                isPinned = newPinned,
-                isArchived = if (newPinned) false else draft.isArchived,
+              updateDraft(
+                draft.copy(
+                  isPinned = newPinned,
+                  isArchived = if (newPinned) false else draft.isArchived,
+                ),
               )
             },
             modifier = Modifier
@@ -355,7 +495,7 @@ internal fun SingleNoteView(
           }
 
           IconButton(
-            onClick = { draft = NotesEngine.toggleChecklistMode(draft) },
+            onClick = { updateDraft(NotesEngine.toggleChecklistMode(draft)) },
             modifier = Modifier
               .size(36.dp)
               .testTag("editor_checklist_toggle"),
@@ -379,9 +519,11 @@ internal fun SingleNoteView(
           IconButton(
             onClick = {
               val newArchived = !draft.isArchived
-              draft = draft.copy(
-                isArchived = newArchived,
-                isPinned = if (newArchived) false else draft.isPinned,
+              updateDraft(
+                draft.copy(
+                  isArchived = newArchived,
+                  isPinned = if (newArchived) false else draft.isPinned,
+                ),
               )
             },
             modifier = Modifier
@@ -396,20 +538,6 @@ internal fun SingleNoteView(
               } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
               },
-              modifier = Modifier.size(20.dp),
-            )
-          }
-
-          IconButton(
-            onClick = { onCopyToClipboard(draft) },
-            modifier = Modifier
-              .size(36.dp)
-              .testTag("editor_copy_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.ContentCopy,
-              contentDescription = "Copy note text",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.size(20.dp),
             )
           }
@@ -439,122 +567,385 @@ internal fun SingleNoteView(
     var editorContentCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val showFloatingChecklistInput = draft.isChecklist && !draft.isTrashed
     val floatingChecklistBottomClearance = if (showFloatingChecklistInput) 88.dp else 0.dp
+    val effectiveCheckedFraction = if (hasCheckedItems) checkedSheetFraction else 0f
+    val showEditorZone = effectiveCheckedFraction < 0.999f
+    val showCheckedSheet = hasCheckedItems && effectiveCheckedFraction > 0.001f
+    val editorZoneWeight = (1f - effectiveCheckedFraction).coerceAtLeast(0.0001f)
+    val checkedSheetWeight = effectiveCheckedFraction.coerceAtLeast(0.0001f)
+    val hideCheckedHandleWhileImeOpen = effectiveImeBottomPadding > 0.dp && !isCheckedSheetExpanded
 
-    Box(
+    Column(
       modifier = Modifier
         .weight(1f)
         .fillMaxWidth()
         .onGloballyPositioned {
           editorViewportCoordinates = it
           syncEditorBottomChromeInset()
-        }
-        .pointerInput(Unit) {
-          val touchSlop = viewConfiguration.touchSlop
-          awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = true)
-            val viewportCoords = editorViewportCoordinates?.takeIf { it.isAttached }
-            val floatingCoords = floatingChecklistBarCoordinates?.takeIf { it.isAttached }
-            if (floatingCoords != null && viewportCoords != null) {
-              val floatingBoundsInViewport = viewportCoords.localBoundingBoxOf(floatingCoords, clipBounds = false)
-              if (floatingBoundsInViewport.contains(down.position)) {
-                return@awaitEachGesture
+        },
+    ) {
+      // Upper Flexible Zone: Note/Checklist Editor + Floating List Item Input
+      if (showEditorZone) {
+        val editorVisibilityFraction = (1f - effectiveCheckedFraction).coerceIn(0f, 1f)
+        Box(
+          modifier = Modifier
+            .weight(editorZoneWeight)
+            .fillMaxWidth()
+            .onSizeChanged { size ->
+              if (effectiveCheckedFraction <= 0.001f && size.height > 0) {
+                maxEditorZoneHeightPx = size.height.toFloat()
               }
             }
-            val contentCoords = editorContentCoordinates?.takeIf { it.isAttached }
-            if (contentCoords != null && viewportCoords != null) {
-              val contentBottomInViewport = viewportCoords.localBoundingBoxOf(contentCoords, clipBounds = false).bottom
-              if (down.position.y <= contentBottomInViewport) {
-                return@awaitEachGesture
+            .clipToBounds()
+            .graphicsLayer {
+              alpha = (1f - effectiveCheckedFraction * 1.15f).coerceIn(0f, 1f)
+              val collapseScale = 0.96f + 0.04f * editorVisibilityFraction
+              scaleX = collapseScale
+              scaleY = collapseScale
+            }
+            .layout { measurable, constraints ->
+              val hasBoundedHeight = constraints.hasBoundedHeight
+              val boxHeight = if (hasBoundedHeight) constraints.maxHeight else 0
+              val desiredHeight = if (hasBoundedHeight && targetEditorZoneHeightPx > 0 && effectiveCheckedFraction > 0.001f) {
+                targetEditorZoneHeightPx.coerceAtLeast(boxHeight)
+              } else {
+                boxHeight
+              }
+              val childConstraints = if (hasBoundedHeight) {
+                constraints.copy(
+                  minHeight = desiredHeight.coerceAtLeast(0),
+                  maxHeight = desiredHeight.coerceAtLeast(0),
+                )
+              } else {
+                constraints
+              }
+              val placeable = measurable.measure(childConstraints)
+              val layoutHeight = if (hasBoundedHeight) boxHeight else placeable.height
+              layout(placeable.width, layoutHeight) {
+                placeable.placeRelative(0, 0)
               }
             }
-            var isTap = true
-            while (true) {
-              val event = awaitPointerEvent(PointerEventPass.Main)
-              val change = event.changes.firstOrNull { it.id == down.id } ?: break
-              if (change.isConsumed || (change.position - down.position).getDistance() > touchSlop) {
-                isTap = false
-                break
-              }
-              if (change.changedToUpIgnoreConsumed()) {
-                change.consume()
-                break
+            .pointerInput(Unit) {
+              val touchSlop = viewConfiguration.touchSlop
+              awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = true)
+                val viewportCoords = editorViewportCoordinates?.takeIf { it.isAttached }
+                val floatingCoords = floatingChecklistBarCoordinates?.takeIf { it.isAttached }
+                if (floatingCoords != null && viewportCoords != null) {
+                  val floatingBoundsInViewport = viewportCoords.localBoundingBoxOf(floatingCoords, clipBounds = false)
+                  if (floatingBoundsInViewport.contains(down.position)) {
+                    return@awaitEachGesture
+                  }
+                }
+                val contentCoords = editorContentCoordinates?.takeIf { it.isAttached }
+                if (contentCoords != null && viewportCoords != null) {
+                  val contentBottomInViewport = viewportCoords.localBoundingBoxOf(contentCoords, clipBounds = false).bottom
+                  if (down.position.y <= contentBottomInViewport) {
+                    return@awaitEachGesture
+                  }
+                }
+                var isTap = true
+                while (true) {
+                  val event = awaitPointerEvent(PointerEventPass.Main)
+                  val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                  if (change.isConsumed || (change.position - down.position).getDistance() > touchSlop) {
+                    isTap = false
+                    break
+                  }
+                  if (change.changedToUpIgnoreConsumed()) {
+                    change.consume()
+                    break
+                  }
+                }
+                if (isTap) {
+                  currentHandleEmptySpaceTap()
+                }
               }
             }
-            if (isTap) {
-              currentHandleEmptySpaceTap()
+            .testTag("single_note_editor_empty_space"),
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .verticalScroll(editorScrollState),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { editorContentCoordinates = it }
+                .padding(
+                  start = 16.dp,
+                  end = 16.dp,
+                  top = 12.dp,
+                  bottom = 12.dp,
+                ),
+            ) {
+              NoteEditorContent(
+                draft = draft,
+                onDraftChange = { updateDraft(it) },
+                autoFocusTitle = false,
+                minContentLines = 1,
+                showInlineChecklistInput = false,
+                showCheckedSectionInline = false,
+                scrollState = editorScrollState,
+                viewportCoordinates = editorViewportCoordinates,
+                bottomOverlayCoordinates = if (showFloatingChecklistInput) floatingChecklistBarCoordinates else null,
+                imeBottomPadding = effectiveImeBottomPadding,
+                onChecklistDragActiveChange = { active ->
+                  isChecklistDragActive = active
+                  if (!active) {
+                    historyState = NotesEngine.finishEditorChecklistDrag(historyState)
+                  }
+                },
+                onProvideFocusContentAtEnd = { focusContentAtEndAction = it },
+              )
+            }
+            if (floatingChecklistBottomClearance + effectiveImeBottomPadding > 0.dp) {
+              Spacer(modifier = Modifier.height(floatingChecklistBottomClearance + effectiveImeBottomPadding))
+            }
+          }
+
+          if (showFloatingChecklistInput) {
+            Box(
+              modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(
+                  start = 14.dp,
+                  end = 14.dp,
+                  top = 12.dp,
+                  bottom = (if (hasCheckedItems && !hideCheckedHandleWhileImeOpen) 4.dp else 12.dp) + effectiveImeBottomPadding,
+                )
+                .onGloballyPositioned { floatingChecklistBarCoordinates = it }
+                .testTag("single_note_bottom_checklist_input_bar"),
+            ) {
+              ChecklistItemInputRow(
+                text = newChecklistItemText,
+                onTextChange = { newChecklistItemText = it },
+                onAddItem = { itemText ->
+                  val parsedItems = NotesEngine.parseChecklistItems(itemText)
+                  if (parsedItems.isNotEmpty()) {
+                    updateDraft(
+                      draft.copy(
+                        checklistItems = draft.checklistItems + parsedItems,
+                      ),
+                    )
+                  }
+                  newChecklistItemText = ""
+                },
+                checkedSuggestions = NotesEngine.getCheckedItemSuggestions(draft, newChecklistItemText),
+                onSelectCheckedSuggestion = { suggestedItem ->
+                  updateDraft(NotesEngine.applyCheckedItemSuggestion(draft, suggestedItem.id))
+                  newChecklistItemText = ""
+                },
+                suggestionsAbove = true,
+                inputFocusRequester = checklistInputFocusRequester,
+                modifier = Modifier.fillMaxWidth(),
+              )
             }
           }
         }
-        .testTag("single_note_editor_empty_space"),
-    ) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .verticalScroll(editorScrollState),
-      ) {
-        Column(
+      }
+
+      // Grab Handle Bar for Checked Items (placed between list item input and bottom color/label bar)
+      if (hasCheckedItems && !hideCheckedHandleWhileImeOpen) {
+        val checkedArrowRotation by animateFloatAsState(
+          targetValue = if (isCheckedSheetExpanded) 180f else 0f,
+          label = "CheckedItemsChevronRotation",
+        )
+        var checkedHandleCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+        Box(
           modifier = Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { editorContentCoordinates = it }
             .padding(
               start = 16.dp,
               end = 16.dp,
-              top = 12.dp,
-              bottom = 12.dp,
-            ),
+              bottom = ((1f - effectiveCheckedFraction) * 4f).dp,
+            )
+            .onGloballyPositioned { coords ->
+              checkedHandleCoordinates = coords
+            }
+            .pointerInput(Unit) {
+              var dragStartFraction = 0f
+              var dragStartRootY = 0f
+              var totalRootDragY = 0f
+              var lastStepRootDeltaY = 0f
+              detectVerticalDragGestures(
+                onDragStart = { startOffset ->
+                  dragStartFraction = checkedSheetExpandAnimatable.value
+                  dragStartRootY = checkedHandleCoordinates?.localToRoot(startOffset)?.y ?: startOffset.y
+                  totalRootDragY = 0f
+                  lastStepRootDeltaY = 0f
+                  editorCoroutineScope.launch {
+                    checkedSheetExpandAnimatable.stop()
+                  }
+                },
+                onVerticalDrag = { change, dragAmount ->
+                  change.consume()
+                  val currentRootY = checkedHandleCoordinates?.localToRoot(change.position)?.y
+                  val newTotalRootDragY = if (currentRootY != null) {
+                    currentRootY - dragStartRootY
+                  } else {
+                    totalRootDragY + dragAmount
+                  }
+                  val stepDelta = newTotalRootDragY - totalRootDragY
+                  if (abs(stepDelta) > 0.5f) {
+                    lastStepRootDeltaY = stepDelta
+                  }
+                  totalRootDragY = newTotalRootDragY
+                  val rangePx = currentCheckedSheetDragRangePx.coerceAtLeast(1f)
+                  val nextFraction = (dragStartFraction - (totalRootDragY / rangePx)).coerceIn(0f, 1f)
+                  editorCoroutineScope.launch {
+                    checkedSheetExpandAnimatable.snapTo(nextFraction)
+                  }
+                },
+                onDragEnd = {
+                  val cur = checkedSheetExpandAnimatable.value
+                  val shouldExpand = when {
+                    lastStepRootDeltaY < -6f || (totalRootDragY < -24f && lastStepRootDeltaY <= 0f) -> true
+                    lastStepRootDeltaY > 6f || (totalRootDragY > 24f && lastStepRootDeltaY >= 0f) -> false
+                    else -> cur >= 0.5f
+                  }
+                  animateCheckedSheetTo(shouldExpand)
+                },
+                onDragCancel = {
+                  animateCheckedSheetTo(checkedSheetExpandAnimatable.value >= 0.5f)
+                },
+              )
+            }
+            .pointerInput(Unit) {
+              detectTapGestures(
+                onTap = { toggleCheckedSheet() },
+              )
+            }
+            .semantics {
+              contentDescription = if (isCheckedSheetExpanded) {
+                "Collapse checked items"
+              } else {
+                "Expand checked items"
+              }
+              onClick {
+                toggleCheckedSheet()
+                true
+              }
+            }
+            .testTag("editor_checked_items_panel_toggle"),
         ) {
-          NoteEditorContent(
-            draft = draft,
-            onDraftChange = { draft = it },
-            autoFocusTitle = false,
-            minContentLines = 1,
-            showInlineChecklistInput = false,
-            scrollState = editorScrollState,
-            viewportCoordinates = editorViewportCoordinates,
-            bottomOverlayCoordinates = if (showFloatingChecklistInput) floatingChecklistBarCoordinates else null,
-            imeBottomPadding = effectiveImeBottomPadding,
-            onProvideFocusContentAtEnd = { focusContentAtEndAction = it },
-          )
-        }
-        if (floatingChecklistBottomClearance + effectiveImeBottomPadding > 0.dp) {
-          Spacer(modifier = Modifier.height(floatingChecklistBottomClearance + effectiveImeBottomPadding))
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 4.dp, vertical = 8.dp)
+              .heightIn(min = 22.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Row(
+              modifier = Modifier.align(Alignment.CenterStart),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Default.CheckBox,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = "Checked",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+
+            Box(
+              modifier = Modifier
+                .align(Alignment.Center)
+                .width(36.dp)
+                .height(4.dp)
+                .background(
+                  color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                  shape = CircleShape,
+                )
+                .testTag("editor_checked_items_drag_handle"),
+            )
+
+            Row(
+              modifier = Modifier.align(Alignment.CenterEnd),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              val checkedCount = draft.checkedItems.size
+              val checkedCountLabel = if (checkedCount == 1) {
+                "1 checked"
+              } else {
+                "$checkedCount checked"
+              }
+              Text(
+                text = checkedCountLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 124.dp),
+              )
+              Icon(
+                imageVector = Icons.Default.KeyboardArrowUp,
+                contentDescription = "Toggle checked items panel",
+                modifier = Modifier
+                  .size(18.dp)
+                  .rotate(checkedArrowRotation),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
         }
       }
 
-      if (showFloatingChecklistInput) {
+      // Lower Flexible Zone: Integrated Slide-Up Checked Items View
+      if (showCheckedSheet) {
         Box(
           modifier = Modifier
-            .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .padding(
-              start = 14.dp,
-              end = 14.dp,
-              top = 12.dp,
-              bottom = 12.dp + effectiveImeBottomPadding,
-            )
-            .onGloballyPositioned { floatingChecklistBarCoordinates = it }
-            .testTag("single_note_bottom_checklist_input_bar"),
-        ) {
-          ChecklistItemInputRow(
-            text = newChecklistItemText,
-            onTextChange = { newChecklistItemText = it },
-            onAddItem = { itemText ->
-              val parsedItems = NotesEngine.parseChecklistItems(itemText)
-              if (parsedItems.isNotEmpty()) {
-                draft = draft.copy(
-                  checklistItems = draft.checklistItems + parsedItems,
-                )
+            .weight(checkedSheetWeight)
+            .onSizeChanged { size ->
+              if (effectiveCheckedFraction >= 0.999f && size.height > 0) {
+                settledCheckedSheetHeightPx = size.height
               }
-              newChecklistItemText = ""
+            }
+            .clipToBounds()
+            .graphicsLayer {
+              alpha = (effectiveCheckedFraction * 1.35f).coerceIn(0f, 1f)
+            }
+            .layout { measurable, constraints ->
+              val hasBoundedHeight = constraints.hasBoundedHeight
+              val boxHeight = if (hasBoundedHeight) constraints.maxHeight else 0
+              val desiredHeight = if (hasBoundedHeight && targetCheckedSheetHeightPx > 0 && effectiveCheckedFraction < 0.999f) {
+                targetCheckedSheetHeightPx.coerceAtLeast(boxHeight)
+              } else {
+                boxHeight
+              }
+              val childConstraints = if (hasBoundedHeight) {
+                constraints.copy(
+                  minHeight = desiredHeight.coerceAtLeast(0),
+                  maxHeight = desiredHeight.coerceAtLeast(0),
+                )
+              } else {
+                constraints
+              }
+              val placeable = measurable.measure(childConstraints)
+              val layoutHeight = if (hasBoundedHeight) boxHeight else placeable.height
+              layout(placeable.width, layoutHeight) {
+                placeable.placeRelative(0, 0)
+              }
             },
-            checkedSuggestions = NotesEngine.getCheckedItemSuggestions(draft, newChecklistItemText),
-            onSelectCheckedSuggestion = { suggestedItem ->
-              draft = NotesEngine.applyCheckedItemSuggestion(draft, suggestedItem.id)
-              newChecklistItemText = ""
+        ) {
+          CheckedChecklistItemsSheet(
+            draft = draft,
+            onDraftChange = { updateDraft(it) },
+            onDismiss = {
+              focusManager.clearFocus()
+              animateCheckedSheetTo(false)
             },
-            suggestionsAbove = true,
-            inputFocusRequester = checklistInputFocusRequester,
-            modifier = Modifier.fillMaxWidth(),
           )
         }
       }
@@ -588,7 +979,7 @@ internal fun SingleNoteView(
               selectedColor = draft.color,
               onSelectColor = { newColor ->
                 val updated = draft.copy(color = newColor)
-                draft = updated
+                updateDraft(updated)
                 onAutoSave(updated, newlyCreatedLabels)
               },
               modifier = Modifier
@@ -615,7 +1006,7 @@ internal fun SingleNoteView(
           ) {
             NoteLabelsSection(
               draft = draft,
-              onDraftChange = { draft = it },
+              onDraftChange = { updateDraft(it) },
               availableLabels = availableLabels,
               newlyCreatedLabels = newlyCreatedLabels,
               onNewlyCreatedLabelsChange = { newlyCreatedLabels = it },
@@ -1019,6 +1410,7 @@ internal fun NoteEditorContent(
   autoFocusTitle: Boolean,
   minContentLines: Int = 5,
   showInlineChecklistInput: Boolean = true,
+  showCheckedSectionInline: Boolean = true,
   scrollState: ScrollState? = null,
   viewportCoordinates: LayoutCoordinates? = null,
   bottomOverlayCoordinates: LayoutCoordinates? = null,
@@ -1550,7 +1942,8 @@ internal fun NoteEditorContent(
           }
         }
 
-        // Add new checklist item row (shown inline in add-note view; pinned at bottom in full edit view)
+        // Add new checklist item row (shown inline in add-note view; in full edit view, show an
+        // inline plus + empty input row aligned with checkboxes that spawns & focuses a new item)
         if (showInlineChecklistInput) {
           ChecklistItemInputRow(
             text = newChecklistItemText,
@@ -1572,10 +1965,35 @@ internal fun NoteEditorContent(
               newChecklistItemText = ""
             },
           )
+        } else if (!draft.isTrashed) {
+          InlineChecklistAddRow(
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              val baseDraft = latestDraftRef.value
+              val existingTrailingEmpty = baseDraft.uncheckedItems.lastOrNull()?.takeIf { it.text.isEmpty() }
+              if (existingTrailingEmpty != null) {
+                pendingChecklistFocusRequest = PendingChecklistItemFocusRequest(
+                  itemId = existingTrailingEmpty.id,
+                  cursorOffset = 0,
+                )
+              } else {
+                val newItem = NoteChecklistItem(text = "", isChecked = false, indentLevel = 0)
+                val nextDraft = baseDraft.copy(
+                  checklistItems = baseDraft.checklistItems + newItem,
+                )
+                latestDraftRef.value = nextDraft
+                currentOnDraftChange(nextDraft)
+                pendingChecklistFocusRequest = PendingChecklistItemFocusRequest(
+                  itemId = newItem.id,
+                  cursorOffset = 0,
+                )
+              }
+            },
+          )
         }
 
-        // Checked items section
-        if (checkedItems.isNotEmpty()) {
+        // Checked items section (inline in add-note view; pulled up from bottom in SingleNoteView)
+        if (showCheckedSectionInline && checkedItems.isNotEmpty()) {
           HorizontalDivider(
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
             modifier = Modifier.padding(vertical = 2.dp),
@@ -1612,29 +2030,34 @@ internal fun NoteEditorContent(
               )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-              TextButton(
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              IconButton(
                 onClick = { onDraftChange(NotesEngine.uncheckAllItems(draft)) },
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 modifier = Modifier
-                  .height(28.dp)
+                  .size(36.dp)
                   .testTag("editor_uncheck_all_button"),
               ) {
-                Text("Uncheck all", style = MaterialTheme.typography.labelMedium)
+                Icon(
+                  imageVector = Icons.Default.CheckBoxOutlineBlank,
+                  contentDescription = "Uncheck all",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
+                )
               }
-              TextButton(
+              IconButton(
                 onClick = { onDraftChange(NotesEngine.deleteCheckedItems(draft)) },
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 modifier = Modifier
-                  .height(28.dp)
+                  .size(36.dp)
                   .testTag("editor_delete_checked_button"),
               ) {
-                Text(
-                  text = "Delete checked",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = MaterialTheme.colorScheme.error,
+                Icon(
+                  imageVector = Icons.Default.DeleteSweep,
+                  contentDescription = "Delete checked",
+                  tint = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(20.dp),
                 )
               }
             }
@@ -2284,6 +2707,186 @@ private fun ChecklistEditorRow(
         },
         modifier = Modifier.padding(start = 28.dp + indentStartPadding, end = 0.dp, top = 2.dp, bottom = 4.dp),
       )
+    }
+  }
+}
+
+@Composable
+private fun InlineChecklistAddRow(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Row(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("editor_checklist_inline_add_row"),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Spacer(modifier = Modifier.width(20.dp))
+    Box(
+      modifier = Modifier
+        .size(28.dp)
+        .clip(CircleShape)
+        .clickable(onClick = onClick)
+        .testTag("editor_checklist_inline_add_icon"),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Default.Add,
+        contentDescription = "Add checklist item",
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(18.dp),
+      )
+    }
+    Box(
+      modifier = Modifier
+        .weight(1f)
+        .clip(RoundedCornerShape(8.dp))
+        .clickable(onClick = onClick)
+        .padding(horizontal = 2.dp, vertical = 4.dp)
+        .testTag("editor_checklist_inline_add_input"),
+      contentAlignment = Alignment.CenterStart,
+    ) {
+      Text(
+        text = "",
+        style = MaterialTheme.typography.bodyLarge,
+      )
+    }
+    Spacer(modifier = Modifier.width(24.dp))
+  }
+}
+
+@Composable
+private fun CheckedChecklistItemsSheet(
+  draft: NoteItem,
+  onDraftChange: (NoteItem) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val checkedItems = draft.checkedItems
+  val scrollState = rememberScrollState()
+  val haptic = LocalHapticFeedback.current
+  val currentDraft by rememberUpdatedState(draft)
+  val currentOnDraftChange by rememberUpdatedState(onDraftChange)
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .testTag("editor_checked_items_sheet"),
+  ) {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = "${checkedItems.size} checked",
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        IconButton(
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            currentOnDraftChange(NotesEngine.uncheckAllItems(currentDraft))
+          },
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("editor_uncheck_all_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.CheckBoxOutlineBlank,
+            contentDescription = "Uncheck all",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+        IconButton(
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            currentOnDraftChange(NotesEngine.deleteCheckedItems(currentDraft))
+          },
+          modifier = Modifier
+            .size(36.dp)
+            .testTag("editor_delete_checked_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.DeleteSweep,
+            contentDescription = "Delete checked",
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier
+            .size(32.dp)
+            .testTag("editor_checked_items_close"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Close,
+            contentDescription = "Close checked items",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+    }
+
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(scrollState)
+        .padding(horizontal = 16.dp, vertical = 6.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      checkedItems.forEach { item ->
+        key(item.id) {
+          ChecklistEditorRow(
+            item = item,
+            onToggleChecked = {
+              val base = currentDraft
+              currentOnDraftChange(
+                base.copy(
+                  checklistItems = base.checklistItems.map {
+                    if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
+                  },
+                ),
+              )
+            },
+            onTextChange = { updatedText ->
+              val result = NotesEngine.editChecklistItemText(currentDraft, item.id, updatedText)
+              currentOnDraftChange(result.note)
+            },
+            onSplitAtCursor = { currentText, selStart, selEnd ->
+              val result = NotesEngine.splitChecklistItemAtCursor(
+                note = currentDraft,
+                itemId = item.id,
+                selectionStart = selStart,
+                selectionEnd = selEnd,
+                currentText = currentText,
+              )
+              currentOnDraftChange(result.note)
+            },
+            onDelete = {
+              val base = currentDraft
+              currentOnDraftChange(
+                base.copy(
+                  checklistItems = base.checklistItems.filterNot { it.id == item.id },
+                ),
+              )
+            },
+          )
+        }
+      }
     }
   }
 }

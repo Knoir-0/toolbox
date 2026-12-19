@@ -2275,7 +2275,7 @@ internal fun executeScannedCodeAction(
 
 /**
  * Renders the autofocus indicator (`camera_smart_af_indicator` for Smart ML Kit Object Detection
- * Autofocus, or `camera_focus_indicator` during a 7-second Manual Tap-to-Focus Override) with the
+ * Autofocus, or `camera_focus_indicator` during a 9-second Manual Tap-to-Focus Override) with the
  * normal autofocus appearance: focus ring, center color dot, and center-radius sampled hex color
  * pill (`camera_focus_color_pill`), without a box or label badge.
  */

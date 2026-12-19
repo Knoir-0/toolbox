@@ -102,10 +102,10 @@ const val NIGHT_AUTO_ENTER_P75_LUMA = 115
 const val NIGHT_AUTO_EXIT_P75_LUMA = 140
 
 /**
- * Duration (`7000ms` = 7 seconds) for which a manual tap-to-focus override locks focus
+ * Duration (`9000ms` = 9 seconds) for which a manual tap-to-focus override locks focus
  * before automatically returning to ML Kit object detection smart autofocus.
  */
-const val MANUAL_FOCUS_OVERRIDE_DURATION_MS = 7000L
+const val MANUAL_FOCUS_OVERRIDE_DURATION_MS = 9000L
 
 /**
  * Natural frequency (rad/s) for the sticky autofocus trajectory controller, governing how
@@ -171,12 +171,18 @@ const val STICKY_AF_ONE_EURO_BETA = 2.8f
 const val STICKY_AF_ONE_EURO_DERIVATIVE_CUTOFF_HZ = 1.0f
 
 /**
- * Minimum interval (`220ms`) and destination shift (`0.028f` normalized units) between
- * hardware Camera2 `CONTROL_AF_REGIONS` repeating-request updates during continuous Smart AF,
- * preventing 60/120 Hz reticle frames from thrashing the HAL's 3A convergence loop.
+ * Minimum interval (`480ms`), destination shift (`0.06f` normalized units), and maximum active-scan
+ * deferral (`1200ms`) between hardware Camera2 `CONTROL_AF_REGIONS` repeating-request updates during
+ * continuous Smart AF, preventing mid-sweep 3A restarts and bounding-box jitter from thrashing focus.
  */
-const val STICKY_AF_HARDWARE_MIN_INTERVAL_MS = 220L
-const val STICKY_AF_HARDWARE_MIN_DELTA_NORM = 0.028f
+const val STICKY_AF_HARDWARE_MIN_INTERVAL_MS = 480L
+const val STICKY_AF_HARDWARE_MIN_DELTA_NORM = 0.06f
+const val STICKY_AF_HARDWARE_SCAN_DEFERRAL_MS = 1200L
+const val STICKY_AF_SWITCH_CONFIRM_FRAMES = 2
+const val STICKY_AF_SWITCH_CONFIRM_DISTANCE_NORM = 0.14f
+const val STICKY_AF_GYRO_MOTION_THRESHOLD_RAD_PER_SEC = 0.75f
+const val STICKY_AF_ACCEL_MOTION_THRESHOLD_MPS2 = 1.6f
+const val STICKY_AF_MOTION_SETTLE_HOLD_MS = 260L
 
 val CAMERA_ZOOM_PRESETS: List<Float> = listOf(1.0f, 2.0f, 3.0f, 5.0f)
 
@@ -8506,7 +8512,7 @@ object CameraEngine {
 
   /**
    * Returns `true` if a manual tap-to-focus override started at [manualFocusTimestampMs]
-   * is still active at [nowMs] within [overrideDurationMs] (defaults to [MANUAL_FOCUS_OVERRIDE_DURATION_MS] = 7000ms).
+   * is still active at [nowMs] within [overrideDurationMs] (defaults to [MANUAL_FOCUS_OVERRIDE_DURATION_MS] = 9000ms).
    */
   fun isManualFocusOverrideActive(
     manualFocusTimestampMs: Long,
@@ -8520,7 +8526,7 @@ object CameraEngine {
 
   /**
    * Returns the remaining duration in milliseconds for an active manual focus override,
-   * or `0L` if the 7-second override has expired.
+   * or `0L` if the 9-second override has expired.
    */
   fun remainingManualFocusOverrideMs(
     manualFocusTimestampMs: Long,
@@ -8561,7 +8567,7 @@ object CameraEngine {
 
   /**
    * Resolves the currently active camera focus target:
-   * - If [manualTarget] is non-null and its 7-second override window ([overrideDurationMs]) has not expired at [nowMs],
+   * - If [manualTarget] is non-null and its 9-second override window ([overrideDurationMs]) has not expired at [nowMs],
    *   returns [manualTarget] with [CameraFocusSource.MANUAL_OVERRIDE].
    * - Otherwise, falls back to [smartAutoTarget] (driven by ML Kit Object Detection).
    */
@@ -9724,6 +9730,7 @@ object CameraEngine {
     analyzedAtMs: Long = System.currentTimeMillis(),
     streamMode: Boolean = true,
     context: Context? = null,
+    isHardwareAfScanning: Boolean = false,
   ): CameraSmartFocusTarget? {
     if (bitmap.width <= 16 || bitmap.height <= 16) return null
     var orientedBitmap: Bitmap? = null
@@ -9820,6 +9827,17 @@ object CameraEngine {
       }
 
       if (fallbackToSalientRegion) {
+        // While hardware AF is actively sweeping (frame may be momentarily defocused), hold the
+        // current Smart AF target rather than letting edge-based saliency jump onto background edges.
+        if (isHardwareAfScanning &&
+          previousTarget != null &&
+          previousTarget.source == CameraFocusSource.ML_OBJECT_AUTO
+        ) {
+          retainSmartFocusTargetOnDropout(
+            previousTarget = previousTarget,
+            timestampMs = analyzedAtMs,
+          )?.let { return it }
+        }
         val salientBoxes = extractSalientRegionsFromBitmap(oriented, maxRegions = 3)
         if (salientBoxes.isNotEmpty()) {
           val salientCandidates = salientBoxes.mapIndexed { idx, box ->
@@ -9830,12 +9848,12 @@ object CameraEngine {
               confidence = (0.82f - idx * 0.08f).coerceAtLeast(0.60f),
             )
           }
-          // When holding a strong lock on a classified object that dropped out for just 1-2 frames,
+          // When holding a strong lock on a classified object that dropped out for a few frames,
           // only switch to a salient fallback region if one aligns with the tracked subject; otherwise coast.
           if (previousTarget != null &&
             previousTarget.source == CameraFocusSource.ML_OBJECT_AUTO &&
             previousTarget.categoryLabel != null &&
-            previousTarget.missedDetectionFrames < 2
+            previousTarget.missedDetectionFrames < 4
           ) {
             val matchingSalient = salientCandidates.filter { isSameTrackedSubject(it, previousTarget) }
             if (matchingSalient.isEmpty()) {
@@ -9882,22 +9900,52 @@ object CameraEngine {
     mirrorFront: Boolean = false,
     zoom: Float = 1.0f,
     weight: Int = 1000,
+    viewWidth: Int = 0,
+    viewHeight: Int = 0,
+    previewWidth: Int = 0,
+    previewHeight: Int = 0,
   ): CameraSensorMeteringRegion? {
     if (sensorWidth <= 16 || sensorHeight <= 16) return null
     if (!target.normX.isFinite() || !target.normY.isFinite()) return null
     val clampedZoom = coerceZoom(zoom)
+    val normOrientation = ((sensorOrientationDegrees % 360) + 360) % 360
 
-    // Un-mirror front-camera SurfaceTexture horizontal mirror once and un-zoom viewfinder coordinates into full sensor stream normalized space
-    val vfX = if (lensFacing == CameraLensFacing.FRONT) {
+    // Un-mirror front-camera SurfaceTexture horizontal mirror once
+    val rawVfX = if (lensFacing == CameraLensFacing.FRONT) {
       (1f - target.clampedX).coerceIn(0.08f, 0.92f)
     } else {
       target.clampedX
     }
-    val vfY = target.clampedY
+    val rawVfY = target.clampedY
+
+    // Account for TextureView center-crop when viewfinder aspect ratio differs from the sensor/preview stream
+    var vfX = rawVfX
+    var vfY = rawVfY
+    var cropScaleX = 1f
+    var cropScaleY = 1f
+    if (viewWidth > 0 && viewHeight > 0) {
+      val streamW = if (previewWidth > 0 && previewHeight > 0) previewWidth else sensorWidth
+      val streamH = if (previewWidth > 0 && previewHeight > 0) previewHeight else sensorHeight
+      val uprightStreamW = if (normOrientation == 90 || normOrientation == 270) streamH else streamW
+      val uprightStreamH = if (normOrientation == 90 || normOrientation == 270) streamW else streamH
+      if (uprightStreamW > 0 && uprightStreamH > 0) {
+        val viewAspect = viewWidth.toFloat() / viewHeight.toFloat()
+        val streamAspect = uprightStreamW.toFloat() / uprightStreamH.toFloat()
+        if (streamAspect > viewAspect * 1.01f) {
+          // Stream is wider than viewfinder -> horizontal center-crop
+          cropScaleX = (viewAspect / streamAspect).coerceIn(0.25f, 1f)
+          vfX = (0.5f + (rawVfX - 0.5f) * cropScaleX).coerceIn(0.04f, 0.96f)
+        } else if (viewAspect > streamAspect * 1.01f) {
+          // Viewfinder is wider than stream -> vertical center-crop
+          cropScaleY = (streamAspect / viewAspect).coerceIn(0.25f, 1f)
+          vfY = (0.5f + (rawVfY - 0.5f) * cropScaleY).coerceIn(0.04f, 0.96f)
+        }
+      }
+    }
+
     val unzoomedX = (0.5f + (vfX - 0.5f) / clampedZoom).coerceIn(0.04f, 0.96f)
     val unzoomedY = (0.5f + (vfY - 0.5f) / clampedZoom).coerceIn(0.04f, 0.96f)
 
-    val normOrientation = ((sensorOrientationDegrees % 360) + 360) % 360
     val (sensorCenterX, sensorCenterY) = when (normOrientation) {
       90 -> Pair(unzoomedY, (1f - unzoomedX).coerceIn(0f, 1f))
       180 -> Pair((1f - unzoomedX).coerceIn(0f, 1f), (1f - unzoomedY).coerceIn(0f, 1f))
@@ -9911,16 +9959,21 @@ object CameraEngine {
     }
     val (normHalfW, normHalfH) = if (box != null && !target.isManualOverride) {
       // Focus tightly on the core 55% of the detected object's bounding box
-      val rawHalfW = (box.width * 0.275f / clampedZoom).coerceIn(0.05f, 0.22f)
-      val rawHalfH = (box.height * 0.275f / clampedZoom).coerceIn(0.05f, 0.22f)
+      val rawHalfW = (box.width * 0.275f * cropScaleX / clampedZoom).coerceIn(0.05f, 0.22f)
+      val rawHalfH = (box.height * 0.275f * cropScaleY / clampedZoom).coerceIn(0.05f, 0.22f)
       if (normOrientation == 90 || normOrientation == 270) {
         Pair(rawHalfH, rawHalfW)
       } else {
         Pair(rawHalfW, rawHalfH)
       }
     } else {
-      val spotHalf = (0.075f / clampedZoom).coerceIn(0.04f, 0.12f)
-      Pair(spotHalf, spotHalf)
+      val spotHalfX = (0.075f * cropScaleX / clampedZoom).coerceIn(0.04f, 0.12f)
+      val spotHalfY = (0.075f * cropScaleY / clampedZoom).coerceIn(0.04f, 0.12f)
+      if (normOrientation == 90 || normOrientation == 270) {
+        Pair(spotHalfY, spotHalfX)
+      } else {
+        Pair(spotHalfX, spotHalfY)
+      }
     }
     if (!normHalfW.isFinite() || !normHalfH.isFinite()) return null
 
@@ -10030,7 +10083,7 @@ object CameraEngine {
   }
 
   /**
-   * Seeds [smartTarget]'s current reticle position from [manualTarget] when a 7-second manual
+   * Seeds [smartTarget]'s current reticle position from [manualTarget] when a 9-second manual
    * tap-to-focus override expires, so the reticle glides smoothly back to the smart-AF subject
    * instead of teleporting.
    */
@@ -10052,10 +10105,72 @@ object CameraEngine {
   }
 
   /**
-   * Decouples hardware Camera2 3A (`CONTROL_AF_REGIONS` / `CONTROL_AE_REGIONS`) updates from
-   * 60/120 Hz UI reticle animation frames. Always fires immediately for manual tap-to-focus
-   * overrides and manual-to-smart transitions, while throttling continuous Smart AF updates
-   * by [minIntervalMs] and destination delta [minDeltaNorm].
+   * Requires [requiredFrames] consecutive detections of a competing subject before Smart AF
+   * switches away from [currentTarget], preventing single-frame ML flicker from hunting focus.
+   */
+  fun debounceSmartAutofocusTargetSwitch(
+    currentTarget: CameraSmartFocusTarget?,
+    candidateTarget: CameraSmartFocusTarget,
+    debounceState: CameraAutofocusSwitchDebounceState?,
+    nowMs: Long = System.currentTimeMillis(),
+    requiredFrames: Int = STICKY_AF_SWITCH_CONFIRM_FRAMES,
+    sameSubjectDistanceNorm: Float = STICKY_AF_SWITCH_CONFIRM_DISTANCE_NORM,
+  ): Pair<CameraAutofocusSwitchDebounceState?, CameraSmartFocusTarget> {
+    if (currentTarget == null ||
+      candidateTarget.isManualOverride ||
+      currentTarget.source != CameraFocusSource.ML_OBJECT_AUTO ||
+      requiredFrames <= 1
+    ) {
+      return Pair(null, candidateTarget)
+    }
+
+    val sameTrack = currentTarget.trackingId != null &&
+      candidateTarget.trackingId != null &&
+      currentTarget.trackingId == candidateTarget.trackingId
+    val shiftFromCurrent = kotlin.math.hypot(
+      (candidateTarget.clampedTargetX - currentTarget.clampedTargetX).toDouble(),
+      (candidateTarget.clampedTargetY - currentTarget.clampedTargetY).toDouble(),
+    ).toFloat()
+
+    // Same tracked object or small incremental motion -> accept immediately and clear pending switch
+    if (sameTrack || shiftFromCurrent <= sameSubjectDistanceNorm) {
+      return Pair(null, candidateTarget)
+    }
+
+    // Distinct challenger: confirm across consecutive frames before switching
+    val matchesPending = debounceState != null && (
+      (debounceState.pendingTrackingId != null &&
+        candidateTarget.trackingId != null &&
+        debounceState.pendingTrackingId == candidateTarget.trackingId) ||
+        kotlin.math.hypot(
+          (candidateTarget.clampedTargetX - debounceState.pendingTargetX).toDouble(),
+          (candidateTarget.clampedTargetY - debounceState.pendingTargetY).toDouble(),
+        ).toFloat() <= sameSubjectDistanceNorm
+      ) && (nowMs - debounceState.firstSeenMs) <= 1800L
+
+    val nextCount = if (matchesPending) debounceState.consecutiveFrames + 1 else 1
+    if (nextCount >= requiredFrames) {
+      return Pair(null, candidateTarget)
+    }
+
+    val nextDebounce = CameraAutofocusSwitchDebounceState(
+      pendingTargetX = candidateTarget.clampedTargetX,
+      pendingTargetY = candidateTarget.clampedTargetY,
+      pendingTrackingId = candidateTarget.trackingId,
+      pendingCategoryLabel = candidateTarget.categoryLabel,
+      consecutiveFrames = nextCount,
+      firstSeenMs = if (matchesPending) debounceState.firstSeenMs else nowMs,
+    )
+    return Pair(nextDebounce, currentTarget)
+  }
+
+  /**
+   * Decouples hardware Camera2 3A (`CONTROL_AF_REGIONS`) updates from 60/120 Hz UI reticle
+   * animation frames. Always fires immediately for manual tap-to-focus overrides and
+   * manual-to-smart transitions, while gating continuous Smart AF updates on:
+   * - device motion stability ([isDeviceMovingFast])
+   * - active Camera2 AF scan completion ([isHardwareAfScanning] up to [maxScanDeferralMs])
+   * - minimum elapsed time ([minIntervalMs]) and destination shift ([minDeltaNorm]).
    */
   fun shouldUpdateHardwareAfRegion(
     lastAppliedTarget: CameraSmartFocusTarget?,
@@ -10064,8 +10179,11 @@ object CameraEngine {
     nowUptimeMs: Long,
     minIntervalMs: Long = STICKY_AF_HARDWARE_MIN_INTERVAL_MS,
     minDeltaNorm: Float = STICKY_AF_HARDWARE_MIN_DELTA_NORM,
+    isHardwareAfScanning: Boolean = false,
+    isDeviceMovingFast: Boolean = false,
+    maxScanDeferralMs: Long = STICKY_AF_HARDWARE_SCAN_DEFERRAL_MS,
   ): Boolean {
-    if (candidateTarget == null) return false
+    if (candidateTarget == null) return lastAppliedTarget != null
     if (lastAppliedTarget == null) return true
 
     // Manual tap-to-focus always updates immediately when newly triggered or moved
@@ -10082,8 +10200,15 @@ object CameraEngine {
     // Returning from manual override back to continuous Smart AF always updates immediately
     if (lastAppliedTarget.isManualOverride) return true
 
+    // Pause continuous Smart AF region pushes while the phone is panning fast
+    if (isDeviceMovingFast) return false
+
+    val elapsedMs = nowUptimeMs - lastAppliedUptimeMs
+    // Let an in-progress hardware AF sweep finish converging before restarting 3A, up to maxScanDeferralMs
+    if (isHardwareAfScanning && elapsedMs < maxScanDeferralMs) return false
+
     // Continuous Smart AF: gate by time interval and destination movement
-    if ((nowUptimeMs - lastAppliedUptimeMs) < minIntervalMs) return false
+    if (elapsedMs < minIntervalMs) return false
     val destDelta = kotlin.math.hypot(
       (candidateTarget.clampedTargetX - lastAppliedTarget.clampedTargetX).toDouble(),
       (candidateTarget.clampedTargetY - lastAppliedTarget.clampedTargetY).toDouble(),
@@ -10106,9 +10231,11 @@ object CameraEngine {
   }
 
   /**
-   * Chooses the smoothest supported Camera2 `CONTROL_AF_MODE` for the current focus state.
-   * Prefers `CONTROL_AF_MODE_CONTINUOUS_VIDEO` during continuous Smart AF because Android HALs
-   * tune it for damped, cinema-like focus pulls without abrupt contrast-hunt stepping.
+   * Chooses the most stable supported Camera2 `CONTROL_AF_MODE` for the current capture mode and
+   * focus state:
+   * - Manual tap-to-focus: `CONTROL_AF_MODE_AUTO` (locked scan via `AF_TRIGGER_START`)
+   * - Video mode: `CONTROL_AF_MODE_CONTINUOUS_VIDEO` (damped cinema pulls)
+   * - Still / Scan / Note / Vision modes: `CONTROL_AF_MODE_CONTINUOUS_PICTURE` (decisive PDAF lock)
    */
   fun selectSmoothHardwareAfMode(
     availableAfModes: IntArray,
@@ -10118,14 +10245,26 @@ object CameraEngine {
     if (isManualOverride && CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes) {
       return CaptureRequest.CONTROL_AF_MODE_AUTO
     }
-    return when {
-      CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in availableAfModes ->
-        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-      CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in availableAfModes ->
-        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-      CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes ->
-        CaptureRequest.CONTROL_AF_MODE_AUTO
-      else -> null
+    return if (captureMode == CameraCaptureMode.VIDEO) {
+      when {
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in availableAfModes ->
+          CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in availableAfModes ->
+          CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes ->
+          CaptureRequest.CONTROL_AF_MODE_AUTO
+        else -> null
+      }
+    } else {
+      when {
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in availableAfModes ->
+          CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in availableAfModes ->
+          CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes ->
+          CaptureRequest.CONTROL_AF_MODE_AUTO
+        else -> null
+      }
     }
   }
 

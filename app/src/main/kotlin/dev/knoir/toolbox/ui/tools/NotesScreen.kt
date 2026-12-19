@@ -939,10 +939,6 @@ fun NotesScreen(
           }
           editingNote = null
         },
-        onCopyToClipboard = { draftToCopy ->
-          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          copyNoteToClipboard(context, draftToCopy)
-        },
       )
     } else if (showManageLabelsDialog) {
       ManageLabelsFullScreenView(

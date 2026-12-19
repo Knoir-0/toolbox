@@ -14,6 +14,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraExtensionCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
 import android.os.Build
 import android.util.Range
 import androidx.compose.runtime.getValue
@@ -66,7 +67,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Indicates whether the active camera focus target is driven by default continuous autofocus,
- * ML Kit Object Detection smart autofocus, or a 7-second manual user override.
+ * ML Kit Object Detection smart autofocus, or a 9-second manual user override.
  */
 enum class CameraFocusSource(
   val displayName: String,
@@ -257,7 +258,7 @@ data class CameraSmartFocusTarget(
   val isSmartObjectFocus: Boolean get() = source == CameraFocusSource.ML_OBJECT_AUTO
   val badgeLabel: String
     get() = when (source) {
-      CameraFocusSource.MANUAL_OVERRIDE -> "Manual • 7s"
+      CameraFocusSource.MANUAL_OVERRIDE -> "Manual • 9s"
       CameraFocusSource.ML_OBJECT_AUTO -> {
         val cleanLabel = categoryLabel?.takeIf { it.isNotBlank() }
         if (cleanLabel != null) "Smart AF • $cleanLabel" else "Smart AF"
@@ -277,6 +278,37 @@ data class CameraAutofocusOneEuroState(
   val filteredDy: Float = 0f,
   val trackingId: Int? = null,
   val lastTimestampMs: Long = 0L,
+)
+
+/**
+ * Live Camera2 hardware 3A autofocus & lens telemetry extracted from `TotalCaptureResult`.
+ */
+data class CameraHardwareAfStatus(
+  val afState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE,
+  val lensState: Int = CaptureResult.LENS_STATE_STATIONARY,
+  val updatedUptimeMs: Long = 0L,
+) {
+  val isScanning: Boolean
+    get() = afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN ||
+      afState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN ||
+      lensState == CaptureResult.LENS_STATE_MOVING
+
+  val isFocused: Boolean
+    get() = afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
+      afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+}
+
+/**
+ * Multi-frame confirmation state preventing single-frame ML detection flicker from
+ * causing Smart Autofocus to jump to a competing subject.
+ */
+data class CameraAutofocusSwitchDebounceState(
+  val pendingTargetX: Float,
+  val pendingTargetY: Float,
+  val pendingTrackingId: Int? = null,
+  val pendingCategoryLabel: String? = null,
+  val consecutiveFrames: Int = 1,
+  val firstSeenMs: Long = 0L,
 )
 
 /**

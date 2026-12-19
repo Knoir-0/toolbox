@@ -9,8 +9,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -147,10 +149,17 @@ class NotesScreenTest {
     composeTestRule.onNodeWithTag("editor_save_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("single_note_title").assertDoesNotExist()
     composeTestRule.onNodeWithTag("single_note_subtext").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("editor_undo_button").assertIsDisplayed().assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("editor_redo_button").assertIsDisplayed().assertIsNotEnabled()
     composeTestRule.onNodeWithTag("editor_pin_button").assertIsDisplayed()
+    val undoBounds = composeTestRule.onNodeWithTag("editor_undo_button").fetchSemanticsNode().boundsInRoot
+    val redoBounds = composeTestRule.onNodeWithTag("editor_redo_button").fetchSemanticsNode().boundsInRoot
+    val editorPinBounds = composeTestRule.onNodeWithTag("editor_pin_button").fetchSemanticsNode().boundsInRoot
+    assertTrue("Undo button should be to the left of Redo button", undoBounds.right <= redoBounds.left)
+    assertTrue("Redo button should be to the left of Pin button", redoBounds.right <= editorPinBounds.left)
     composeTestRule.onNodeWithTag("editor_checklist_toggle").assertIsDisplayed()
     composeTestRule.onNodeWithTag("editor_archive_button").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("editor_copy_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("editor_copy_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("editor_delete_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("editor_title_input").assertIsDisplayed()
     composeTestRule.onNodeWithTag("editor_content_input").assertIsDisplayed()
@@ -1823,5 +1832,208 @@ class NotesScreenTest {
       "Expected cursor near start of subtask title when tapping left edge, got $subtaskSelection",
       subtaskSelection.collapsed && subtaskSelection.start < 5,
     )
+  }
+
+  @Test
+  fun singleNoteEditor_undoAndRedoWorkForTextNoteAndChecklist() {
+    val repo = InMemoryNotesRepository(
+      initialNotes = listOf(
+        NoteItem(
+          id = "n-undo",
+          title = "Field Notes",
+          content = "Initial text",
+        ),
+        NoteItem(
+          id = "chk-undo",
+          title = "Packing",
+          isChecklist = true,
+          checklistItems = listOf(
+            NoteChecklistItem(id = "c1", text = "Tent", isChecked = false),
+          ),
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        NotesScreen(repository = repo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // 1. Text note undo/redo
+    composeTestRule.onNodeWithTag("note_card_n-undo").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("editor_undo_button").assertIsDisplayed().assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("editor_redo_button").assertIsDisplayed().assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("editor_copy_button").assertDoesNotExist()
+
+    composeTestRule.onNodeWithTag("editor_title_input").performTextInput(" 2026")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("editor_undo_button").assertIsEnabled()
+    composeTestRule.onNodeWithTag("editor_redo_button").assertIsNotEnabled()
+
+    composeTestRule.onNodeWithTag("editor_undo_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("editor_title_input").assertTextEquals("Field Notes")
+    composeTestRule.onNodeWithTag("editor_undo_button").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("editor_redo_button").assertIsEnabled()
+
+    composeTestRule.onNodeWithTag("editor_redo_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("editor_title_input").assertTextEquals("Field Notes 2026")
+
+    composeTestRule.onNodeWithTag("single_note_back_button").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("Field Notes 2026", repo.loadNotes().first { it.id == "n-undo" }.title)
+
+    // 2. Checklist undo/redo
+    composeTestRule.onNodeWithTag("note_card_chk-undo").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("editor_undo_button").assertIsDisplayed().assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("editor_redo_button").assertIsDisplayed().assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("editor_copy_button").assertDoesNotExist()
+
+    composeTestRule.onNodeWithTag("editor_new_checklist_input").performTextInput("Lantern")
+    composeTestRule.onNodeWithTag("editor_add_checklist_item").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Lantern").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("editor_undo_button").assertIsEnabled()
+
+    composeTestRule.onNodeWithTag("editor_undo_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Lantern").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("editor_redo_button").assertIsEnabled()
+
+    composeTestRule.onNodeWithTag("editor_redo_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Lantern").assertIsDisplayed()
+  }
+
+  @Test
+  fun singleNoteEditor_inlineChecklistAddRowAlignsWithCheckboxesAndCreatesFocusedItem() {
+    val repo = InMemoryNotesRepository(
+      initialNotes = listOf(
+        NoteItem(
+          id = "chk-inline-add",
+          title = "Errands",
+          isChecklist = true,
+          checklistItems = listOf(
+            NoteChecklistItem(id = "e1", text = "Post office", isChecked = false),
+            NoteChecklistItem(id = "e2", text = "Hardware store", isChecked = true),
+          ),
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        NotesScreen(repository = repo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("note_card_chk-inline-add").performClick()
+    composeTestRule.waitForIdle()
+
+    val checkboxBounds = composeTestRule.onNodeWithTag("editor_checkbox_e1").fetchSemanticsNode().boundsInRoot
+    val plusIconBounds = composeTestRule.onNodeWithTag("editor_checklist_inline_add_icon").fetchSemanticsNode().boundsInRoot
+    val emptyInputBounds = composeTestRule.onNodeWithTag("editor_checklist_inline_add_input").fetchSemanticsNode().boundsInRoot
+
+    assertEquals(
+      "Plus icon should be horizontally aligned with checklist checkboxes",
+      checkboxBounds.center.x,
+      plusIconBounds.center.x,
+      2f,
+    )
+    assertTrue(
+      "Empty input should be directly to the right of the plus icon",
+      emptyInputBounds.left >= plusIconBounds.right - 1f,
+    )
+
+    // Tapping the empty input next to the plus icon initializes a new empty item at the bottom and focuses it
+    composeTestRule.onNodeWithTag("editor_checklist_inline_add_input").performClick()
+    composeTestRule.waitForIdle()
+
+    val focusedNode = composeTestRule.onNode(androidx.compose.ui.test.isFocused())
+    focusedNode.assertIsDisplayed()
+    focusedNode.performTextInput("Pharmacy")
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("single_note_back_button").performClick()
+    composeTestRule.waitForIdle()
+
+    val saved = repo.loadNotes().first { it.id == "chk-inline-add" }
+    assertEquals(listOf("Post office", "Pharmacy"), saved.uncheckedItems.map { it.text })
+    assertEquals(listOf("Hardware store"), saved.checkedItems.map { it.text })
+  }
+
+  @Test
+  fun singleNoteEditor_checkedItemsPullUpViewAndIconButtonsWork() {
+    val repo = InMemoryNotesRepository(
+      initialNotes = listOf(
+        NoteItem(
+          id = "chk-pullup",
+          title = "Groceries",
+          isChecklist = true,
+          checklistItems = listOf(
+            NoteChecklistItem(id = "u1", text = "Bread", isChecked = false),
+            NoteChecklistItem(id = "c1", text = "Milk", isChecked = true),
+            NoteChecklistItem(id = "c2", text = "Eggs", isChecked = true),
+          ),
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        NotesScreen(repository = repo)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("note_card_chk-pullup").performClick()
+    composeTestRule.waitForIdle()
+
+    // Checked items start collapsed in the pull-up sheet, and the grab handle sits between
+    // the floating list item input and the bottom color/label bar
+    composeTestRule.onNodeWithTag("editor_checked_items_sheet").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("editor_checked_items_panel_toggle").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("editor_checked_items_drag_handle").assertIsDisplayed()
+
+    val inputBarBounds = composeTestRule.onNodeWithTag("single_note_bottom_checklist_input_bar").fetchSemanticsNode().boundsInRoot
+    val handleBounds = composeTestRule.onNodeWithTag("editor_checked_items_panel_toggle").fetchSemanticsNode().boundsInRoot
+    val bottomBarBounds = composeTestRule.onNodeWithTag("single_note_bottom_color_bar").fetchSemanticsNode().boundsInRoot
+    assertTrue(
+      "Grab handle should sit below the floating list item input",
+      handleBounds.top >= inputBarBounds.bottom - 1f,
+    )
+    assertTrue(
+      "Grab handle should sit above the bottom color/label bar",
+      handleBounds.bottom <= bottomBarBounds.top + 1f,
+    )
+
+    // Tapping the grab handle expands the checked items pull-up view with icon buttons
+    composeTestRule.onNodeWithTag("editor_checked_items_panel_toggle").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("editor_checked_items_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Milk").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Eggs").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("editor_uncheck_all_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("editor_delete_checked_button").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Uncheck all").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Delete checked").assertDoesNotExist()
+
+    // Tapping Uncheck all icon button unchecks all items and hides the pull-up sheet
+    composeTestRule.onNodeWithTag("editor_uncheck_all_button").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("editor_checked_items_sheet").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("editor_checked_items_panel_toggle").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Milk").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Eggs").assertIsDisplayed()
   }
 }
