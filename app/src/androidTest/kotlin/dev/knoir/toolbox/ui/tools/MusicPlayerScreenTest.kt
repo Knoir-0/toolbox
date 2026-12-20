@@ -114,11 +114,14 @@ class MusicPlayerScreenTest {
     )
     assertEquals(MusicLibraryTab.HOME, session.tabOrder.first())
     assertEquals(6, session.homePlaylists.size)
-    val initialFirstMixName = MusicPlayerEngine.sortPlaylists(
-      playlists = session.homePlaylists,
+    assertTrue(session.homeFeedPlaylists.size >= 6)
+    val initialFirstMixName = MusicPlayerEngine.partitionAndSortPlaylistsWithPins(
+      playlists = session.homeFeedPlaylists,
+      pinnedPlaylistIds = session.pinnedPlaylistIds,
       sortOrder = session.sortOrder,
       playStats = session.homePlayStats,
       randomSeed = session.randomSortSeed,
+      preserveUnpinnedOrderOnDefaultSort = true,
     ).first().name
     composeTestRule.onNodeWithText(initialFirstMixName).assertIsDisplayed()
 
@@ -920,11 +923,13 @@ class MusicPlayerScreenTest {
     assertNotNull(session)
 
     // 1. Home playlists do not have Delete in their context menu
-    val firstHomeMix = MusicPlayerEngine.sortPlaylists(
-      playlists = session!!.homePlaylists,
+    val firstHomeMix = MusicPlayerEngine.partitionAndSortPlaylistsWithPins(
+      playlists = session!!.homeFeedPlaylists,
+      pinnedPlaylistIds = session.pinnedPlaylistIds,
       sortOrder = session.sortOrder,
       playStats = session.homePlayStats,
       randomSeed = session.randomSortSeed,
+      preserveUnpinnedOrderOnDefaultSort = true,
     ).first()
     composeTestRule.onNodeWithTag("playlist_more_${firstHomeMix.name}").performClick()
     composeTestRule.waitForIdle()
@@ -1919,11 +1924,13 @@ class MusicPlayerScreenTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("home_card_view").assertIsDisplayed()
     val activeSession = MusicPlayerEngine.getActivePlaybackSession()!!
-    val firstHomeMix = MusicPlayerEngine.sortPlaylists(
-      playlists = activeSession.homePlaylists,
+    val firstHomeMix = MusicPlayerEngine.partitionAndSortPlaylistsWithPins(
+      playlists = activeSession.homeFeedPlaylists,
+      pinnedPlaylistIds = activeSession.pinnedPlaylistIds,
       sortOrder = activeSession.sortOrder,
       playStats = activeSession.homePlayStats,
       randomSeed = activeSession.randomSortSeed,
+      preserveUnpinnedOrderOnDefaultSort = true,
     ).first()
     composeTestRule.onNodeWithTag("playlist_time_badge_${firstHomeMix.name}").assertIsDisplayed()
     composeTestRule.onNodeWithTag("playlist_more_${firstHomeMix.name}").assertIsDisplayed()
@@ -2304,7 +2311,7 @@ class MusicPlayerScreenTest {
   }
 
   @Test
-  fun testMiniPlayerDragUpAndLibraryQueueButtonRouteIntoPullUpQueue() {
+  fun testMiniPlayerDragUpOpensNowPlayingAndToolbarOmitsQueueButton() {
     composeTestRule.setContent {
       ToolboxTheme {
         MusicPlayerScreen(
@@ -2315,16 +2322,16 @@ class MusicPlayerScreenTest {
     }
     composeTestRule.waitForIdle()
 
-    // Start playback so mini-player and library queue button appear
+    // Start playback so mini-player appears; toolbar should not render a queue button
     composeTestRule.onNodeWithTag("music_play_all_button").performClick()
     composeTestRule.waitForIdle()
 
     val miniPlayer = composeTestRule.onNodeWithTag("music_player_collapsed")
     miniPlayer.assertIsDisplayed()
     composeTestRule.onNodeWithTag("mini_player_drag_handle", useUnmergedTree = true).assertExists()
-    composeTestRule.onNodeWithTag("music_library_queue_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("music_library_queue_button").assertDoesNotExist()
 
-    // 1. Drag up on the mini-player bar to lift Expanded Now Playing
+    // Drag up on the mini-player bar to lift Expanded Now Playing
     miniPlayer.performTouchInput {
       swipeUp(startY = centerY, endY = centerY - 520f)
     }
@@ -2335,11 +2342,5 @@ class MusicPlayerScreenTest {
     composeTestRule.onNodeWithTag("music_player_collapse_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("music_player_expanded").assertDoesNotExist()
-
-    // 2. Tap Library Queue button -> opens Now Playing directly with the pull-up Queue expanded
-    composeTestRule.onNodeWithTag("music_library_queue_button").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("music_player_expanded").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("music_queue_list").assertIsDisplayed()
   }
 }

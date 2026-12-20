@@ -4154,4 +4154,414 @@ class MusicPlayerEngineTest {
       MusicPlayerEngine.resetPlaybackSession()
     }
   }
+
+  private fun buildSyntheticMixLibrary(): List<MusicTrack> {
+    val tracks = mutableListOf<MusicTrack>()
+    val dur4Min = 4L * 60_000L
+    // Aurora Synth — 2 Synthwave albums (6 tracks each = 48 min) + 2 Synthpop tracks
+    for (i in 1..6) {
+      tracks += MusicTrack(
+        id = "aurora_odyssey_$i",
+        title = "Odyssey Track $i",
+        artist = "Aurora Synth",
+        album = "Midnight Odyssey",
+        genre = "Synthwave",
+        durationMs = dur4Min,
+        trackNumber = i,
+        year = 2024,
+      )
+      tracks += MusicTrack(
+        id = "aurora_grid_$i",
+        title = "Grid Track $i",
+        artist = "Aurora Synth",
+        album = "Solaris Grid",
+        genre = "Synthwave",
+        durationMs = dur4Min,
+        trackNumber = i,
+        year = 2023,
+      )
+    }
+    // Other Synthwave artists (4 artists x 4 tracks = 64 min)
+    listOf("Neon Pulse", "Chrome Horizon", "Laser Drift", "VHS Dreams").forEachIndexed { aIdx, artist ->
+      for (i in 1..4) {
+        tracks += MusicTrack(
+          id = "sw_${aIdx}_$i",
+          title = "$artist Track $i",
+          artist = artist,
+          album = "$artist LP",
+          genre = "Synthwave",
+          durationMs = dur4Min,
+          trackNumber = i,
+          year = 2022 + (aIdx % 3),
+        )
+      }
+    }
+    // Adjacent genre: Synthpop (3 artists x 3 tracks = 36 min)
+    listOf("Pastel Echo", "Velvet Circuits", "Prism Wave").forEachIndexed { aIdx, artist ->
+      for (i in 1..3) {
+        tracks += MusicTrack(
+          id = "sp_${aIdx}_$i",
+          title = "$artist Pop $i",
+          artist = artist,
+          album = "$artist Tape",
+          genre = "Synthpop",
+          durationMs = dur4Min,
+          trackNumber = i,
+          year = 2023,
+        )
+      }
+    }
+    // Unrelated genre from a distant era: Classical (1800s/1970s)
+    for (i in 1..6) {
+      tracks += MusicTrack(
+        id = "classical_$i",
+        title = "Symphony No. $i",
+        artist = "Philharmonic Orchestra",
+        album = "Timeless Works",
+        genre = "Classical",
+        durationMs = dur4Min,
+        trackNumber = i,
+        year = 1972,
+      )
+    }
+    return tracks
+  }
+
+  @Test
+  fun generateContextualMix_songSeed_pinsSongFirstTargetsOneHourAndBlendsRelated() {
+    val library = buildSyntheticMixLibrary()
+    val seedTrack = library.first { it.id == "aurora_odyssey_1" }
+    val mix = MusicPlayerEngine.generateContextualMix(
+      seed = MusicMixSeed.Song(seedTrack),
+      allTracks = library,
+      random = kotlin.random.Random(42),
+    )
+
+    assertEquals("Odyssey Track 1 Mix", mix.name)
+    assertTrue("Mix should not be empty", mix.tracks.isNotEmpty())
+    assertEquals("Seed song must be pinned at index 0", seedTrack.id, mix.tracks.first().id)
+    assertEquals("Mix tracks must be unique", mix.tracks.size, mix.tracks.map { it.id }.toSet().size)
+    assertTrue(
+      "Mix should approach ~1h (got ${mix.totalDurationMs / 60_000L}m)",
+      mix.totalDurationMs in (48L * 60_000L)..(68L * 60_000L),
+    )
+    assertTrue(
+      "Song mix should include other artists in the same/similar genre",
+      mix.tracks.any { it.artist != seedTrack.artist },
+    )
+    assertTrue(
+      "Song mix should exclude unrelated distant-era Classical tracks when Synthwave/Synthpop fill 1h",
+      mix.tracks.none { it.genre == "Classical" },
+    )
+  }
+
+  @Test
+  fun generateContextualMix_artistSeed_weavesSeedArtistWithRelatedArtists() {
+    val library = buildSyntheticMixLibrary()
+    val artist = MusicPlayerEngine.buildArtists(library).first { it.name == "Aurora Synth" }
+    val mix = MusicPlayerEngine.generateContextualMix(
+      seed = MusicMixSeed.Artist(artist),
+      allTracks = library,
+      random = kotlin.random.Random(7),
+    )
+
+    assertEquals("Aurora Synth Mix", mix.name)
+    assertEquals("Aurora Synth", mix.tracks.first().artist)
+    assertEquals(mix.tracks.size, mix.tracks.map { it.id }.toSet().size)
+    assertTrue(
+      "Artist mix should approach ~1h (got ${mix.totalDurationMs / 60_000L}m)",
+      mix.totalDurationMs in (48L * 60_000L)..(68L * 60_000L),
+    )
+    val seedCount = mix.tracks.count { it.artist == "Aurora Synth" }
+    val relatedCount = mix.tracks.count { it.artist != "Aurora Synth" }
+    assertTrue("Artist mix should feature seed artist prominently ($seedCount)", seedCount >= 5)
+    assertTrue("Artist mix should weave in related artists ($relatedCount)", relatedCount >= 4)
+    assertTrue("Artist mix should exclude unrelated Classical tracks", mix.tracks.none { it.genre == "Classical" })
+  }
+
+  @Test
+  fun generateContextualMix_albumSeed_opensWithAlbumAndCapsAlbumShare() {
+    val library = buildSyntheticMixLibrary()
+    val album = MusicPlayerEngine.buildAlbums(library).first { it.name == "Midnight Odyssey" }
+    val mix = MusicPlayerEngine.generateContextualMix(
+      seed = MusicMixSeed.Album(album),
+      allTracks = library,
+      random = kotlin.random.Random(19),
+    )
+
+    assertEquals("Midnight Odyssey Mix", mix.name)
+    assertEquals("Midnight Odyssey", mix.tracks.first().album)
+    assertEquals(mix.tracks.size, mix.tracks.map { it.id }.toSet().size)
+    assertTrue(
+      "Album mix should approach ~1h (got ${mix.totalDurationMs / 60_000L}m)",
+      mix.totalDurationMs in (48L * 60_000L)..(68L * 60_000L),
+    )
+    assertTrue(
+      "Album mix should blend other artists/albums in the same genre & era",
+      mix.tracks.any { it.artist != album.artist && it.genre == "Synthwave" },
+    )
+  }
+
+  @Test
+  fun generateContextualMix_genreSeed_keepsCoreGenreDominantAndDiverse() {
+    val library = buildSyntheticMixLibrary()
+    val genre = MusicPlayerEngine.buildGenres(library).first { it.name == "Synthwave" }
+    val mix = MusicPlayerEngine.generateContextualMix(
+      seed = MusicMixSeed.Genre(genre),
+      allTracks = library,
+      random = kotlin.random.Random(99),
+    )
+
+    assertEquals("Synthwave Mix", mix.name)
+    assertEquals("Synthwave", mix.tracks.first().genre)
+    assertEquals(mix.tracks.size, mix.tracks.map { it.id }.toSet().size)
+    assertTrue(
+      "Genre mix should approach ~1h (got ${mix.totalDurationMs / 60_000L}m)",
+      mix.totalDurationMs in (48L * 60_000L)..(68L * 60_000L),
+    )
+    val coreCount = mix.tracks.count { it.genre == "Synthwave" }
+    assertTrue(
+      "Genre mix should remain predominantly Synthwave ($coreCount / ${mix.tracks.size})",
+      coreCount >= (mix.tracks.size * 7) / 10,
+    )
+    assertTrue(
+      "Genre mix should span multiple artists",
+      mix.tracks.map { it.artist }.toSet().size >= 3,
+    )
+  }
+
+  @Test
+  fun generateContextualMix_under42Min_triggersOneHopExpansionAndStopsGracefullyWithoutUnrelatedPadding() {
+    val dur5Min = 5L * 60_000L
+    // Small seed pocket: 3 tracks (15 min) of "Chiptune" by Artist A (year 2010)
+    // Artist A also has 1 track in "Synthwave" (bridge track grabbed in Stage 1 / Stage 2)
+    // Artist B has 3 tracks (15 min) in "Synthwave" (grabbed via 1-hop) and 3 tracks (15 min) in "Chillwave" (similar genre)
+    // Completely isolated "Baroque" tracks from year 1720 (no shared artist, no genre similarity, distant era)
+    val library = buildList {
+      for (i in 1..3) {
+        add(MusicTrack(id = "chip_$i", title = "Chip $i", artist = "Pixel Hero", album = "8-Bit", genre = "Chiptune", durationMs = dur5Min, year = 2010))
+      }
+      // Bridge track by Pixel Hero in Synthwave (year 2011)
+      add(MusicTrack(id = "bridge_1", title = "Neon Bridge", artist = "Pixel Hero", album = "Cross", genre = "Synthwave", durationMs = dur5Min, year = 2011))
+      // 1-hop neighbor in Synthwave (year 2012)
+      for (i in 1..3) {
+        add(MusicTrack(id = "sw_hop_$i", title = "Wave $i", artist = "Retro Rider", album = "Night", genre = "Synthwave", durationMs = dur5Min, year = 2012))
+      }
+      // Completely isolated Baroque pocket (year 1955 — > 10y away, 0 genre similarity, no shared artist)
+      for (i in 1..6) {
+        add(MusicTrack(id = "baroque_$i", title = "Fugue $i", artist = "Harpsichord Ensemble", album = "Archive", genre = "Baroque", durationMs = dur5Min, year = 1955))
+      }
+    }
+    val chiptuneGenre = MusicPlayerEngine.buildGenres(library).first { it.name == "Chiptune" }
+    val mix = MusicPlayerEngine.generateContextualMix(
+      seed = MusicMixSeed.Genre(chiptuneGenre),
+      allTracks = library,
+      minDurationMs = MIN_MIX_PLAYLIST_DURATION_MS,
+      random = kotlin.random.Random(123),
+    )
+
+    // Chiptune (15m) + Pixel Hero bridge (5m) + 1-hop Synthwave (15m) = 35m (< 42m)
+    assertTrue("All Chiptune seed tracks should be included", mix.tracks.count { it.genre == "Chiptune" } == 3)
+    assertTrue("Bridge track should be included", mix.tracks.any { it.id == "bridge_1" })
+    assertTrue("1-hop Synthwave tracks should be pulled to grow toward 42m", mix.tracks.any { it.id.startsWith("sw_hop_") })
+    assertTrue(
+      "Completely unrelated Baroque tracks should NOT be padded in when 1-hop expansion finishes under 42m",
+      mix.tracks.none { it.genre == "Baroque" },
+    )
+  }
+
+  @Test
+  fun playContextualMix_startsPlayingInCuratedOrderEvenWhenShuffleIsEnabled() {
+    val library = buildSyntheticMixLibrary()
+    val seedTrack = library.first { it.id == "aurora_odyssey_1" }
+    val session = MusicPlaybackSession(
+      context = null,
+      isInspection = true,
+      initialTracks = library,
+    )
+    try {
+      session.setShuffleMode(MusicShuffleMode.SHUFFLE)
+      val mix = session.playContextualMix(
+        seed = MusicMixSeed.Song(seedTrack),
+        random = kotlin.random.Random(42),
+      )
+
+      assertTrue(mix.tracks.isNotEmpty())
+      assertTrue(session.isPlaying)
+      assertEquals(0, session.currentQueueIndex)
+      assertEquals(seedTrack.id, session.currentTrack?.id)
+      assertEquals(mix.tracks.map { it.id }, session.playbackQueue.map { it.id })
+      assertEquals(mix.tracks.map { it.id }, session.unshuffledQueue.map { it.id })
+    } finally {
+      session.release()
+      MusicPlayerEngine.resetPlaybackSession()
+    }
+  }
+
+  @Test
+  fun buildDynamicHomeFeed_shufflesInUserPlaylistsArtistMixesAndAlbumMixesAlongsideSixCoreMixes() {
+    val genres = listOf("Synthwave", "Jazz", "Rock", "Indie Pop", "Classical", "Ambient")
+    val tracks = (1..36).map { idx ->
+      val group = (idx - 1) % 6
+      MusicTrack(
+        id = "dyn_track_$idx",
+        title = "Track $idx",
+        artist = "Artist ${group + 1}",
+        album = "Album ${group + 1}",
+        genre = genres[group],
+        durationMs = 220_000L,
+        trackNumber = idx,
+        lastModifiedMs = 1_700_000_000_000L + idx * 86_400_000L,
+      )
+    }
+    val artists = MusicPlayerEngine.buildArtists(tracks)
+    val albums = MusicPlayerEngine.buildAlbums(tracks)
+    val coreMixes = MusicPlayerEngine.generateHomePlaylists(tracks)
+    val userPlaylists = listOf(
+      MusicPlaylist(id = "user_pl_1", name = "Road Trip", tracks = tracks.take(6)),
+      MusicPlaylist(id = "user_pl_2", name = "Focus Flow", tracks = tracks.drop(6).take(6)),
+      MusicPlaylist(id = "user_pl_3", name = "Late Night", tracks = tracks.drop(12).take(6)),
+    )
+
+    val feed = MusicPlayerEngine.buildDynamicHomeFeed(
+      allTracks = tracks,
+      generatedHomeMixes = coreMixes,
+      userPlaylists = userPlaylists,
+      artists = artists,
+      albums = albums,
+      favoriteArtists = setOf("Artist 2", "Artist 5"),
+      favoriteAlbums = setOf("Album 3|Artist 3", "Album 6|Artist 6"),
+      refreshGeneration = 0,
+    )
+
+    val coreInFeed = feed.filter { it.id in MusicPlayerEngine.HOME_PLAYLIST_IDS }
+    val userInFeed = feed.filter { it.id.startsWith("user_pl_") }
+    val artistMixesInFeed = feed.filter { it.id.startsWith(MusicPlayerEngine.HOME_ARTIST_MIX_ID_PREFIX) }
+    val albumMixesInFeed = feed.filter { it.id.startsWith(MusicPlayerEngine.HOME_ALBUM_MIX_ID_PREFIX) }
+
+    assertEquals("All 6 core generated mixes should be included", 6, coreInFeed.size)
+    assertTrue("Expected 1–2 user playlists, got ${userInFeed.size}", userInFeed.size in 1..2)
+    assertTrue("Expected 1–2 artist mixes, got ${artistMixesInFeed.size}", artistMixesInFeed.size in 1..2)
+    assertTrue("Expected 1–2 album mixes, got ${albumMixesInFeed.size}", albumMixesInFeed.size in 1..2)
+    assertEquals("Feed should contain no duplicate playlist IDs", feed.size, feed.map { it.id }.distinct().size)
+    assertTrue("All artist/album mixes should be non-empty", (artistMixesInFeed + albumMixesInFeed).all { it.tracks.isNotEmpty() })
+  }
+
+  @Test
+  fun buildDynamicHomeFeed_prefersFavoriteArtistsAndAlbums_andStaysDynamicWithZeroFavorites() {
+    val genres = listOf("Synthwave", "Jazz", "Rock", "Indie Pop", "Classical", "Ambient")
+    val tracks = (1..36).map { idx ->
+      val group = (idx - 1) % 6
+      MusicTrack(
+        id = "fav_dyn_$idx",
+        title = "Song $idx",
+        artist = "Artist ${group + 1}",
+        album = "Album ${group + 1}",
+        genre = genres[group],
+        durationMs = 210_000L,
+        trackNumber = idx,
+        lastModifiedMs = 1_700_000_000_000L + idx * 86_400_000L,
+      )
+    }
+    val artists = MusicPlayerEngine.buildArtists(tracks)
+    val albums = MusicPlayerEngine.buildAlbums(tracks)
+    val coreMixes = MusicPlayerEngine.generateHomePlaylists(tracks)
+
+    // 1. With favorites present, favorite artists and albums should be selected overwhelmingly across generations
+    var favArtistHits = 0
+    var favAlbumHits = 0
+    for (gen in 0 until 12) {
+      val feed = MusicPlayerEngine.buildDynamicHomeFeed(
+        allTracks = tracks,
+        generatedHomeMixes = coreMixes,
+        artists = artists,
+        albums = albums,
+        favoriteArtists = setOf("Artist 1"),
+        favoriteAlbums = setOf("Album 4|Artist 4"),
+        refreshGeneration = gen,
+      )
+      if (feed.any { it.id == MusicPlayerEngine.homeArtistMixId("Artist 1") }) favArtistHits++
+      if (feed.any { it.id == MusicPlayerEngine.homeAlbumMixId("Album 4|Artist 4") }) favAlbumHits++
+    }
+    assertTrue("Favorite artist should be strongly preferred across refreshes (hits=$favArtistHits/12)", favArtistHits >= 7)
+    assertTrue("Favorite album should be strongly preferred across refreshes (hits=$favAlbumHits/12)", favAlbumHits >= 7)
+
+    // 2. With zero favorites, selection should still rotate dynamically across artists & albums across refreshes
+    val stats = mapOf(
+      "fav_dyn_2" to TrackPlayStats(playCount = 10, totalPlayTimeMs = 2_100_000L, lastPlayedAtMs = 1_700_000_000_000L),
+      "fav_dyn_5" to TrackPlayStats(playCount = 8, totalPlayTimeMs = 1_600_000L, lastPlayedAtMs = 1_700_500_000_000L),
+    )
+    val seenArtistMixIds = HashSet<String>()
+    val seenAlbumMixIds = HashSet<String>()
+    for (gen in 0 until 10) {
+      val feed = MusicPlayerEngine.buildDynamicHomeFeed(
+        allTracks = tracks,
+        generatedHomeMixes = coreMixes,
+        artists = artists,
+        albums = albums,
+        playStats = stats,
+        refreshGeneration = gen,
+      )
+      feed.filter { it.id.startsWith(MusicPlayerEngine.HOME_ARTIST_MIX_ID_PREFIX) }
+        .forEach { seenArtistMixIds.add(it.id) }
+      feed.filter { it.id.startsWith(MusicPlayerEngine.HOME_ALBUM_MIX_ID_PREFIX) }
+        .forEach { seenAlbumMixIds.add(it.id) }
+    }
+    assertTrue("Zero-favorites mode should dynamically rotate artists (seen=${seenArtistMixIds.size})", seenArtistMixIds.size >= 3)
+    assertTrue("Zero-favorites mode should dynamically rotate albums (seen=${seenAlbumMixIds.size})", seenAlbumMixIds.size >= 3)
+  }
+
+  @Test
+  fun pinnedPlaylists_stayAtTopAcrossSortsAndRefreshes_andPruneWhenDeleted() {
+    val tracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS
+    val session = MusicPlaybackSession(
+      context = null,
+      isInspection = true,
+      initialTracks = tracks,
+    )
+    try {
+      session.saveQueueAsPlaylist("Gym Mix", tracks.take(4))
+      val gymPlaylist = session.userPlaylists.first { it.name == "Gym Mix" }
+
+      // Pin user playlist and a core generated mix
+      assertTrue(session.togglePinPlaylist("home_mix_3"))
+      assertTrue(session.togglePinPlaylist(gymPlaylist.id))
+
+      // Newly pinned item sits at index 0, previously pinned at index 1
+      assertEquals(listOf(gymPlaylist.id, "home_mix_3"), session.pinnedPlaylistIds)
+      assertEquals(gymPlaylist.id, session.homeFeedPlaylists[0].id)
+      assertEquals("home_mix_3", session.homeFeedPlaylists[1].id)
+      assertEquals("No duplicates in home feed", session.homeFeedPlaylists.size, session.homeFeedPlaylists.map { it.id }.distinct().size)
+
+      // Pinned playlists remain at the top after refresh and across explicit sort orders
+      session.refreshHomePlaylists()
+      assertEquals(gymPlaylist.id, session.homeFeedPlaylists[0].id)
+      assertEquals("home_mix_3", session.homeFeedPlaylists[1].id)
+
+      val sortedDesc = MusicPlayerEngine.partitionAndSortPlaylistsWithPins(
+        playlists = session.homeFeedPlaylists,
+        pinnedPlaylistIds = session.pinnedPlaylistIds,
+        sortOrder = MusicSortOrder.TITLE_DESC,
+      )
+      assertEquals(gymPlaylist.id, sortedDesc[0].id)
+      assertEquals("home_mix_3", sortedDesc[1].id)
+
+      // Serialization round-trip
+      val serialized = MusicPlayerEngine.serializePinnedPlaylistIds(session.pinnedPlaylistIds)
+      assertEquals(session.pinnedPlaylistIds, MusicPlayerEngine.deserializePinnedPlaylistIds(serialized))
+
+      // Deleting a pinned user playlist prunes it from pinnedPlaylistIds
+      session.updateSavedPlaylists(emptyList())
+      assertEquals(listOf("home_mix_3"), session.pinnedPlaylistIds)
+      assertTrue(session.homeFeedPlaylists.none { it.id == gymPlaylist.id })
+
+      // Unpinning a core generated mix keeps all 6 core mixes present
+      assertFalse(session.togglePinPlaylist("home_mix_3"))
+      assertTrue(session.pinnedPlaylistIds.isEmpty())
+      assertTrue(session.homeFeedPlaylists.any { it.id == "home_mix_3" })
+    } finally {
+      session.release()
+      MusicPlayerEngine.resetPlaybackSession()
+    }
+  }
 }

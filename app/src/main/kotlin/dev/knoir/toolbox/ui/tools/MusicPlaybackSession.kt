@@ -1097,6 +1097,7 @@ class MusicPlaybackSession(
     homePlayStats = playStats
     savedPlaylistEntries = MusicPlayerEngine.deserializePlaylists(p.getString(PREF_KEY_MUSIC_PLAYLISTS, ""))
       .filterNot { it.id in MusicPlayerEngine.BUILT_IN_PLAYLIST_IDS }
+    pinnedPlaylistIds = MusicPlayerEngine.deserializePinnedPlaylistIds(p.getString(PREF_KEY_MUSIC_PINNED_PLAYLISTS, ""))
     customFolders = MusicPlayerEngine.parseCustomFolders(p.getString(PREF_KEY_MUSIC_CUSTOM_FOLDERS, null))
     syncSortOrderWithCurrentScope()
     refreshLibraryDerivedStateAfterMutation(allTracks)
@@ -1107,6 +1108,86 @@ class MusicPlaybackSession(
     MusicPlayerEngine.deserializePlaylists(prefs?.getString(PREF_KEY_MUSIC_PLAYLISTS, ""))
       .filterNot { it.id in MusicPlayerEngine.BUILT_IN_PLAYLIST_IDS }
   )
+
+  var pinnedPlaylistIds by mutableStateOf(
+    MusicPlayerEngine.deserializePinnedPlaylistIds(prefs?.getString(PREF_KEY_MUSIC_PINNED_PLAYLISTS, ""))
+  )
+    internal set
+
+  fun isPlaylistPinned(playlistId: String): Boolean = playlistId.trim() in pinnedPlaylistIds
+
+  /**
+   * Pins or unpins [playlistId] (user playlist, built-in playlist, generated Home mix, artist mix,
+   * or album mix), persists the ordered pin list, and immediately updates [homeFeedPlaylists].
+   * Returns `true` if the playlist is now pinned, or `false` if unpinned.
+   */
+  fun togglePinPlaylist(playlistId: String): Boolean {
+    val trimmed = playlistId.trim()
+    if (trimmed.isEmpty()) return false
+    val nextPinned = MusicPlayerEngine.togglePinnedPlaylist(pinnedPlaylistIds, trimmed)
+    val nowPinned = trimmed in nextPinned
+    pinnedPlaylistIds = nextPinned
+    if (!isReleased) {
+      prefs?.edit()?.putString(
+        PREF_KEY_MUSIC_PINNED_PLAYLISTS,
+        MusicPlayerEngine.serializePinnedPlaylistIds(nextPinned),
+      )?.apply()
+    }
+    applyPinnedOrderToHomeFeed(nextPinned, toggledId = trimmed, nowPinned = nowPinned)
+    return nowPinned
+  }
+
+  private fun applyPinnedOrderToHomeFeed(
+    nextPinned: List<String>,
+    toggledId: String,
+    nowPinned: Boolean,
+  ) {
+    val currentFeed = homeFeedPlaylistsState
+    val pinnedSet = nextPinned.toSet()
+    val lookupById = LinkedHashMap<String, MusicPlaylist>()
+    for (p in basePlaylists) {
+      lookupById[p.id] = if (!p.isBuiltIn && p.subtitle.isBlank()) p.copy(subtitle = "Your Playlist") else p
+    }
+    for (p in homePlaylistsState) lookupById[p.id] = p
+    for (p in currentFeed) lookupById[p.id] = p
+
+    if (nowPinned && toggledId !in lookupById) {
+      // Rare case: pinning an artist/album mix ID not yet in currentFeed -> rebuild full feed
+      val rebuilt = MusicPlayerEngine.buildDynamicHomeFeed(
+        allTracks = allTracks,
+        generatedHomeMixes = homePlaylistsState,
+        userPlaylists = userPlaylists,
+        builtInPlaylists = listOf(favoritesPlaylist, mostPlayedPlaylist, recentlyPlayedPlaylist),
+        artists = libraryArtists,
+        albums = libraryAlbums,
+        pinnedPlaylistIds = nextPinned,
+        playStats = homePlayStats,
+        favoriteIds = favoriteIds,
+        favoriteArtists = favoriteArtists,
+        favoriteAlbums = favoriteAlbums,
+        favoriteGenres = favoriteGenres,
+        refreshGeneration = homeRefreshGeneration,
+        precomputedGenres = libraryGenres.takeIf { it.isNotEmpty() || allTracks.isEmpty() },
+      )
+      homeFeedPlaylistsState = rebuilt
+      return
+    }
+
+    val pinnedResolved = nextPinned.mapNotNull { lookupById[it] }
+    val unpinnedExisting = currentFeed.filterNot { item ->
+      item.id in pinnedSet ||
+        (!nowPinned && item.id == toggledId && item.id in MusicPlayerEngine.BUILT_IN_PLAYLIST_IDS)
+    }
+    val nextFeed = if (!nowPinned && toggledId in MusicPlayerEngine.HOME_PLAYLIST_IDS &&
+      unpinnedExisting.none { it.id == toggledId }
+    ) {
+      val restoredCore = lookupById[toggledId]
+      if (restoredCore != null) pinnedResolved + restoredCore + unpinnedExisting else pinnedResolved + unpinnedExisting
+    } else {
+      pinnedResolved + unpinnedExisting
+    }
+    homeFeedPlaylistsState = nextFeed.distinctBy { it.id }
+  }
 
   var libraryArtists by mutableStateOf<List<MusicArtist>>(emptyList())
     internal set
@@ -1148,8 +1229,21 @@ class MusicPlaybackSession(
   val homePlaylists: List<MusicPlaylist>
     get() = homePlaylistsState
 
+  // Full dynamic Home feed: pinned playlists at top + 6 generated mixes + 1–2 user playlists + 1–2 artist mixes + 1–2 album mixes
+  var homeFeedPlaylistsState by mutableStateOf<List<MusicPlaylist>>(
+    MusicPlayerEngine.buildDynamicHomeFeed(
+      allTracks = emptyList(),
+      generatedHomeMixes = homePlaylistsState,
+      pinnedPlaylistIds = pinnedPlaylistIds,
+    )
+  )
+    internal set
+
+  val homeFeedPlaylists: List<MusicPlaylist>
+    get() = homeFeedPlaylistsState
+
   /**
-   * Synchronously refreshes the 6 Home playlists and returns the updated list.
+   * Synchronously refreshes the 6 Home playlists and dynamic Home feed, returning the 6 core mixes.
    */
   fun refreshHomePlaylists(): List<MusicPlaylist> {
     homePlayStats = playStats
@@ -1168,6 +1262,7 @@ class MusicPlaybackSession(
       favoriteGenres = favoriteGenres,
     )
     val nextRecentlyPlayed = MusicPlayerEngine.buildRecentlyPlayedPlaylist(viewPlayStats, allTracks)
+    val genresSnapshot = libraryGenres.takeIf { it.isNotEmpty() || allTracks.isEmpty() }
     val nextHome = MusicPlayerEngine.generateHomePlaylists(
       allTracks = allTracks,
       playStats = homePlayStats,
@@ -1176,14 +1271,31 @@ class MusicPlaybackSession(
       favoriteAlbums = favoriteAlbums,
       favoriteGenres = favoriteGenres,
       refreshGeneration = homeRefreshGeneration,
-      precomputedGenres = libraryGenres.takeIf { it.isNotEmpty() || allTracks.isEmpty() },
+      precomputedGenres = genresSnapshot,
       precomputedSortedByStats = nextMostPlayed.tracks,
+    )
+    val nextHomeFeed = MusicPlayerEngine.buildDynamicHomeFeed(
+      allTracks = allTracks,
+      generatedHomeMixes = nextHome,
+      userPlaylists = userPlaylists,
+      builtInPlaylists = listOf(favoritesPlaylist, nextMostPlayed, nextRecentlyPlayed),
+      artists = libraryArtists,
+      albums = libraryAlbums,
+      pinnedPlaylistIds = pinnedPlaylistIds,
+      playStats = homePlayStats,
+      favoriteIds = favoriteIds,
+      favoriteArtists = favoriteArtists,
+      favoriteAlbums = favoriteAlbums,
+      favoriteGenres = favoriteGenres,
+      refreshGeneration = homeRefreshGeneration,
+      precomputedGenres = genresSnapshot,
     )
     Snapshot.withMutableSnapshot {
       mostPlayedPlaylist = nextMostPlayed
       recentlyPlayedPlaylist = nextRecentlyPlayed
       basePlaylists = listOf(favoritesPlaylist, nextMostPlayed, nextRecentlyPlayed) + userPlaylists
       homePlaylistsState = nextHome
+      homeFeedPlaylistsState = nextHomeFeed
       if (sortOrder == MusicSortOrder.MOST_PLAYED) {
         sortedLibraryTracks = nextMostPlayed.tracks
       } else if (sortOrder == MusicSortOrder.RECENTLY_PLAYED) {
@@ -1194,8 +1306,8 @@ class MusicPlaybackSession(
   }
 
   /**
-   * Refreshes the 6 Home playlists and view play stats on a background task (`Dispatchers.Default`)
-   * so pull-to-refresh and Refresh button taps never block the UI thread.
+   * Refreshes the 6 Home playlists, dynamic Home feed, and view play stats on a background task
+   * (`Dispatchers.Default`) so pull-to-refresh and Refresh button taps never block the UI thread.
    */
   fun refreshHomePlaylistsAsync() {
     homePlayStats = playStats
@@ -1214,6 +1326,11 @@ class MusicPlaybackSession(
     val favGenresSnapshot = favoriteGenres
     val genSnapshot = homeRefreshGeneration
     val genresSnapshot = libraryGenres.takeIf { it.isNotEmpty() || tracksSnapshot.isEmpty() }
+    val artistsSnapshot = libraryArtists
+    val albumsSnapshot = libraryAlbums
+    val userPlaylistsSnapshot = userPlaylists
+    val favoritesPlaylistSnapshot = favoritesPlaylist
+    val pinnedSnapshot = pinnedPlaylistIds
     val sortOrderSnapshot = sortOrder
 
     favoritesRecalcJob?.cancel()
@@ -1246,6 +1363,23 @@ class MusicPlaybackSession(
           precomputedSortedByStats = nextMostPlayed.tracks,
         )
         ensureActive()
+        val nextHomeFeed = MusicPlayerEngine.buildDynamicHomeFeed(
+          allTracks = tracksSnapshot,
+          generatedHomeMixes = nextHome,
+          userPlaylists = userPlaylistsSnapshot,
+          builtInPlaylists = listOf(favoritesPlaylistSnapshot, nextMostPlayed, nextRecentlyPlayed),
+          artists = artistsSnapshot,
+          albums = albumsSnapshot,
+          pinnedPlaylistIds = pinnedSnapshot,
+          playStats = homeStatsSnapshot,
+          favoriteIds = favIdsSnapshot,
+          favoriteArtists = favArtistsSnapshot,
+          favoriteAlbums = favAlbumsSnapshot,
+          favoriteGenres = favGenresSnapshot,
+          refreshGeneration = genSnapshot,
+          precomputedGenres = genresSnapshot,
+        )
+        ensureActive()
         if (!isReleased) {
           Snapshot.withMutableSnapshot {
             if (allTracks === tracksSnapshot) {
@@ -1254,6 +1388,7 @@ class MusicPlaybackSession(
               basePlaylists = listOf(favoritesPlaylist, nextMostPlayed, nextRecentlyPlayed) + userPlaylists
               if (homeRefreshGeneration == genSnapshot) {
                 homePlaylistsState = nextHome
+                homeFeedPlaylistsState = nextHomeFeed
               }
               if (sortOrder == sortOrderSnapshot) {
                 when (sortOrderSnapshot) {
@@ -1294,6 +1429,10 @@ class MusicPlaybackSession(
     val homeGenSnapshot = homeRefreshGeneration
     val sortOrderSnapshot = sortOrder
     val genresSnapshot = libraryGenres.takeIf { it.isNotEmpty() || tracksSnapshot.isEmpty() }
+    val artistsSnapshot = libraryArtists
+    val albumsSnapshot = libraryAlbums
+    val userPlaylistsSnapshot = userPlaylists
+    val pinnedSnapshot = pinnedPlaylistIds
 
     favoritesRecalcJob?.cancel()
     isRecalculatingInBackground = true
@@ -1356,10 +1495,32 @@ class MusicPlaybackSession(
           precomputedSortedByStats = effectiveSortedByStats,
         )
         ensureActive()
+        val nextHomeFeed = MusicPlayerEngine.buildDynamicHomeFeed(
+          allTracks = tracksSnapshot,
+          generatedHomeMixes = nextHomePlaylists,
+          userPlaylists = userPlaylistsSnapshot,
+          builtInPlaylists = listOf(
+            nextFavPlaylist ?: favoritesPlaylist,
+            nextMostPlayed ?: mostPlayedPlaylist,
+            recentlyPlayedPlaylist,
+          ),
+          artists = artistsSnapshot,
+          albums = albumsSnapshot,
+          pinnedPlaylistIds = pinnedSnapshot,
+          playStats = homeStatsSnapshot,
+          favoriteIds = favIdsSnapshot,
+          favoriteArtists = favArtistsSnapshot,
+          favoriteAlbums = favAlbumsSnapshot,
+          favoriteGenres = favGenresSnapshot,
+          refreshGeneration = homeGenSnapshot,
+          precomputedGenres = genresSnapshot,
+        )
+        ensureActive()
         if (!isReleased) {
           Snapshot.withMutableSnapshot {
             if (homeRefreshGeneration == homeGenSnapshot && allTracks === tracksSnapshot) {
               homePlaylistsState = nextHomePlaylists
+              homeFeedPlaylistsState = nextHomeFeed
             }
             backgroundRecalculationCount += 1
             isRecalculatingInBackground = false
@@ -1485,6 +1646,7 @@ class MusicPlaybackSession(
     val savedPlaylists: List<MusicPlaylist>,
     val sortedTracks: List<MusicTrack>,
     val homeMixes: List<MusicPlaylist>,
+    val homeFeed: List<MusicPlaylist>,
   )
 
   private fun computeFullLibraryState(
@@ -1496,6 +1658,7 @@ class MusicPlaybackSession(
     favAlbums: Set<String> = favoriteAlbums,
     favGenres: Set<String> = favoriteGenres,
     savedEntries: List<SavedPlaylistEntry> = savedPlaylistEntries,
+    pinnedIds: List<String> = pinnedPlaylistIds,
     order: MusicSortOrder = sortOrder,
     homeGen: Int = homeRefreshGeneration,
     randomSeed: Long = randomSortSeed,
@@ -1539,6 +1702,22 @@ class MusicPlaybackSession(
       precomputedGenres = genres,
       precomputedSortedByStats = if (homeStats === viewStats) mostPlayed.tracks else null,
     )
+    val homeFeed = MusicPlayerEngine.buildDynamicHomeFeed(
+      allTracks = tracks,
+      generatedHomeMixes = homeMixes,
+      userPlaylists = resolvedUserPlaylists,
+      builtInPlaylists = listOf(favPlaylist, mostPlayed, recentlyPlayed),
+      artists = artists,
+      albums = albums,
+      pinnedPlaylistIds = pinnedIds,
+      playStats = homeStats,
+      favoriteIds = favIds,
+      favoriteArtists = favArtists,
+      favoriteAlbums = favAlbums,
+      favoriteGenres = favGenres,
+      refreshGeneration = homeGen,
+      precomputedGenres = genres,
+    )
     return ComputedLibraryState(
       tracks = tracks,
       artists = artists,
@@ -1550,6 +1729,7 @@ class MusicPlaybackSession(
       savedPlaylists = resolvedUserPlaylists,
       sortedTracks = sorted,
       homeMixes = homeMixes,
+      homeFeed = homeFeed,
     )
   }
 
@@ -1565,6 +1745,7 @@ class MusicPlaybackSession(
       basePlaylists = listOf(computed.favorites, computed.mostPlayed, computed.recentlyPlayed) + computed.savedPlaylists
       sortedLibraryTracks = computed.sortedTracks
       homePlaylistsState = computed.homeMixes
+      homeFeedPlaylistsState = computed.homeFeed
     }
   }
 
@@ -1580,6 +1761,7 @@ class MusicPlaybackSession(
       val favAlbumsSnapshot = favoriteAlbums
       val favGenresSnapshot = favoriteGenres
       val savedSnapshot = savedPlaylistEntries
+      val pinnedSnapshot = pinnedPlaylistIds
       val orderSnapshot = sortOrder
       val homeGenSnapshot = homeRefreshGeneration
       val randomSeedSnapshot = randomSortSeed
@@ -1596,6 +1778,7 @@ class MusicPlaybackSession(
             favAlbums = favAlbumsSnapshot,
             favGenres = favGenresSnapshot,
             savedEntries = savedSnapshot,
+            pinnedIds = pinnedSnapshot,
             order = orderSnapshot,
             homeGen = homeGenSnapshot,
             randomSeed = randomSeedSnapshot,
@@ -1628,23 +1811,83 @@ class MusicPlaybackSession(
 
   fun updateSavedPlaylists(next: List<SavedPlaylistEntry>) {
     savedPlaylistEntries = next
+    val validUserIds = next.mapTo(HashSet(next.size)) { it.id }
+    val prunedPinned = pinnedPlaylistIds.filter { id ->
+      MusicPlayerEngine.isProtectedPlaylistId(id) || id in validUserIds
+    }
+    if (prunedPinned != pinnedPlaylistIds) {
+      pinnedPlaylistIds = prunedPinned
+      if (!isReleased) {
+        prefs?.edit()?.putString(
+          PREF_KEY_MUSIC_PINNED_PLAYLISTS,
+          MusicPlayerEngine.serializePinnedPlaylistIds(prunedPinned),
+        )?.apply()
+      }
+    }
     if (!isReleased) {
       prefs?.edit()?.putString(PREF_KEY_MUSIC_PLAYLISTS, MusicPlayerEngine.serializePlaylists(next))?.apply()
     }
     val tracksSnapshot = allTracks
     if (tracksSnapshot.size <= 100) {
       val resolved = MusicPlayerEngine.buildPlaylists(next, tracksSnapshot)
+      val nextFeed = MusicPlayerEngine.buildDynamicHomeFeed(
+        allTracks = tracksSnapshot,
+        generatedHomeMixes = homePlaylistsState,
+        userPlaylists = resolved,
+        builtInPlaylists = listOf(favoritesPlaylist, mostPlayedPlaylist, recentlyPlayedPlaylist),
+        artists = libraryArtists,
+        albums = libraryAlbums,
+        pinnedPlaylistIds = prunedPinned,
+        playStats = homePlayStats,
+        favoriteIds = favoriteIds,
+        favoriteArtists = favoriteArtists,
+        favoriteAlbums = favoriteAlbums,
+        favoriteGenres = favoriteGenres,
+        refreshGeneration = homeRefreshGeneration,
+        precomputedGenres = libraryGenres.takeIf { it.isNotEmpty() || tracksSnapshot.isEmpty() },
+      )
       Snapshot.withMutableSnapshot {
         userPlaylists = resolved
         basePlaylists = listOf(favoritesPlaylist, mostPlayedPlaylist, recentlyPlayedPlaylist) + resolved
+        homeFeedPlaylistsState = nextFeed
       }
     } else {
+      val artistsSnapshot = libraryArtists
+      val albumsSnapshot = libraryAlbums
+      val genresSnapshot = libraryGenres.takeIf { it.isNotEmpty() || tracksSnapshot.isEmpty() }
+      val homeMixesSnapshot = homePlaylistsState
+      val favsSnapshot = favoritesPlaylist
+      val mostSnapshot = mostPlayedPlaylist
+      val recentSnapshot = recentlyPlayedPlaylist
+      val statsSnapshot = homePlayStats
+      val favIdsSnapshot = favoriteIds
+      val favArtistsSnapshot = favoriteArtists
+      val favAlbumsSnapshot = favoriteAlbums
+      val favGenresSnapshot = favoriteGenres
+      val genSnapshot = homeRefreshGeneration
       scope.launch(backgroundCoroutineContext) {
         val resolved = MusicPlayerEngine.buildPlaylists(next, tracksSnapshot)
+        val nextFeed = MusicPlayerEngine.buildDynamicHomeFeed(
+          allTracks = tracksSnapshot,
+          generatedHomeMixes = homeMixesSnapshot,
+          userPlaylists = resolved,
+          builtInPlaylists = listOf(favsSnapshot, mostSnapshot, recentSnapshot),
+          artists = artistsSnapshot,
+          albums = albumsSnapshot,
+          pinnedPlaylistIds = prunedPinned,
+          playStats = statsSnapshot,
+          favoriteIds = favIdsSnapshot,
+          favoriteArtists = favArtistsSnapshot,
+          favoriteAlbums = favAlbumsSnapshot,
+          favoriteGenres = favGenresSnapshot,
+          refreshGeneration = genSnapshot,
+          precomputedGenres = genresSnapshot,
+        )
         if (!isReleased && savedPlaylistEntries === next && allTracks === tracksSnapshot) {
           Snapshot.withMutableSnapshot {
             userPlaylists = resolved
             basePlaylists = listOf(favoritesPlaylist, mostPlayedPlaylist, recentlyPlayedPlaylist) + resolved
+            homeFeedPlaylistsState = nextFeed
           }
         }
       }
@@ -2676,6 +2919,44 @@ class MusicPlaybackSession(
     recordTrackPlayStats(trackId = startTrack.id, incrementPlayCount = true, persistImmediately = true)
     isPlaying = true
     prepareAndSyncMediaPlayer(forceRestart = true)
+  }
+
+  /**
+   * Generates a ~1-hour contextual Mix playlist seeded by [seed] (Song, Artist, Album, or Genre)
+   * and immediately starts playing it in its curated mix order without re-shuffling.
+   */
+  fun playContextualMix(
+    seed: MusicMixSeed,
+    random: kotlin.random.Random = kotlin.random.Random.Default,
+  ): MusicPlaylist {
+    val mix = MusicPlayerEngine.generateContextualMix(
+      seed = seed,
+      allTracks = allTracks,
+      playStats = playStats,
+      favoriteIds = favoriteIds,
+      favoriteArtists = favoriteArtists,
+      favoriteAlbums = favoriteAlbums,
+      favoriteGenres = favoriteGenres,
+      random = random,
+      precomputedGenres = libraryGenres.takeIf { it.isNotEmpty() || allTracks.isEmpty() },
+    )
+    if (isReleased || mix.tracks.isEmpty()) return mix
+    val startTrack = mix.tracks.first()
+    pausedForTransientFocusLoss = false
+    if (currentTrack?.id != null && currentTrack?.id != startTrack.id) {
+      recordSkipIfEligible(requireActivePlayback = true)
+    }
+    activePlayInstanceId++
+    unshuffledQueue = mix.tracks
+    playbackQueue = mix.tracks
+    currentQueueIndex = 0
+    currentPositionMs = 0L
+    trackDurationMs = startTrack.durationMs.coerceAtLeast(1000L)
+    lastCountedPlayTrackId = startTrack.id
+    recordTrackPlayStats(trackId = startTrack.id, incrementPlayCount = true, persistImmediately = true)
+    isPlaying = true
+    prepareAndSyncMediaPlayer(forceRestart = true)
+    return mix
   }
 
   fun skipToNext(userInitiated: Boolean = true) {

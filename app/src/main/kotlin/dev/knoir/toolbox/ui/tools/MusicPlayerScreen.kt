@@ -122,12 +122,14 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
@@ -283,6 +285,7 @@ import kotlinx.coroutines.withContext
 internal data class MusicItemActionDispatcher(
   val onPlayTracks: (List<MusicTrack>) -> Unit = {},
   val onShuffleTracks: (List<MusicTrack>) -> Unit = {},
+  val onPlayMix: (MusicMixSeed) -> Unit = {},
   val onPlayNext: (List<MusicTrack>) -> Unit = {},
   val onAddToQueue: (List<MusicTrack>) -> Unit = {},
   val onAddToPlaylist: (List<MusicTrack>) -> Unit = {},
@@ -743,6 +746,7 @@ fun MusicPlayerScreen(
 
   val basePlaylists = session.basePlaylists
   val playlistsSearchQuery = if (!hasDrillDown && selectedCustomFolder == null && selectedTab == MusicLibraryTab.PLAYLISTS) searchQuery else ""
+  val pinnedPlaylistIds = session.pinnedPlaylistIds
   val allPlaylists = remember(
     basePlaylists,
     playlistsSearchQuery,
@@ -750,23 +754,21 @@ fun MusicPlayerScreen(
     sortOrder,
     viewPlayStats,
     randomSortSeed,
+    pinnedPlaylistIds,
   ) {
     val filtered = MusicPlayerEngine.filterPlaylists(basePlaylists, playlistsSearchQuery, trackLyricsMap)
-    if (sortOrder == MusicSortOrder.TITLE_ASC) {
-      // Preserve built-in playlists (Favorites, Most Played, Recently Played) at top on default TITLE_ASC sort
-      filtered
-    } else {
-      MusicPlayerEngine.sortPlaylists(
-        playlists = filtered,
-        sortOrder = sortOrder,
-        playStats = viewPlayStats,
-        randomSeed = randomSortSeed,
-      )
-    }
+    MusicPlayerEngine.partitionAndSortPlaylistsWithPins(
+      playlists = filtered,
+      pinnedPlaylistIds = pinnedPlaylistIds,
+      sortOrder = sortOrder,
+      playStats = viewPlayStats,
+      randomSeed = randomSortSeed,
+      preserveUnpinnedOrderOnDefaultSort = true,
+    )
   }
 
   val homeRefreshGeneration = session.homeRefreshGeneration
-  val baseHomePlaylists = session.homePlaylists
+  val baseHomePlaylists = session.homeFeedPlaylists
   val homeSearchQuery = if (!hasDrillDown && selectedCustomFolder == null && selectedTab == MusicLibraryTab.HOME) searchQuery else ""
   val allHomePlaylists = remember(
     baseHomePlaylists,
@@ -775,13 +777,16 @@ fun MusicPlayerScreen(
     sortOrder,
     homePlayStats,
     randomSortSeed,
+    pinnedPlaylistIds,
   ) {
     val filtered = MusicPlayerEngine.filterPlaylists(baseHomePlaylists, homeSearchQuery, trackLyricsMap)
-    MusicPlayerEngine.sortPlaylists(
+    MusicPlayerEngine.partitionAndSortPlaylistsWithPins(
       playlists = filtered,
+      pinnedPlaylistIds = pinnedPlaylistIds,
       sortOrder = sortOrder,
       playStats = homePlayStats,
       randomSeed = randomSortSeed,
+      preserveUnpinnedOrderOnDefaultSort = true,
     )
   }
 
@@ -1113,6 +1118,20 @@ fun MusicPlayerScreen(
       onShuffleTracks = { tracks ->
         if (tracks.isNotEmpty()) {
           playShuffledContext(tracks)
+        }
+      },
+      onPlayMix = { seed ->
+        val mix = session.playContextualMix(seed)
+        if (mix.tracks.isNotEmpty()) {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          val songLabel = if (mix.songCount == 1) "1 song" else "${mix.songCount} songs"
+          Toast.makeText(
+            context,
+            "Playing ${mix.name} • $songLabel • ${mix.totalDurationFormatted}",
+            Toast.LENGTH_SHORT,
+          ).show()
+        } else {
+          Toast.makeText(context, "Not enough tracks to build a mix", Toast.LENGTH_SHORT).show()
         }
       },
       onPlayNext = { tracks ->
@@ -1728,8 +1747,6 @@ fun MusicPlayerScreen(
           updateCardsPerRow(cols)
           haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         },
-        showQueueAction = playbackQueue.isNotEmpty() && activeExternalMedia == null,
-        onOpenQueue = ::openLibraryQueueInPlayer,
       )
 
       val availableGroupOptions = if (hasDrillDown) emptyList() else session.availableGroupOptions
@@ -2057,6 +2074,7 @@ fun MusicPlayerScreen(
               MusicLibraryTab.HOME -> {
                 HomeTabContent(
                   playlists = allHomePlaylists,
+                  pinnedPlaylistIds = pinnedPlaylistIds,
                   viewMode = viewMode,
                   cardsPerRow = cardsPerRow,
                   currentTrackId = currentTrack?.id,
@@ -2094,6 +2112,15 @@ fun MusicPlayerScreen(
                   onPlayPlaylist = { playlist ->
                     if (playlist.tracks.isNotEmpty()) {
                       playTrackInContext(playlist.tracks.first(), playlist.tracks)
+                    }
+                  },
+                  onTogglePinPlaylist = { playlist ->
+                    session.togglePinPlaylist(playlist.id)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  },
+                  onDeletePlaylist = { playlist ->
+                    if (!playlist.isBuiltIn && !playlist.isGeneratedHomeMix && !MusicPlayerEngine.isProtectedPlaylistId(playlist.id)) {
+                      playlistForDeleteDialog = playlist
                     }
                   },
                 )
@@ -2294,6 +2321,7 @@ fun MusicPlayerScreen(
               MusicLibraryTab.PLAYLISTS -> {
                 PlaylistsTabContent(
                   playlists = allPlaylists,
+                  pinnedPlaylistIds = pinnedPlaylistIds,
                   viewMode = viewMode,
                   cardsPerRow = cardsPerRow,
                   currentTrackId = currentTrack?.id,
@@ -2324,6 +2352,10 @@ fun MusicPlayerScreen(
                     if (playlist.tracks.isNotEmpty()) {
                       playTrackInContext(playlist.tracks.first(), playlist.tracks)
                     }
+                  },
+                  onTogglePinPlaylist = { playlist ->
+                    session.togglePinPlaylist(playlist.id)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                   },
                   onDeletePlaylist = { playlist ->
                     if (!playlist.isBuiltIn && !playlist.isGeneratedHomeMix && !MusicPlayerEngine.isProtectedPlaylistId(playlist.id)) {
@@ -3093,8 +3125,6 @@ internal fun MusicPlayerTopBar(
   onToggleViewMode: () -> Unit,
   onSelectViewMode: (MusicViewMode) -> Unit,
   onCardsPerRowChange: (Int) -> Unit = {},
-  showQueueAction: Boolean = false,
-  onOpenQueue: () -> Unit = {},
 ) {
   val focusManager = LocalFocusManager.current
   val topBarColor = lerp(MaterialTheme.colorScheme.surface, accentTint, 0.12f)
@@ -3291,21 +3321,6 @@ internal fun MusicPlayerTopBar(
       onSearchImeAction = { focusManager.clearFocus() },
     ),
     actions = {
-      if (showQueueAction) {
-        IconButton(
-          onClick = onOpenQueue,
-          modifier = Modifier
-            .size(36.dp)
-            .testTag("music_library_queue_button"),
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-            contentDescription = "Open playback queue",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
       ToolboxViewModeCycleButton(
         isListView = viewMode == MusicViewMode.LIST,
         columnsPerRow = cardsPerRow,
@@ -4077,6 +4092,7 @@ internal fun LazyGridState.isItemFullyVisible(index: Int): Boolean {
 @Composable
 internal fun HomeTabContent(
   playlists: List<MusicPlaylist>,
+  pinnedPlaylistIds: List<String> = emptyList(),
   viewMode: MusicViewMode,
   cardsPerRow: Int = DEFAULT_MUSIC_CARDS_PER_ROW,
   currentTrackId: String?,
@@ -4087,7 +4103,18 @@ internal fun HomeTabContent(
   onShuffleAll: () -> Unit,
   onSelectPlaylist: (MusicPlaylist) -> Unit,
   onPlayPlaylist: (MusicPlaylist) -> Unit,
+  onTogglePinPlaylist: (MusicPlaylist) -> Unit = {},
+  onDeletePlaylist: (MusicPlaylist) -> Unit = {},
 ) {
+  val pinnedIdSet = remember(pinnedPlaylistIds) { pinnedPlaylistIds.toSet() }
+  val pinnedInViewCount = remember(playlists, pinnedIdSet) { playlists.count { it.id in pinnedIdSet } }
+  val homeBannerText = remember(playlists.size, pinnedInViewCount) {
+    if (pinnedInViewCount > 0) {
+      "Made for You • $pinnedInViewCount pinned • ${playlists.size} mixes & picks • Pull to refresh"
+    } else {
+      "Made for You • ${playlists.size} dynamic mixes & picks • Pull to refresh"
+    }
+  }
   val density = LocalDensity.current
   val pullThresholdPx = with(density) { 44.dp.toPx() }
   var lastRefreshTimeMs by remember { mutableLongStateOf(0L) }
@@ -4196,7 +4223,7 @@ internal fun HomeTabContent(
       ) {
         if (playlists.isEmpty()) {
           EmptyMusicState(
-            message = "No mixes match your search — pull down to refresh your 6 custom mixes",
+            message = "No mixes match your search — pull down to refresh your dynamic Home feed",
           )
         } else if (viewMode == MusicViewMode.LIST) {
           LazyColumn(
@@ -4228,7 +4255,7 @@ internal fun HomeTabContent(
                   modifier = Modifier.size(18.dp),
                 )
                 Text(
-                  text = "Made for You • 6 ~1 hr mixes • Pull down to refresh",
+                  text = homeBannerText,
                   style = MaterialTheme.typography.labelMedium,
                   color = MaterialTheme.colorScheme.onSecondaryContainer,
                   fontWeight = FontWeight.Medium,
@@ -4239,9 +4266,12 @@ internal fun HomeTabContent(
 
           itemsIndexed(playlists, key = { idx, it -> "${it.id}_${refreshGeneration}_$idx" }) { index, playlist ->
             val isActive = playlist.containsTrack(currentTrackId)
+            val isPinned = playlist.id in pinnedIdSet
             val selection = LocalMusicSelectionController.current
             val selectionKey = "playlist:${playlist.id}"
             val isItemSelected = selection.isSelectionMode && selection.isSelected(selectionKey)
+            val itemActions = LocalMusicItemActions.current
+            val isUserEditable = !playlist.isBuiltIn && !playlist.isGeneratedHomeMix && !MusicPlayerEngine.isProtectedPlaylistId(playlist.id)
             Card(
               shape = RoundedCornerShape(14.dp),
               colors = CardDefaults.cardColors(
@@ -4255,6 +4285,7 @@ internal fun HomeTabContent(
                 width = if (isItemSelected) 1.5.dp else 1.dp,
                 color = if (isItemSelected) MaterialTheme.colorScheme.primary
                 else if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                else if (isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                 else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
               ),
               modifier = Modifier
@@ -4315,6 +4346,19 @@ internal fun HomeTabContent(
                     overflow = TextOverflow.Ellipsis,
                   )
                 }
+                IconButton(
+                  onClick = { onTogglePinPlaylist(playlist) },
+                  modifier = Modifier
+                    .size(34.dp)
+                    .testTag("pin_playlist_${playlist.id}"),
+                ) {
+                  Icon(
+                    imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = if (isPinned) "Unpin ${playlist.name}" else "Pin ${playlist.name} to top",
+                    tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
                 FilledIconButton(
                   onClick = { onPlayPlaylist(playlist) },
                   shape = CircleShape,
@@ -4337,7 +4381,15 @@ internal fun HomeTabContent(
                   tracks = playlist.tracks,
                   moreButtonTestTag = "playlist_more_${playlist.name}",
                   menuTestTag = "playlist_menu_${playlist.name}",
+                  isPinned = isPinned,
+                  onTogglePin = { onTogglePinPlaylist(playlist) },
                   onPlay = { onPlayPlaylist(playlist) },
+                  onRenamePlaylist = if (isUserEditable) {
+                    { itemActions.onRenamePlaylist(playlist) }
+                  } else null,
+                  onDeletePlaylist = if (isUserEditable) {
+                    { onDeletePlaylist(playlist) }
+                  } else null,
                 )
               }
             }
@@ -4375,7 +4427,7 @@ internal fun HomeTabContent(
                   modifier = Modifier.size(18.dp),
                 )
                 Text(
-                  text = "Made for You • 6 ~1 hr mixes • Pull down to refresh",
+                  text = homeBannerText,
                   style = MaterialTheme.typography.labelMedium,
                   color = MaterialTheme.colorScheme.onSecondaryContainer,
                   fontWeight = FontWeight.Medium,
@@ -4386,9 +4438,12 @@ internal fun HomeTabContent(
 
           gridItemsIndexed(playlists, key = { idx, it -> "${it.id}_${refreshGeneration}_$idx" }) { index, playlist ->
             val isActive = playlist.containsTrack(currentTrackId)
+            val isPinned = playlist.id in pinnedIdSet
             val selection = LocalMusicSelectionController.current
             val selectionKey = "playlist:${playlist.id}"
             val isItemSelected = selection.isSelectionMode && selection.isSelected(selectionKey)
+            val itemActions = LocalMusicItemActions.current
+            val isUserEditable = !playlist.isBuiltIn && !playlist.isGeneratedHomeMix && !MusicPlayerEngine.isProtectedPlaylistId(playlist.id)
             Card(
               shape = RoundedCornerShape(14.dp),
               colors = CardDefaults.cardColors(
@@ -4402,6 +4457,7 @@ internal fun HomeTabContent(
                 width = if (isItemSelected) 1.5.dp else 1.dp,
                 color = if (isItemSelected) MaterialTheme.colorScheme.primary
                 else if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                else if (isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                 else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
               ),
               modifier = Modifier
@@ -4464,12 +4520,38 @@ internal fun HomeTabContent(
                       )
                     }
                   }
+                  IconButton(
+                    onClick = { onTogglePinPlaylist(playlist) },
+                    colors = IconButtonDefaults.iconButtonColors(
+                      containerColor = ArtworkOverlayButtonBackground,
+                    ),
+                    modifier = Modifier
+                      .align(Alignment.TopEnd)
+                      .padding(6.dp)
+                      .size(30.dp)
+                      .testTag("pin_playlist_${playlist.id}"),
+                  ) {
+                    Icon(
+                      imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                      contentDescription = if (isPinned) "Unpin ${playlist.name}" else "Pin ${playlist.name} to top",
+                      tint = if (isPinned) MaterialTheme.colorScheme.primary else Color.White,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
                   MusicCollectionContextMenuButton(
                     collectionTitle = playlist.name,
                     tracks = playlist.tracks,
                     moreButtonTestTag = "playlist_more_${playlist.name}",
                     menuTestTag = "playlist_menu_${playlist.name}",
+                    isPinned = isPinned,
+                    onTogglePin = { onTogglePinPlaylist(playlist) },
                     onPlay = { onPlayPlaylist(playlist) },
+                    onRenamePlaylist = if (isUserEditable) {
+                      { itemActions.onRenamePlaylist(playlist) }
+                    } else null,
+                    onDeletePlaylist = if (isUserEditable) {
+                      { onDeletePlaylist(playlist) }
+                    } else null,
                     tint = Color.White,
                     containerColor = ArtworkOverlayButtonBackground,
                     modifier = Modifier
@@ -5558,6 +5640,7 @@ internal fun ArtistsTabContent(
                 isFavorite = isFavorite,
                 onToggleFavorite = { onToggleFavoriteArtist(artist) },
                 onPlay = { onPlayArtist(artist) },
+                onMix = { itemActions.onPlayMix(MusicMixSeed.Artist(artist)) },
                 onRenamePlaylist = { itemActions.onRenameArtist(artist) },
                 onDeletePlaylist = { itemActions.onDeleteArtist(artist) },
               )
@@ -5675,6 +5758,7 @@ internal fun ArtistsTabContent(
                   isFavorite = isFavorite,
                   onToggleFavorite = { onToggleFavoriteArtist(artist) },
                   onPlay = { onPlayArtist(artist) },
+                  onMix = { itemActions.onPlayMix(MusicMixSeed.Artist(artist)) },
                   onRenamePlaylist = { itemActions.onRenameArtist(artist) },
                   onDeletePlaylist = { itemActions.onDeleteArtist(artist) },
                   tint = Color.White,
@@ -6065,6 +6149,7 @@ internal fun AlbumsTabContent(
                     isFavorite = isFavorite,
                     onToggleFavorite = { onToggleFavoriteAlbum(album) },
                     onPlay = { onPlayAlbum(album) },
+                    onMix = { itemActions.onPlayMix(MusicMixSeed.Album(album)) },
                     onRenamePlaylist = { itemActions.onRenameAlbum(album) },
                     onDeletePlaylist = { itemActions.onDeleteAlbum(album) },
                   )
@@ -6210,6 +6295,7 @@ internal fun AlbumsTabContent(
                       isFavorite = isFavorite,
                       onToggleFavorite = { onToggleFavoriteAlbum(album) },
                       onPlay = { onPlayAlbum(album) },
+                      onMix = { itemActions.onPlayMix(MusicMixSeed.Album(album)) },
                       onRenamePlaylist = { itemActions.onRenameAlbum(album) },
                       onDeletePlaylist = { itemActions.onDeleteAlbum(album) },
                       tint = Color.White,
@@ -6710,6 +6796,7 @@ internal fun GenresTabContent(
                 isFavorite = isFavorite,
                 onToggleFavorite = { onToggleFavoriteGenre(genre) },
                 onPlay = { onPlayGenre(genre) },
+                onMix = { itemActions.onPlayMix(MusicMixSeed.Genre(genre)) },
                 onRenamePlaylist = { itemActions.onRenameGenre(genre) },
                 onDeletePlaylist = { itemActions.onDeleteGenre(genre) },
               )
@@ -6839,6 +6926,7 @@ internal fun GenresTabContent(
                   isFavorite = isFavorite,
                   onToggleFavorite = { onToggleFavoriteGenre(genre) },
                   onPlay = { onPlayGenre(genre) },
+                  onMix = { itemActions.onPlayMix(MusicMixSeed.Genre(genre)) },
                   onRenamePlaylist = { itemActions.onRenameGenre(genre) },
                   onDeletePlaylist = { itemActions.onDeleteGenre(genre) },
                   tint = Color.White,
@@ -6891,6 +6979,7 @@ internal fun GenresTabContent(
 @Composable
 internal fun PlaylistsTabContent(
   playlists: List<MusicPlaylist>,
+  pinnedPlaylistIds: List<String> = emptyList(),
   viewMode: MusicViewMode,
   cardsPerRow: Int = DEFAULT_MUSIC_CARDS_PER_ROW,
   currentTrackId: String?,
@@ -6901,8 +6990,10 @@ internal fun PlaylistsTabContent(
   onSaveQueueAsPlaylist: () -> Unit,
   onSelectPlaylist: (MusicPlaylist) -> Unit,
   onPlayPlaylist: (MusicPlaylist) -> Unit,
+  onTogglePinPlaylist: (MusicPlaylist) -> Unit = {},
   onDeletePlaylist: (MusicPlaylist) -> Unit,
 ) {
+  val pinnedIdSet = remember(pinnedPlaylistIds) { pinnedPlaylistIds.toSet() }
   val focusedIndex = remember(playlists, currentTrackId) {
     MusicPlayerEngine.resolveFocusedPlaylistIndex(playlists, currentTrackId)
   }
@@ -6978,6 +7069,7 @@ internal fun PlaylistsTabContent(
       ) {
         items(playlists, key = { it.id }) { playlist ->
           val isActive = playlist.containsTrack(currentTrackId)
+          val isPinned = playlist.id in pinnedIdSet
           val selection = LocalMusicSelectionController.current
           val selectionKey = "playlist:${playlist.id}"
           val isItemSelected = selection.isSelectionMode && selection.isSelected(selectionKey)
@@ -6994,6 +7086,7 @@ internal fun PlaylistsTabContent(
               width = if (isItemSelected) 1.5.dp else 1.dp,
               color = if (isItemSelected) MaterialTheme.colorScheme.primary
               else if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+              else if (isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
               else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
             ),
             modifier = Modifier
@@ -7053,6 +7146,19 @@ internal fun PlaylistsTabContent(
                   overflow = TextOverflow.Ellipsis,
                 )
               }
+              IconButton(
+                onClick = { onTogglePinPlaylist(playlist) },
+                modifier = Modifier
+                  .size(34.dp)
+                  .testTag("pin_playlist_${playlist.id}"),
+              ) {
+                Icon(
+                  imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                  contentDescription = if (isPinned) "Unpin ${playlist.name}" else "Pin ${playlist.name} to top",
+                  tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
               if (!playlist.isBuiltIn) {
                 IconButton(
                   onClick = { onDeletePlaylist(playlist) },
@@ -7091,6 +7197,8 @@ internal fun PlaylistsTabContent(
                 tracks = playlist.tracks,
                 moreButtonTestTag = "playlist_more_${playlist.name}",
                 menuTestTag = "playlist_menu_${playlist.name}",
+                isPinned = isPinned,
+                onTogglePin = { onTogglePinPlaylist(playlist) },
                 onPlay = { onPlayPlaylist(playlist) },
                 onRenamePlaylist = if (!playlist.isBuiltIn) {
                   { itemActions.onRenamePlaylist(playlist) }
@@ -7202,12 +7310,32 @@ internal fun PlaylistsTabContent(
                       .align(Alignment.TopStart),
                   )
                 }
+                val isPinnedCard = playlist.id in pinnedIdSet
+                IconButton(
+                  onClick = { onTogglePinPlaylist(playlist) },
+                  colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = ArtworkOverlayButtonBackground,
+                  ),
+                  modifier = Modifier
+                    .size(30.dp)
+                    .align(Alignment.TopEnd)
+                    .testTag("pin_playlist_${playlist.id}"),
+                ) {
+                  Icon(
+                    imageVector = if (isPinnedCard) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = if (isPinnedCard) "Unpin ${playlist.name}" else "Pin ${playlist.name} to top",
+                    tint = if (isPinnedCard) MaterialTheme.colorScheme.primary else Color.White,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
                 val itemActions = LocalMusicItemActions.current
                 MusicCollectionContextMenuButton(
                   collectionTitle = playlist.name,
                   tracks = playlist.tracks,
                   moreButtonTestTag = "playlist_more_${playlist.name}",
                   menuTestTag = "playlist_menu_${playlist.name}",
+                  isPinned = isPinnedCard,
+                  onTogglePin = { onTogglePinPlaylist(playlist) },
                   onPlay = { onPlayPlaylist(playlist) },
                   onRenamePlaylist = if (!playlist.isBuiltIn) {
                     { itemActions.onRenamePlaylist(playlist) }
@@ -8370,6 +8498,15 @@ internal fun SongContextMenuButton(
       modifier = Modifier.testTag("song_menu_${track.id}"),
     ) {
       DropdownMenuItem(
+        text = { Text("Mix") },
+        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+        onClick = {
+          expanded = false
+          actions.onPlayMix(MusicMixSeed.Song(track))
+        },
+        modifier = Modifier.testTag("song_menu_mix_${track.id}"),
+      )
+      DropdownMenuItem(
         text = { Text("Play Next") },
         leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null) },
         onClick = {
@@ -8516,8 +8653,11 @@ internal fun MusicCollectionContextMenuButton(
   menuTestTag: String,
   isFavorite: Boolean? = null,
   onToggleFavorite: (() -> Unit)? = null,
+  isPinned: Boolean? = null,
+  onTogglePin: (() -> Unit)? = null,
   onPlay: () -> Unit,
   onShuffle: (() -> Unit)? = null,
+  onMix: (() -> Unit)? = null,
   onRenamePlaylist: (() -> Unit)? = null,
   onDeletePlaylist: (() -> Unit)? = null,
   tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -8552,6 +8692,24 @@ internal fun MusicCollectionContextMenuButton(
       onDismissRequest = { expanded = false },
       modifier = Modifier.testTag(menuTestTag),
     ) {
+      if (onTogglePin != null) {
+        val pinned = isPinned == true
+        DropdownMenuItem(
+          text = { Text(if (pinned) "Unpin" else "Pin to Top") },
+          leadingIcon = {
+            Icon(
+              imageVector = if (pinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+              contentDescription = null,
+              tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          },
+          onClick = {
+            expanded = false
+            onTogglePin()
+          },
+          modifier = Modifier.testTag(menuTestTag.replace("_menu_", "_menu_pin_")),
+        )
+      }
       DropdownMenuItem(
         text = { Text("Shuffle") },
         leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null) },
@@ -8560,6 +8718,17 @@ internal fun MusicCollectionContextMenuButton(
           if (onShuffle != null) onShuffle() else actions.onShuffleTracks(tracks)
         },
       )
+      if (onMix != null) {
+        DropdownMenuItem(
+          text = { Text("Mix") },
+          leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+          onClick = {
+            expanded = false
+            onMix()
+          },
+          modifier = Modifier.testTag(menuTestTag.replace("_menu_", "_menu_mix_")),
+        )
+      }
       DropdownMenuItem(
         text = { Text("Play Next") },
         leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null) },

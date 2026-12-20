@@ -121,6 +121,8 @@ const val MAX_MUSIC_CARDS_PER_ROW = 3
 const val DEFAULT_MUSIC_CARDS_PER_ROW = 2
 const val HOME_PLAYLIST_COUNT = 6
 const val TARGET_HOME_PLAYLIST_DURATION_MS = 60L * 60_000L // ~1 hour target per generated Home playlist
+const val TARGET_MIX_PLAYLIST_DURATION_MS = 60L * 60_000L // ~1 hour target for contextual Mix playlists
+const val MIN_MIX_PLAYLIST_DURATION_MS = 42L * 60_000L // ~42 min floor before relaxing / 1-hop expanding
 const val PREF_KEY_MUSIC_TAB = "music_player_selected_tab"
 const val PREF_KEY_MUSIC_TAB_ORDER = "music_player_tab_order"
 const val PREF_KEY_MUSIC_SORT_ORDER = "music_player_sort_order"
@@ -133,6 +135,7 @@ const val PREF_KEY_MUSIC_FAVORITE_ARTISTS = "music_player_favorite_artists"
 const val PREF_KEY_MUSIC_FAVORITE_ALBUMS = "music_player_favorite_albums"
 const val PREF_KEY_MUSIC_FAVORITE_GENRES = "music_player_favorite_genres"
 const val PREF_KEY_MUSIC_PLAYLISTS = "music_player_playlists"
+const val PREF_KEY_MUSIC_PINNED_PLAYLISTS = "music_player_pinned_playlists"
 const val PREF_KEY_MUSIC_PLAY_STATS = "music_player_play_stats"
 const val PREF_KEY_MUSIC_INCLUDE_SAMPLES = "music_player_include_samples"
 const val PREF_KEY_MUSIC_PREFERRED_APPS = "music_player_preferred_apps"
@@ -5456,15 +5459,108 @@ object MusicPlayerEngine {
   /** IDs of the 6 generated Home playlists. */
   val HOME_PLAYLIST_IDS: Set<String> = (1..HOME_PLAYLIST_COUNT).map { "home_mix_$it" }.toSet()
 
+  /** Prefix for dynamically generated Artist Mix playlists featured on the Home view. */
+  const val HOME_ARTIST_MIX_ID_PREFIX = "home_artist_mix_"
+
+  /** Prefix for dynamically generated Album Mix playlists featured on the Home view. */
+  const val HOME_ALBUM_MIX_ID_PREFIX = "home_album_mix_"
+
+  /** Deterministic playlist ID for a Home-featured Artist Mix. */
+  fun homeArtistMixId(artistName: String): String =
+    "$HOME_ARTIST_MIX_ID_PREFIX${artistName.trim().lowercase(Locale.ROOT)}"
+
+  /** Deterministic playlist ID for a Home-featured Album Mix. */
+  fun homeAlbumMixId(albumKey: String): String =
+    "$HOME_ALBUM_MIX_ID_PREFIX${albumKey.trim().lowercase(Locale.ROOT)}"
+
   /**
    * Returns `true` if [playlistId] belongs to a protected default playlist (Favorites, Most Played,
-   * Recently Played) or a generated Home playlist (`home_mix_*`), which cannot be deleted.
+   * Recently Played) or a generated Home playlist (`home_mix_*`, `home_artist_mix_*`, `home_album_mix_*`),
+   * which cannot be deleted.
    */
   fun isProtectedPlaylistId(playlistId: String): Boolean {
     val trimmed = playlistId.trim()
     return trimmed in BUILT_IN_PLAYLIST_IDS ||
       trimmed in HOME_PLAYLIST_IDS ||
-      trimmed.startsWith("home_mix_")
+      trimmed.startsWith("home_mix_") ||
+      trimmed.startsWith(HOME_ARTIST_MIX_ID_PREFIX) ||
+      trimmed.startsWith(HOME_ALBUM_MIX_ID_PREFIX)
+  }
+
+  /**
+   * Serializes an ordered list of pinned playlist IDs for `SharedPreferences`.
+   */
+  fun serializePinnedPlaylistIds(pinnedIds: List<String>): String {
+    return pinnedIds
+      .asSequence()
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .distinct()
+      .joinToString("\n")
+  }
+
+  /**
+   * Deserializes an ordered list of pinned playlist IDs persisted by [serializePinnedPlaylistIds].
+   */
+  fun deserializePinnedPlaylistIds(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return raw
+      .split("\n")
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .distinct()
+  }
+
+  /**
+   * Toggles [playlistId] in [pinnedIds]. Newly pinned playlists are placed at the front so they
+   * immediately surface at the top of the Home and Playlists views.
+   */
+  fun togglePinnedPlaylist(pinnedIds: List<String>, playlistId: String): List<String> {
+    val trimmed = playlistId.trim()
+    if (trimmed.isEmpty()) return pinnedIds
+    return if (trimmed in pinnedIds) {
+      pinnedIds.filterNot { it == trimmed }
+    } else {
+      listOf(trimmed) + pinnedIds.filterNot { it == trimmed }
+    }
+  }
+
+  /**
+   * Keeps pinned playlists at the top (in [pinnedPlaylistIds] order) while sorting or preserving
+   * the order of the remaining unpinned playlists.
+   *
+   * When [preserveUnpinnedOrderOnDefaultSort] is `true` and [sortOrder] is [MusicSortOrder.TITLE_ASC],
+   * the unpinned items keep their existing order (preserving the dynamic Home shuffle or built-in-first
+   * Playlists order).
+   */
+  fun partitionAndSortPlaylistsWithPins(
+    playlists: List<MusicPlaylist>,
+    pinnedPlaylistIds: List<String>,
+    sortOrder: MusicSortOrder,
+    playStats: Map<String, TrackPlayStats> = emptyMap(),
+    randomSeed: Long = 0L,
+    preserveUnpinnedOrderOnDefaultSort: Boolean = true,
+  ): List<MusicPlaylist> {
+    if (playlists.size <= 1) return playlists
+    val pinRank = HashMap<String, Int>(pinnedPlaylistIds.size)
+    pinnedPlaylistIds.forEachIndexed { idx, id ->
+      if (id !in pinRank) pinRank[id] = idx
+    }
+    val pinned = playlists
+      .filter { it.id in pinRank }
+      .sortedBy { pinRank[it.id] ?: Int.MAX_VALUE }
+    val unpinnedRaw = playlists.filterNot { it.id in pinRank }
+    val unpinned = if (preserveUnpinnedOrderOnDefaultSort && sortOrder == MusicSortOrder.TITLE_ASC) {
+      unpinnedRaw
+    } else {
+      sortPlaylists(
+        playlists = unpinnedRaw,
+        sortOrder = sortOrder,
+        playStats = playStats,
+        randomSeed = randomSeed,
+      )
+    }
+    return pinned + unpinned
   }
 
   /**
@@ -7688,6 +7784,1184 @@ object MusicPlayerEngine {
     )
 
     return listOf(playlist1, playlist2, playlist3, playlist4, playlist5, playlist6)
+  }
+
+  /**
+   * Composes the dynamic Home feed by placing any pinned playlists at the top (in pin order) and
+   * shuffling together:
+   * - The 6 core generated Home mixes ([generatedHomeMixes]),
+   * - 1–2 of the user's non-empty custom playlists ([userPlaylists]),
+   * - 1–2 Artist Mixes (favorites preferred, with dynamic play-stats / rediscovery / recently-added /
+   *   genre-diverse spotlighting when favorites are low or empty), and
+   * - 1–2 Album Mixes (favorites preferred, with the same dynamic selection plus cross-slot artist
+   *   and genre diversity relative to the selected Artist Mixes).
+   *
+   * Any pinned playlist (user playlist, built-in playlist, generated mix, artist mix, or album mix)
+   * appears once at the top and is excluded from the shuffled dynamic section below it.
+   */
+  fun buildDynamicHomeFeed(
+    allTracks: List<MusicTrack>,
+    generatedHomeMixes: List<MusicPlaylist>,
+    userPlaylists: List<MusicPlaylist> = emptyList(),
+    builtInPlaylists: List<MusicPlaylist> = emptyList(),
+    artists: List<MusicArtist> = emptyList(),
+    albums: List<MusicAlbum> = emptyList(),
+    pinnedPlaylistIds: List<String> = emptyList(),
+    playStats: Map<String, TrackPlayStats> = emptyMap(),
+    favoriteIds: Set<String> = emptySet(),
+    favoriteArtists: Set<String> = emptySet(),
+    favoriteAlbums: Set<String> = emptySet(),
+    favoriteGenres: Set<String> = emptySet(),
+    refreshGeneration: Int = 0,
+    precomputedGenres: List<MusicGenre>? = null,
+    random: kotlin.random.Random = kotlin.random.Random(
+      refreshGeneration.toLong() * 2862933555777941757L + 3037000493L
+    ),
+  ): List<MusicPlaylist> {
+    val gen = refreshGeneration.coerceAtLeast(0)
+    val genres = precomputedGenres ?: if (allTracks.isNotEmpty()) buildGenres(allTracks) else emptyList()
+    val favLookup = NormalizedFavoriteLookup(
+      favoriteIds = favoriteIds,
+      favoriteArtists = favoriteArtists,
+      favoriteAlbums = favoriteAlbums,
+      favoriteGenres = favoriteGenres,
+    )
+
+    val artistByMixId = artists.associateBy { homeArtistMixId(it.name) }
+    val albumByMixId = albums.associateBy { homeAlbumMixId(it.key) }
+    val knownPlaylistsById = LinkedHashMap<String, MusicPlaylist>()
+    for (p in builtInPlaylists) knownPlaylistsById[p.id] = p
+    for (p in userPlaylists) {
+      knownPlaylistsById[p.id] = if (p.subtitle.isBlank()) p.copy(subtitle = "Your Playlist") else p
+    }
+    for (p in generatedHomeMixes) knownPlaylistsById[p.id] = p
+
+    // Compute library-wide time & engagement references for dynamic scoring
+    val playedTimestamps = playStats.values
+      .mapNotNull { stat -> stat.lastPlayedAtMs.takeIf { stat.hasBeenPlayed && it > 0L } }
+      .sorted()
+    val maxLastPlayedAtMs = playedTimestamps.lastOrNull() ?: 0L
+    val minLastPlayedAtMs = playedTimestamps.firstOrNull() ?: 0L
+    val recentPlayCutoffMs = when {
+      playedTimestamps.isEmpty() -> 0L
+      playedTimestamps.size < 4 -> maxLastPlayedAtMs
+      else -> playedTimestamps[(playedTimestamps.size * 3) / 4]
+    }
+    val modTimestamps = allTracks.mapNotNull { it.lastModifiedMs.takeIf { ts -> ts > 0L } }.sorted()
+    val recentAddedCutoffMs = if (modTimestamps.size >= 4) {
+      modTimestamps[(modTimestamps.size * 3) / 4]
+    } else {
+      0L
+    }
+
+    fun isTrackHeavilySkipped(track: MusicTrack): Boolean {
+      val stat = playStats[track.id] ?: return false
+      return stat.skipCount > 0 && (stat.playCount == 0 || stat.skipCount > stat.playCount)
+    }
+
+    fun computeCollectionEngagement(tracks: List<MusicTrack>): Double {
+      if (tracks.isEmpty()) return 0.0
+      var totalScore = 0.0
+      for (t in tracks) {
+        val stat = playStats[t.id] ?: continue
+        if (!stat.hasRecordedActivity) continue
+        val plays = stat.playCount.toDouble() + stat.calculatedFullPlays(t.durationMs)
+        val penalty = if (isTrackHeavilySkipped(t)) 0.6 else 0.0
+        totalScore += (plays - penalty).coerceAtLeast(0.0)
+      }
+      return totalScore
+    }
+
+    fun isCollectionRediscovery(tracks: List<MusicTrack>): Boolean {
+      if (playedTimestamps.isEmpty() || maxLastPlayedAtMs <= minLastPlayedAtMs) return false
+      var hasPastPlay = false
+      var playedRecently = false
+      for (t in tracks) {
+        val stat = playStats[t.id] ?: continue
+        if (!stat.hasBeenPlayed) continue
+        hasPastPlay = true
+        if (stat.lastPlayedAtMs >= recentPlayCutoffMs) {
+          playedRecently = true
+          break
+        }
+      }
+      return hasPastPlay && !playedRecently
+    }
+
+    fun isCollectionRecentlyAdded(tracks: List<MusicTrack>): Boolean {
+      if (recentAddedCutoffMs <= 0L) return false
+      return tracks.any { it.lastModifiedMs >= recentAddedCutoffMs }
+    }
+
+    // Weighted random draw without replacement
+    fun <T> drawWeightedItems(
+      candidates: List<T>,
+      count: Int,
+      weightFn: (item: T, alreadyChosen: List<T>) -> Double,
+    ): List<T> {
+      if (candidates.isEmpty() || count <= 0) return emptyList()
+      val pool = candidates.toMutableList()
+      val chosen = ArrayList<T>(minOf(count, pool.size))
+      while (chosen.size < count && pool.isNotEmpty()) {
+        val weights = pool.map { item -> weightFn(item, chosen).coerceAtLeast(0.05) }
+        val total = weights.sum()
+        val pickedIdx = if (total <= 0.0) {
+          random.nextInt(pool.size)
+        } else {
+          var r = random.nextDouble() * total
+          var idx = pool.lastIndex
+          for (i in pool.indices) {
+            r -= weights[i]
+            if (r <= 0.0) {
+              idx = i
+              break
+            }
+          }
+          idx
+        }
+        chosen.add(pool.removeAt(pickedIdx))
+      }
+      return chosen
+    }
+
+    // Helper to build a Home Artist Mix with deterministic ID and reason tag
+    fun buildHomeArtistMix(artist: MusicArtist, reasonTag: String): MusicPlaylist {
+      val baseMix = generateContextualMix(
+        seed = MusicMixSeed.Artist(artist),
+        allTracks = allTracks,
+        playStats = playStats,
+        favoriteIds = favoriteIds,
+        favoriteArtists = favoriteArtists,
+        favoriteAlbums = favoriteAlbums,
+        favoriteGenres = favoriteGenres,
+        random = random,
+        precomputedGenres = genres,
+      )
+      return baseMix.copy(
+        id = homeArtistMixId(artist.name),
+        name = "${artist.name} Mix",
+        subtitle = "Artist Mix • $reasonTag",
+        isGeneratedHomeMix = true,
+      )
+    }
+
+    // Helper to build a Home Album Mix with deterministic ID and reason tag
+    fun buildHomeAlbumMix(album: MusicAlbum, reasonTag: String): MusicPlaylist {
+      val baseMix = generateContextualMix(
+        seed = MusicMixSeed.Album(album),
+        allTracks = allTracks,
+        playStats = playStats,
+        favoriteIds = favoriteIds,
+        favoriteArtists = favoriteArtists,
+        favoriteAlbums = favoriteAlbums,
+        favoriteGenres = favoriteGenres,
+        random = random,
+        precomputedGenres = genres,
+      )
+      return baseMix.copy(
+        id = homeAlbumMixId(album.key),
+        name = "${album.name} Mix",
+        subtitle = "Album Mix • $reasonTag",
+        isGeneratedHomeMix = true,
+      )
+    }
+
+    // 1. Resolve pinned playlists (always shown at the top in pinned order)
+    val pinnedPlaylists = ArrayList<MusicPlaylist>()
+    val pinnedIdSet = HashSet<String>()
+    for (rawId in pinnedPlaylistIds) {
+      val id = rawId.trim()
+      if (id.isEmpty() || id in pinnedIdSet) continue
+      val resolved = when {
+        id in knownPlaylistsById -> knownPlaylistsById[id]
+        id.startsWith(HOME_ARTIST_MIX_ID_PREFIX) -> {
+          artistByMixId[id]?.takeIf { it.tracks.isNotEmpty() && allTracks.isNotEmpty() }?.let { artist ->
+            val reason = if (favLookup.isArtistFav(artist.name)) "Favorite Artist" else "Pinned Mix"
+            buildHomeArtistMix(artist, reason)
+          }
+        }
+        id.startsWith(HOME_ALBUM_MIX_ID_PREFIX) -> {
+          albumByMixId[id]?.takeIf { it.tracks.isNotEmpty() && allTracks.isNotEmpty() }?.let { album ->
+            val reason = if (favLookup.isAlbumFav(album.name, album.artist)) "Favorite Album" else "Pinned Mix"
+            buildHomeAlbumMix(album, reason)
+          }
+        }
+        else -> null
+      }
+      if (resolved != null) {
+        pinnedPlaylists.add(resolved)
+        pinnedIdSet.add(resolved.id)
+      }
+    }
+
+    if (allTracks.isEmpty()) {
+      val remainingCore = generatedHomeMixes.filterNot { it.id in pinnedIdSet }
+      return pinnedPlaylists + remainingCore
+    }
+
+    // 2. Shuffle in 1–2 user playlists (excluding empty and already-pinned playlists)
+    val eligibleUserPlaylists = userPlaylists
+      .filter { it.tracks.isNotEmpty() && it.id !in pinnedIdSet }
+      .map { if (it.subtitle.isBlank()) it.copy(subtitle = "Your Playlist") else it }
+    val userPlaylistTargetCount = when {
+      eligibleUserPlaylists.isEmpty() -> 0
+      eligibleUserPlaylists.size == 1 -> 1
+      else -> random.nextInt(1, 3) // 1 or 2
+    }
+    val chosenUserPlaylists = drawWeightedItems(
+      candidates = eligibleUserPlaylists,
+      count = userPlaylistTargetCount,
+    ) { playlist, _ ->
+      val engagement = computeCollectionEngagement(playlist.tracks)
+      val sizeBoost = 1.0 + minOf(playlist.tracks.size, 25).toDouble() * 0.08
+      sizeBoost + kotlin.math.ln(1.0 + engagement) * 0.75
+    }
+
+    // Rotating exploration mode per refresh generation so low/no-favorite libraries shift vibe dynamically
+    // 0 = Engagement/Heavy Rotation bias, 1 = Rediscovery & Recently Added bias, 2 = Wide Discovery/Spotlight bias
+    val explorationMode = gen % 3
+
+    // 3. Pick 1–2 Artist Mixes (favorites preferred; dynamic weighted selection when favorites are low/none)
+    val nonEmptyArtists = artists.filter { it.tracks.isNotEmpty() && homeArtistMixId(it.name) !in pinnedIdSet }
+    val validArtists = nonEmptyArtists
+      .filter { normalizeArtistForSimilarity(it.name) != null }
+      .ifEmpty { nonEmptyArtists }
+    val artistMixTargetCount = when {
+      validArtists.isEmpty() -> 0
+      validArtists.size == 1 -> 1
+      else -> random.nextInt(1, 3) // 1 or 2
+    }
+
+    data class ScoredArtist(
+      val artist: MusicArtist,
+      val baseWeight: Double,
+      val reasonTag: String,
+      val primaryGenreLower: String,
+      val isFavoriteTier: Boolean,
+      val isDirectFavorite: Boolean,
+    )
+
+    val scoredArtists = validArtists.map { artist ->
+      val isDirectFav = favLookup.isArtistFav(artist.name)
+      val hasFavSong = artist.tracks.any { it.id in favLookup.favoriteIds }
+      val hasFavAlbum = artist.albums.any { favLookup.isAlbumFav(it.name, it.artist) }
+      val hasFavGenre = artist.genres.any { favLookup.isGenreFav(it) }
+      val engagement = computeCollectionEngagement(artist.tracks)
+      val isRediscovery = isCollectionRediscovery(artist.tracks)
+      val isRecentAdd = isCollectionRecentlyAdded(artist.tracks)
+      val catalogRichness = 1.0 + minOf(artist.songCount, 12).toDouble() * 0.14 +
+        minOf(artist.albumCount, 4).toDouble() * 0.25
+      val nonSkippedRatio = artist.tracks.count { !isTrackHeavilySkipped(it) }.toDouble() /
+        artist.tracks.size.coerceAtLeast(1).toDouble()
+      val skipFactor = 0.25 + 0.75 * nonSkippedRatio
+
+      val (weight, tag) = when {
+        isDirectFav -> {
+          val w = (8.0 + kotlin.math.ln(1.0 + engagement) * 1.5) * skipFactor
+          w to "Favorite Artist"
+        }
+        hasFavSong || hasFavAlbum -> {
+          val w = (2.0 + kotlin.math.ln(1.0 + engagement) * 1.0) * skipFactor
+          w to "From Your Favorites"
+        }
+        else -> {
+          var w = catalogRichness * skipFactor
+          var reason = "Artist Spotlight"
+          if (hasFavGenre) {
+            w *= 1.65
+            reason = "Favorite Genre"
+          }
+          if (engagement > 0.0) {
+            val playBoost = 1.0 + kotlin.math.ln(1.0 + engagement) * when (explorationMode) {
+              0 -> 1.9
+              1 -> 0.9
+              else -> 1.15
+            }
+            w *= playBoost
+            if (explorationMode == 0 && engagement >= 1.5) {
+              reason = "Heavy Rotation"
+            }
+          }
+          if (isRediscovery) {
+            w *= if (explorationMode == 1) 2.2 else 1.35
+            if (explorationMode == 1 || reason == "Artist Spotlight") {
+              reason = "Rediscovery"
+            }
+          }
+          if (isRecentAdd) {
+            w *= if (explorationMode == 1) 1.75 else 1.25
+            if (reason == "Artist Spotlight") {
+              reason = "Recently Added"
+            }
+          }
+          if (explorationMode == 2 && engagement == 0.0) {
+            // Boost unplayed / fresh artists during Discovery rotation
+            w *= 1.55
+            if (reason == "Artist Spotlight") {
+              reason = "Fresh Discovery"
+            }
+          }
+          w to reason
+        }
+      }
+      val primaryGenreLower = artist.genres.firstOrNull()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+      ScoredArtist(
+        artist = artist,
+        baseWeight = weight,
+        reasonTag = tag,
+        primaryGenreLower = primaryGenreLower,
+        isFavoriteTier = isDirectFav || hasFavSong || hasFavAlbum,
+        isDirectFavorite = isDirectFav,
+      )
+    }
+
+    val favArtistPool = scoredArtists.filter { it.isFavoriteTier }.toMutableList()
+    val dynArtistPool = scoredArtists.filterNot { it.isFavoriteTier }.toMutableList()
+    val chosenScoredArtists = ArrayList<ScoredArtist>(artistMixTargetCount)
+    repeat(artistMixTargetCount) {
+      val useFavPool = when {
+        favArtistPool.isEmpty() -> false
+        dynArtistPool.isEmpty() -> true
+        favArtistPool.any { it.isDirectFavorite } -> random.nextDouble() < 0.85
+        else -> random.nextDouble() < 0.72
+      }
+      val activePool = if (useFavPool) favArtistPool else dynArtistPool
+      val picked = drawWeightedItems(
+        candidates = activePool,
+        count = 1,
+      ) { candidate, _ ->
+        var w = candidate.baseWeight
+        if (candidate.primaryGenreLower.isNotEmpty() &&
+          chosenScoredArtists.any { it.primaryGenreLower == candidate.primaryGenreLower }
+        ) {
+          w *= 0.45 // Encourage genre diversity between multiple artist mixes
+        }
+        w
+      }.firstOrNull()
+      if (picked != null) {
+        chosenScoredArtists.add(picked)
+        activePool.remove(picked)
+      }
+    }
+    val chosenArtistNormNames = chosenScoredArtists
+      .mapNotNullTo(HashSet()) { normalizeArtistForSimilarity(it.artist.name) }
+    val chosenArtistMixes = chosenScoredArtists.map { scored ->
+      buildHomeArtistMix(scored.artist, scored.reasonTag)
+    }
+
+    // 4. Pick 1–2 Album Mixes (favorites preferred; dynamic selection + cross-slot diversity)
+    val nonEmptyAlbums = albums.filter { it.tracks.isNotEmpty() && homeAlbumMixId(it.key) !in pinnedIdSet }
+    val validAlbums = nonEmptyAlbums
+      .filter { normalizeAlbumForSimilarity(it.name) != null }
+      .ifEmpty { nonEmptyAlbums }
+    val albumMixTargetCount = when {
+      validAlbums.isEmpty() -> 0
+      validAlbums.size == 1 -> 1
+      else -> random.nextInt(1, 3) // 1 or 2
+    }
+
+    data class ScoredAlbum(
+      val album: MusicAlbum,
+      val baseWeight: Double,
+      val reasonTag: String,
+      val normArtist: String?,
+      val genreLower: String,
+      val isFavoriteTier: Boolean,
+      val isDirectFavorite: Boolean,
+    )
+
+    val scoredAlbums = validAlbums.map { album ->
+      val isDirectFav = favLookup.isAlbumFav(album.name, album.artist)
+      val hasFavSong = album.tracks.any { it.id in favLookup.favoriteIds }
+      val isFavArtist = favLookup.isArtistFav(album.artist)
+      val isFavGenre = favLookup.isGenreFav(album.genre)
+      val engagement = computeCollectionEngagement(album.tracks)
+      val isRediscovery = isCollectionRediscovery(album.tracks)
+      val isRecentAdd = isCollectionRecentlyAdded(album.tracks)
+      val multiTrackBoost = when {
+        album.songCount >= 4 -> 1.65
+        album.songCount >= 2 -> 1.30
+        else -> 0.85
+      }
+      val nonSkippedRatio = album.tracks.count { !isTrackHeavilySkipped(it) }.toDouble() /
+        album.tracks.size.coerceAtLeast(1).toDouble()
+      val skipFactor = 0.25 + 0.75 * nonSkippedRatio
+      val normArtist = normalizeArtistForSimilarity(album.artist)
+
+      val (baseW, tag) = when {
+        isDirectFav -> {
+          val w = (8.0 + kotlin.math.ln(1.0 + engagement) * 1.5) * skipFactor
+          w to "Favorite Album"
+        }
+        hasFavSong || isFavArtist -> {
+          val w = (2.0 + kotlin.math.ln(1.0 + engagement) * 1.0) * skipFactor
+          w to "From Your Favorites"
+        }
+        else -> {
+          var w = multiTrackBoost * skipFactor
+          var reason = "Album Spotlight"
+          if (isFavGenre) {
+            w *= 1.60
+            reason = "Favorite Genre"
+          }
+          if (engagement > 0.0) {
+            val playBoost = 1.0 + kotlin.math.ln(1.0 + engagement) * when (explorationMode) {
+              0 -> 1.85
+              1 -> 0.90
+              else -> 1.10
+            }
+            w *= playBoost
+            if (explorationMode == 0 && engagement >= 1.5) {
+              reason = "Heavy Rotation"
+            }
+          }
+          if (isRediscovery) {
+            w *= if (explorationMode == 1) 2.2 else 1.35
+            if (explorationMode == 1 || reason == "Album Spotlight") {
+              reason = "Rediscovery"
+            }
+          }
+          if (isRecentAdd) {
+            w *= if (explorationMode == 1) 1.8 else 1.25
+            if (reason == "Album Spotlight") {
+              reason = "Recently Added"
+            }
+          }
+          if (explorationMode == 2 && engagement == 0.0) {
+            w *= 1.55
+            if (reason == "Album Spotlight") {
+              reason = "Fresh Discovery"
+            }
+          }
+          w to reason
+        }
+      }
+      // Gently discourage picking an album by an artist already spotlighted in Artist Mixes
+      val crossSlotFactor = if (normArtist != null && normArtist in chosenArtistNormNames) 0.30 else 1.0
+      ScoredAlbum(
+        album = album,
+        baseWeight = baseW * crossSlotFactor,
+        reasonTag = tag,
+        normArtist = normArtist,
+        genreLower = album.genre.trim().lowercase(Locale.ROOT),
+        isFavoriteTier = isDirectFav || hasFavSong || isFavArtist,
+        isDirectFavorite = isDirectFav,
+      )
+    }
+
+    val favAlbumPool = scoredAlbums.filter { it.isFavoriteTier }.toMutableList()
+    val dynAlbumPool = scoredAlbums.filterNot { it.isFavoriteTier }.toMutableList()
+    val chosenScoredAlbums = ArrayList<ScoredAlbum>(albumMixTargetCount)
+    repeat(albumMixTargetCount) {
+      val useFavPool = when {
+        favAlbumPool.isEmpty() -> false
+        dynAlbumPool.isEmpty() -> true
+        favAlbumPool.any { it.isDirectFavorite } -> random.nextDouble() < 0.85
+        else -> random.nextDouble() < 0.72
+      }
+      val activePool = if (useFavPool) favAlbumPool else dynAlbumPool
+      val picked = drawWeightedItems(
+        candidates = activePool,
+        count = 1,
+      ) { candidate, _ ->
+        var w = candidate.baseWeight
+        if (candidate.normArtist != null && chosenScoredAlbums.any { it.normArtist == candidate.normArtist }) {
+          w *= 0.25 // Strongly encourage distinct artists across album mixes
+        }
+        if (candidate.genreLower.isNotEmpty() && chosenScoredAlbums.any { it.genreLower == candidate.genreLower }) {
+          w *= 0.50 // Encourage genre diversity across album mixes
+        }
+        w
+      }.firstOrNull()
+      if (picked != null) {
+        chosenScoredAlbums.add(picked)
+        activePool.remove(picked)
+      }
+    }
+    val chosenAlbumMixes = chosenScoredAlbums.map { scored ->
+      buildHomeAlbumMix(scored.album, scored.reasonTag)
+    }
+
+    // 5. Dynamically shuffle the unpinned core mixes + user playlists + artist mixes + album mixes
+    val unpinnedCoreMixes = generatedHomeMixes.filterNot { it.id in pinnedIdSet }
+    val dynamicPool = (unpinnedCoreMixes + chosenUserPlaylists + chosenArtistMixes + chosenAlbumMixes)
+      .distinctBy { it.id }
+      .shuffled(random)
+
+    return pinnedPlaylists + dynamicPool
+  }
+
+  /**
+   * Generates a contextual ~1-hour Mix playlist seeded by a [MusicMixSeed] (Song, Artist, Album,
+   * or Genre) using a 3-stage fill strategy:
+   * 1. **Stage 1 (Core Seed Mix, target ~60 min)**: Seed-specific tiered blend using favorites,
+   *    play statistics, release-year era proximity, artist/album bridges, and genre similarity
+   *    ([buildGenreSimilarityMatrix]), sequenced with artist-cooldown interleaving and heavily-skipped
+   *    track demotion.
+   * 2. **Stage 2 (Progressive Relaxation, if < [minDurationMs] ~42 min)**: Lifts variety caps on
+   *    unused seed tracks, lowers genre similarity thresholds (`0.30 -> 0.15 -> > 0.0`), and widens
+   *    the era window (`±10y`) while staying anchored to the original seed.
+   * 3. **Stage 3 (Single-Pass 1-Hop Expansion, if still < [minDurationMs] ~42 min)**: Expands one
+   *    hop from the artists, genres, and era of tracks already grabbed in Stages 1–2, then stops
+   *    gracefully without padding unrelated tracks.
+   */
+  fun generateContextualMix(
+    seed: MusicMixSeed,
+    allTracks: List<MusicTrack>,
+    playStats: Map<String, TrackPlayStats> = emptyMap(),
+    favoriteIds: Set<String> = emptySet(),
+    favoriteArtists: Set<String> = emptySet(),
+    favoriteAlbums: Set<String> = emptySet(),
+    favoriteGenres: Set<String> = emptySet(),
+    targetDurationMs: Long = TARGET_MIX_PLAYLIST_DURATION_MS,
+    minDurationMs: Long = MIN_MIX_PLAYLIST_DURATION_MS,
+    random: kotlin.random.Random = kotlin.random.Random.Default,
+    precomputedGenres: List<MusicGenre>? = null,
+  ): MusicPlaylist {
+    val mixTitle = "${seed.displayName.ifBlank { seed.kindLabel }} Mix"
+    val mixId = "contextual_mix_${seed.kindLabel.lowercase(Locale.ROOT)}_${
+      seed.displayName.trim().lowercase(Locale.ROOT).replace(MULTI_WHITESPACE_REGEX, "_")
+    }"
+    if (allTracks.isEmpty()) {
+      return MusicPlaylist(
+        id = mixId,
+        name = mixTitle,
+        tracks = emptyList(),
+        subtitle = "${seed.kindLabel} Mix",
+        isGeneratedHomeMix = false,
+      )
+    }
+
+    val safeTargetMs = targetDurationMs.coerceAtLeast(60_000L)
+    val safeMinMs = minDurationMs.coerceIn(60_000L, safeTargetMs)
+    val stage2TargetMs = maxOf(safeMinMs, (safeTargetMs * 3L) / 4L).coerceAtMost(safeTargetMs)
+
+    val genres = precomputedGenres ?: buildGenres(allTracks)
+    val simMatrix = if (genres.size > 1) buildGenreSimilarityMatrix(genres) else emptyArray()
+    val genreIndexByLower = genres.withIndex().associate { (idx, g) -> g.name.lowercase(Locale.ROOT) to idx }
+    val favLookup = NormalizedFavoriteLookup(
+      favoriteIds = favoriteIds,
+      favoriteArtists = favoriteArtists,
+      favoriteAlbums = favoriteAlbums,
+      favoriteGenres = favoriteGenres,
+    )
+    val referenceTimeMs = if (playStats.isEmpty()) {
+      0L
+    } else {
+      playStats.values.maxOfOrNull { it.lastPlayedAtMs } ?: 0L
+    }
+
+    fun safeDur(track: MusicTrack): Long = track.durationMs.coerceAtLeast(1_000L)
+
+    fun isValidYear(year: Int): Boolean = year in 1900..2100
+
+    fun medianValidYear(tracks: Collection<MusicTrack>): Int? {
+      val years = tracks.map { it.year }.filter { isValidYear(it) }.sorted()
+      if (years.isEmpty()) return null
+      return years[years.size / 2]
+    }
+
+    fun isHeavilySkipped(track: MusicTrack): Boolean {
+      val stat = playStats[track.id] ?: return false
+      return stat.skipCount > 0 && (stat.playCount == 0 || stat.skipCount > stat.playCount)
+    }
+
+    fun normGenre(genre: String): String? {
+      val lower = genre.trim().lowercase(Locale.ROOT)
+      return lower.takeIf { it.isNotEmpty() && it != "unknown genre" }
+    }
+
+    fun genreSimilarity(genreLowerA: String, genreLowerB: String): Double {
+      if (genreLowerA == genreLowerB) return 1.0
+      val idxA = genreIndexByLower[genreLowerA]
+      val idxB = genreIndexByLower[genreLowerB]
+      if (idxA != null && idxB != null && simMatrix.isNotEmpty()) {
+        return simMatrix[idxA][idxB]
+      }
+      return computeGenreTextSimilarity(genreLowerA, genreLowerB)
+    }
+
+    fun maxGenreSimilarity(genreLower: String, targetGenreLowers: Set<String>): Double {
+      if (targetGenreLowers.isEmpty()) return 0.0
+      if (genreLower in targetGenreLowers) return 1.0
+      return targetGenreLowers.maxOf { target -> genreSimilarity(genreLower, target) }
+    }
+
+    fun weightedMixShuffle(
+      tracks: List<MusicTrack>,
+      preferredYear: Int? = null,
+      extraWeightFn: (MusicTrack) -> Double = { 1.0 },
+    ): List<MusicTrack> {
+      if (tracks.size <= 1) return tracks.toList()
+      val (normal, skipped) = tracks.partition { !isHeavilySkipped(it) }
+
+      fun drawWeighted(source: List<MusicTrack>): List<MusicTrack> {
+        if (source.size <= 1) return source.toList()
+        val pool = source.toMutableList()
+        val weights = pool.mapTo(ArrayList(pool.size)) { track ->
+          var w = smartShuffleWeight(track, playStats, referenceTimeMs)
+          w *= when {
+            track.id in favLookup.favoriteIds -> 1.45
+            favLookup.isTrackOrCategoryFav(track) -> 1.20
+            else -> 1.0
+          }
+          if (preferredYear != null && isValidYear(track.year)) {
+            val yearDiff = abs(track.year - preferredYear)
+            w *= when {
+              yearDiff <= 2 -> 1.40
+              yearDiff <= 5 -> 1.25
+              yearDiff <= 10 -> 1.10
+              else -> 1.0
+            }
+          }
+          (w * extraWeightFn(track)).coerceAtLeast(0.05)
+        }
+        val out = ArrayList<MusicTrack>(pool.size)
+        while (pool.isNotEmpty()) {
+          val total = weights.sum()
+          val chosenIdx = if (total <= 0.0) {
+            random.nextInt(pool.size)
+          } else {
+            var r = random.nextDouble() * total
+            var idx = pool.lastIndex
+            for (i in pool.indices) {
+              r -= weights[i]
+              if (r <= 0.0) {
+                idx = i
+                break
+              }
+            }
+            idx
+          }
+          out.add(pool.removeAt(chosenIdx))
+          weights.removeAt(chosenIdx)
+        }
+        return out
+      }
+
+      return drawWeighted(normal) + drawWeighted(skipped)
+    }
+
+    fun groupByArtistAndInterleave(
+      tracks: List<MusicTrack>,
+      preferredYear: Int? = null,
+      extraWeightFn: (MusicTrack) -> Double = { 1.0 },
+    ): List<MusicTrack> {
+      if (tracks.size <= 1) return tracks.toList()
+      val byArtist = tracks.groupBy { normalizeArtistForSimilarity(it.artist) ?: it.artist.lowercase(Locale.ROOT) }
+      val streams = byArtist.values
+        .map { artistTracks -> weightedMixShuffle(artistTracks, preferredYear, extraWeightFn) }
+        .shuffled(random)
+      return interleaveTrackListsWithArtistCooldown(streams, artistCooldown = 2)
+    }
+
+    fun capByDuration(tracks: List<MusicTrack>, capMs: Long, minCount: Int = 1): List<MusicTrack> {
+      if (tracks.isEmpty() || capMs <= 0L) return emptyList()
+      val out = ArrayList<MusicTrack>()
+      var acc = 0L
+      for (t in tracks) {
+        val dur = safeDur(t)
+        if (out.size >= minCount && acc >= capMs) break
+        if (
+          out.size >= minCount &&
+          acc >= (capMs * 3L) / 4L &&
+          acc + dur > capMs &&
+          (acc + dur - capMs) > (capMs - acc)
+        ) {
+          break
+        }
+        out.add(t)
+        acc += dur
+      }
+      return out
+    }
+
+    fun appendUntilTarget(
+      selected: MutableList<MusicTrack>,
+      seenIds: MutableSet<String>,
+      candidates: List<MusicTrack>,
+      goalMs: Long,
+    ) {
+      var acc = selected.sumOf { safeDur(it) }
+      if (acc >= goalMs) return
+      for (track in candidates) {
+        if (track.id in seenIds) continue
+        val dur = safeDur(track)
+        if (
+          selected.isNotEmpty() &&
+          acc >= (goalMs * 85L) / 100L &&
+          acc + dur > goalMs &&
+          (acc + dur - goalMs) > (goalMs - acc)
+        ) {
+          break
+        }
+        seenIds.add(track.id)
+        selected.add(track)
+        acc += dur
+        if (acc >= goalMs) break
+      }
+    }
+
+    // Track seed metadata for Stage 2 relaxation
+    val seedGenreLowers = LinkedHashSet<String>()
+    var seedPreferredYear: Int? = null
+    val stage2LiftedSeedPool = ArrayList<MusicTrack>()
+
+    // ── Stage 1: Core Seed Mix (~60 min target) ─────────────────────────────────────────────
+    val stage1Ordered: List<MusicTrack> = when (seed) {
+      is MusicMixSeed.Song -> {
+        val seedTrack = allTracks.find { it.id == seed.track.id } ?: seed.track
+        val seedNormArtist = normalizeArtistForSimilarity(seedTrack.artist)
+        val seedNormAlbum = normalizeAlbumForSimilarity(seedTrack.album)
+        val seedGenre = normGenre(seedTrack.genre)
+        if (seedGenre != null) seedGenreLowers.add(seedGenre)
+        seedPreferredYear = seedTrack.year.takeIf { isValidYear(it) }
+
+        val others = allTracks.filter { it.id != seedTrack.id }
+        val sameAlbumTracks = if (seedNormArtist != null && seedNormAlbum != null) {
+          others.filter {
+            normalizeArtistForSimilarity(it.artist) == seedNormArtist &&
+              normalizeAlbumForSimilarity(it.album) == seedNormAlbum
+          }
+        } else {
+          emptyList()
+        }
+        val sameAlbumIds = sameAlbumTracks.mapTo(HashSet()) { it.id }
+        val sameArtistOtherAlbumTracks = if (seedNormArtist != null) {
+          others.filter {
+            it.id !in sameAlbumIds && normalizeArtistForSimilarity(it.artist) == seedNormArtist
+          }
+        } else {
+          emptyList()
+        }
+        val fullAnchorPool = weightedMixShuffle(sameAlbumTracks, seedPreferredYear) +
+          weightedMixShuffle(sameArtistOtherAlbumTracks, seedPreferredYear)
+        val anchorCapMs = (safeTargetMs * 30L) / 100L
+        val anchorCapped = capByDuration(fullAnchorPool, anchorCapMs, minCount = 1)
+        stage2LiftedSeedPool.addAll(fullAnchorPool)
+
+        val anchorAllIds = fullAnchorPool.mapTo(HashSet()) { it.id }
+        val sameGenrePeers = if (seedGenre != null) {
+          groupByArtistAndInterleave(
+            others.filter { it.id !in anchorAllIds && normGenre(it.genre) == seedGenre },
+            preferredYear = seedPreferredYear,
+          )
+        } else {
+          emptyList()
+        }
+        val adjacentGenrePeers = if (seedGenre != null) {
+          val adjTracks = others.filter { t ->
+            t.id !in anchorAllIds &&
+              normGenre(t.genre)?.let { it != seedGenre && genreSimilarity(it, seedGenre) >= 0.30 } == true
+          }
+          groupByArtistAndInterleave(
+            adjTracks,
+            preferredYear = seedPreferredYear,
+            extraWeightFn = { t ->
+              val g = normGenre(t.genre) ?: return@groupByArtistAndInterleave 1.0
+              0.75 + genreSimilarity(g, seedGenre)
+            },
+          )
+        } else {
+          emptyList()
+        }
+
+        val interleavedRest = interleaveTrackListsWithArtistCooldown(
+          listOf(sameGenrePeers, anchorCapped, sameGenrePeers.drop(sameGenrePeers.size / 2), adjacentGenrePeers)
+            .filter { it.isNotEmpty() },
+          artistCooldown = 2,
+        )
+        val combined = listOf(seedTrack) + interleavedRest
+        selectTracksTowardTargetDuration(
+          primaryTracks = combined,
+          targetDurationMs = safeTargetMs,
+          minTracks = 1,
+          fillWithFallbackTowardTarget = false,
+        )
+      }
+
+      is MusicMixSeed.Artist -> {
+        val seedNormArtist = normalizeArtistForSimilarity(seed.artist.name)
+        val artistTracks = allTracks.filter { t ->
+          if (seedNormArtist != null) {
+            normalizeArtistForSimilarity(t.artist) == seedNormArtist
+          } else {
+            t.artist.equals(seed.artist.name, ignoreCase = true)
+          }
+        }.ifEmpty { seed.artist.tracks }
+        val artistTrackIds = artistTracks.mapTo(HashSet()) { it.id }
+        artistTracks.mapNotNullTo(seedGenreLowers) { normGenre(it.genre) }
+        seedPreferredYear = medianValidYear(artistTracks)
+
+        // Spread seed artist tracks across their albums so one album doesn't dominate
+        val artistAlbumStreams = artistTracks
+          .groupBy { normalizeAlbumForSimilarity(it.album) ?: it.album.lowercase(Locale.ROOT) }
+          .values
+          .map { weightedMixShuffle(it, seedPreferredYear) }
+          .shuffled(random)
+        val fullSeedArtistPool = interleaveTrackLists(artistAlbumStreams)
+        val seedArtistCapMs = (safeTargetMs * 58L) / 100L
+        val seedArtistCapped = capByDuration(fullSeedArtistPool, seedArtistCapMs, minCount = 1)
+        stage2LiftedSeedPool.addAll(fullSeedArtistPool)
+
+        val others = allTracks.filter { it.id !in artistTrackIds }
+        // Count how many seed genres each other artist overlaps with
+        val artistGenreOverlap = HashMap<String, Int>()
+        if (seedGenreLowers.isNotEmpty()) {
+          others.groupBy { normalizeArtistForSimilarity(it.artist) ?: it.artist.lowercase(Locale.ROOT) }
+            .forEach { (artistKey, tracks) ->
+              val genresForArtist = tracks.mapNotNull { normGenre(it.genre) }.toSet()
+              artistGenreOverlap[artistKey] = genresForArtist.count { it in seedGenreLowers }
+            }
+        }
+        val sameGenrePeerTracks = if (seedGenreLowers.isNotEmpty()) {
+          groupByArtistAndInterleave(
+            others.filter { normGenre(it.genre) in seedGenreLowers },
+            preferredYear = seedPreferredYear,
+            extraWeightFn = { t ->
+              val key = normalizeArtistForSimilarity(t.artist) ?: t.artist.lowercase(Locale.ROOT)
+              1.0 + 0.30 * (artistGenreOverlap[key] ?: 1).coerceAtLeast(1)
+            },
+          )
+        } else {
+          emptyList()
+        }
+        val adjacentGenrePeerTracks = if (seedGenreLowers.isNotEmpty()) {
+          val adjTracks = others.filter { t ->
+            val g = normGenre(t.genre) ?: return@filter false
+            g !in seedGenreLowers && maxGenreSimilarity(g, seedGenreLowers) >= 0.30
+          }
+          groupByArtistAndInterleave(
+            adjTracks,
+            preferredYear = seedPreferredYear,
+            extraWeightFn = { t ->
+              val g = normGenre(t.genre) ?: return@groupByArtistAndInterleave 1.0
+              0.75 + maxGenreSimilarity(g, seedGenreLowers)
+            },
+          )
+        } else {
+          emptyList()
+        }
+
+        val relatedStream = interleaveTrackListsWithArtistCooldown(
+          listOf(sameGenrePeerTracks, sameGenrePeerTracks.drop(sameGenrePeerTracks.size / 2), adjacentGenrePeerTracks)
+            .filter { it.isNotEmpty() },
+          artistCooldown = 2,
+        )
+        // Weave seed artist (~55%) with related artists (~45%) without clumping related artists
+        val combined = ArrayList<MusicTrack>(seedArtistCapped.size + relatedStream.size)
+        val seedQueue = ArrayDeque(seedArtistCapped)
+        val relatedQueue = ArrayDeque(relatedStream)
+        val seenCombined = HashSet<String>()
+        var step = 0
+        while (seedQueue.isNotEmpty() || relatedQueue.isNotEmpty()) {
+          val preferSeed = (step % 3 != 1) // Pattern: Seed, Related, Seed, Seed, Related, Seed... (~60/40)
+          val next = when {
+            preferSeed && seedQueue.isNotEmpty() -> seedQueue.removeFirst()
+            !preferSeed && relatedQueue.isNotEmpty() -> relatedQueue.removeFirst()
+            seedQueue.isNotEmpty() -> seedQueue.removeFirst()
+            relatedQueue.isNotEmpty() -> relatedQueue.removeFirst()
+            else -> null
+          } ?: break
+          if (seenCombined.add(next.id)) {
+            combined.add(next)
+          }
+          step++
+        }
+
+        selectTracksTowardTargetDuration(
+          primaryTracks = combined,
+          targetDurationMs = safeTargetMs,
+          minTracks = 1,
+          fillWithFallbackTowardTarget = false,
+        )
+      }
+
+      is MusicMixSeed.Album -> {
+        val seedNormArtist = normalizeArtistForSimilarity(seed.album.artist)
+        val seedNormAlbum = normalizeAlbumForSimilarity(seed.album.name)
+        val albumTracks = allTracks.filter { t ->
+          val artistMatch = if (seedNormArtist != null) {
+            normalizeArtistForSimilarity(t.artist) == seedNormArtist
+          } else {
+            t.artist.equals(seed.album.artist, ignoreCase = true)
+          }
+          val albumMatch = if (seedNormAlbum != null) {
+            normalizeAlbumForSimilarity(t.album) == seedNormAlbum
+          } else {
+            t.album.equals(seed.album.name, ignoreCase = true)
+          }
+          artistMatch && albumMatch
+        }.ifEmpty { seed.album.tracks }
+        val albumTrackIds = albumTracks.mapTo(HashSet()) { it.id }
+        val albumGenre = normGenre(seed.album.genre) ?: albumTracks.firstNotNullOfOrNull { normGenre(it.genre) }
+        if (albumGenre != null) seedGenreLowers.add(albumGenre)
+        seedPreferredYear = seed.album.year.takeIf { isValidYear(it) } ?: medianValidYear(albumTracks)
+
+        val fullAlbumPool = weightedMixShuffle(albumTracks, seedPreferredYear)
+        val albumCapMs = minOf((safeTargetMs * 42L) / 100L, 25L * 60_000L)
+        val albumCapped = capByDuration(fullAlbumPool, albumCapMs, minCount = 1)
+        stage2LiftedSeedPool.addAll(fullAlbumPool)
+
+        val others = allTracks.filter { it.id !in albumTrackIds }
+        val sameArtistOtherAlbums = if (seedNormArtist != null) {
+          weightedMixShuffle(
+            others.filter { normalizeArtistForSimilarity(it.artist) == seedNormArtist },
+            preferredYear = seedPreferredYear,
+            extraWeightFn = { t ->
+              if (albumGenre != null && normGenre(t.genre) == albumGenre) 1.50 else 1.0
+            },
+          )
+        } else {
+          emptyList()
+        }
+        val sameArtistOtherCapMs = (safeTargetMs * 20L) / 100L
+        val sameArtistOtherCapped = capByDuration(sameArtistOtherAlbums, sameArtistOtherCapMs, minCount = 1)
+        stage2LiftedSeedPool.addAll(sameArtistOtherAlbums)
+
+        val sameArtistOtherIds = sameArtistOtherAlbums.mapTo(HashSet()) { it.id }
+        val genreEraPeers = if (albumGenre != null) {
+          groupByArtistAndInterleave(
+            others.filter { it.id !in sameArtistOtherIds && normGenre(it.genre) == albumGenre },
+            preferredYear = seedPreferredYear,
+          )
+        } else {
+          emptyList()
+        }
+        val adjacentGenrePeers = if (albumGenre != null) {
+          val adjTracks = others.filter { t ->
+            t.id !in sameArtistOtherIds &&
+              normGenre(t.genre)?.let { it != albumGenre && genreSimilarity(it, albumGenre) >= 0.30 } == true
+          }
+          groupByArtistAndInterleave(
+            adjTracks,
+            preferredYear = seedPreferredYear,
+            extraWeightFn = { t ->
+              val g = normGenre(t.genre) ?: return@groupByArtistAndInterleave 1.0
+              0.75 + genreSimilarity(g, albumGenre)
+            },
+          )
+        } else {
+          emptyList()
+        }
+
+        val opener = albumCapped.firstOrNull()
+        val albumRest = if (opener != null) albumCapped.drop(1) else emptyList()
+        val interleavedRest = interleaveTrackListsWithArtistCooldown(
+          listOf(genreEraPeers, albumRest, sameArtistOtherCapped, adjacentGenrePeers).filter { it.isNotEmpty() },
+          artistCooldown = 2,
+        )
+        val combined = if (opener != null) listOf(opener) + interleavedRest else interleavedRest
+        selectTracksTowardTargetDuration(
+          primaryTracks = combined,
+          targetDurationMs = safeTargetMs,
+          minTracks = 1,
+          fillWithFallbackTowardTarget = false,
+        )
+      }
+
+      is MusicMixSeed.Genre -> {
+        val seedGenre = normGenre(seed.genre.name)
+        if (seedGenre != null) seedGenreLowers.add(seedGenre)
+        val genreTracks = allTracks.filter { t ->
+          t.genre.trim().equals(seed.genre.name.trim(), ignoreCase = true)
+        }.ifEmpty { seed.genre.tracks }
+        val genreTrackIds = genreTracks.mapTo(HashSet()) { it.id }
+        seedPreferredYear = medianValidYear(genreTracks)
+
+        val coreGenreStream = groupByArtistAndInterleave(genreTracks, preferredYear = null)
+        stage2LiftedSeedPool.addAll(coreGenreStream)
+
+        val others = allTracks.filter { it.id !in genreTrackIds }
+        val genreArtistSet = genreTracks.mapNotNull { normalizeArtistForSimilarity(it.artist) }.toHashSet()
+        val bridgeArtistTracks = groupByArtistAndInterleave(
+          others.filter { t -> normalizeArtistForSimilarity(t.artist)?.let { it in genreArtistSet } == true },
+          preferredYear = null,
+        )
+        val bridgeIds = bridgeArtistTracks.mapTo(HashSet()) { it.id }
+        val adjacentSubGenreTracks = if (seedGenre != null) {
+          val adjTracks = others.filter { t ->
+            t.id !in bridgeIds &&
+              normGenre(t.genre)?.let { it != seedGenre && genreSimilarity(it, seedGenre) >= 0.35 } == true
+          }
+          groupByArtistAndInterleave(
+            adjTracks,
+            preferredYear = null,
+            extraWeightFn = { t ->
+              val g = normGenre(t.genre) ?: return@groupByArtistAndInterleave 1.0
+              0.80 + genreSimilarity(g, seedGenre)
+            },
+          )
+        } else {
+          emptyList()
+        }
+
+        // Keep core genre dominant (~80%) while weaving in bridge/adjacent tracks (~20%)
+        val sideStream = interleaveTrackListsWithArtistCooldown(
+          listOf(bridgeArtistTracks, adjacentSubGenreTracks).filter { it.isNotEmpty() },
+          artistCooldown = 2,
+        )
+        val combined = ArrayList<MusicTrack>(coreGenreStream.size + sideStream.size)
+        val coreQueue = ArrayDeque(coreGenreStream)
+        val sideQueue = ArrayDeque(sideStream)
+        val seenCombined = HashSet<String>()
+        var step = 0
+        while (coreQueue.isNotEmpty() || sideQueue.isNotEmpty()) {
+          val useSide = (step % 5 == 4) && sideQueue.isNotEmpty()
+          val next = when {
+            useSide -> sideQueue.removeFirst()
+            coreQueue.isNotEmpty() -> coreQueue.removeFirst()
+            sideQueue.isNotEmpty() -> sideQueue.removeFirst()
+            else -> null
+          } ?: break
+          if (seenCombined.add(next.id)) {
+            combined.add(next)
+          }
+          step++
+        }
+
+        selectTracksTowardTargetDuration(
+          primaryTracks = combined,
+          targetDurationMs = safeTargetMs,
+          minTracks = 1,
+          fillWithFallbackTowardTarget = false,
+        )
+      }
+    }
+
+    val selected = stage1Ordered.toMutableList()
+    val seenIds = selected.mapTo(HashSet(selected.size)) { it.id }
+
+    // ── Stage 2: Progressive Relaxation on Original Seed (if < ~42 min) ─────────────────────
+    if (selected.sumOf { safeDur(it) } < safeMinMs) {
+      // 2a. Lift variety caps on unused seed tracks
+      if (stage2LiftedSeedPool.isNotEmpty()) {
+        appendUntilTarget(selected, seenIds, stage2LiftedSeedPool, stage2TargetMs)
+      }
+
+      // 2b. Loosen genre similarity threshold against original seed genres (0.15, then > 0.0)
+      if (selected.sumOf { safeDur(it) } < safeMinMs && seedGenreLowers.isNotEmpty()) {
+        val relaxedSim015 = allTracks.filter { t ->
+          t.id !in seenIds &&
+            normGenre(t.genre)?.let { g ->
+              g !in seedGenreLowers && maxGenreSimilarity(g, seedGenreLowers) >= 0.15
+            } == true
+        }
+        if (relaxedSim015.isNotEmpty()) {
+          val ordered015 = groupByArtistAndInterleave(
+            relaxedSim015,
+            preferredYear = seedPreferredYear,
+            extraWeightFn = { t ->
+              val g = normGenre(t.genre) ?: return@groupByArtistAndInterleave 1.0
+              0.50 + maxGenreSimilarity(g, seedGenreLowers)
+            },
+          )
+          appendUntilTarget(selected, seenIds, ordered015, stage2TargetMs)
+        }
+
+        if (selected.sumOf { safeDur(it) } < safeMinMs) {
+          val relaxedSimAny = allTracks.filter { t ->
+            t.id !in seenIds &&
+              normGenre(t.genre)?.let { g ->
+                g !in seedGenreLowers && maxGenreSimilarity(g, seedGenreLowers) > 0.0
+              } == true
+          }
+          if (relaxedSimAny.isNotEmpty()) {
+            val orderedAny = groupByArtistAndInterleave(
+              relaxedSimAny,
+              preferredYear = seedPreferredYear,
+              extraWeightFn = { t ->
+                val g = normGenre(t.genre) ?: return@groupByArtistAndInterleave 1.0
+                0.50 + maxGenreSimilarity(g, seedGenreLowers)
+              },
+            )
+            appendUntilTarget(selected, seenIds, orderedAny, stage2TargetMs)
+          }
+        }
+      }
+
+      // 2c. Widen era match (±10 years around original seed year)
+      val eraYear = seedPreferredYear
+      if (selected.sumOf { safeDur(it) } < safeMinMs && eraYear != null) {
+        val eraTracks = allTracks.filter { t ->
+          t.id !in seenIds && isValidYear(t.year) && abs(t.year - eraYear) <= 10
+        }
+        if (eraTracks.isNotEmpty()) {
+          val orderedEra = groupByArtistAndInterleave(eraTracks, preferredYear = eraYear)
+          appendUntilTarget(selected, seenIds, orderedEra, stage2TargetMs)
+        }
+      }
+    }
+
+    // ── Stage 3: Single-Pass 1-Hop Expansion from Grabbed Tracks (if still < ~42 min) ───────
+    if (selected.sumOf { safeDur(it) } < safeMinMs && selected.isNotEmpty()) {
+      val grabbedArtists = selected.mapNotNullTo(HashSet()) { normalizeArtistForSimilarity(it.artist) }
+      val grabbedGenres = selected.mapNotNullTo(HashSet()) { normGenre(it.genre) }
+      val grabbedMedianYear = medianValidYear(selected)
+
+      // 3a. Other tracks by artists already present in the mix
+      val hopArtistTracks = if (grabbedArtists.isNotEmpty()) {
+        groupByArtistAndInterleave(
+          allTracks.filter { t ->
+            t.id !in seenIds && normalizeArtistForSimilarity(t.artist)?.let { it in grabbedArtists } == true
+          },
+          preferredYear = grabbedMedianYear,
+        )
+      } else {
+        emptyList()
+      }
+
+      // 3b. Tracks from genres strongly similar (>= 0.30) to any genre already in the mix
+      val hopArtistIds = hopArtistTracks.mapTo(HashSet()) { it.id }
+      val hopGenreTracks = if (grabbedGenres.isNotEmpty()) {
+        groupByArtistAndInterleave(
+          allTracks.filter { t ->
+            t.id !in seenIds && t.id !in hopArtistIds &&
+              normGenre(t.genre)?.let { g ->
+                g !in grabbedGenres && maxGenreSimilarity(g, grabbedGenres) >= 0.30
+              } == true
+          },
+          preferredYear = grabbedMedianYear,
+          extraWeightFn = { t ->
+            val g = normGenre(t.genre) ?: return@groupByArtistAndInterleave 1.0
+            0.75 + maxGenreSimilarity(g, grabbedGenres)
+          },
+        )
+      } else {
+        emptyList()
+      }
+
+      // 3c. Tracks within ±5 years of the expanded mix's median year
+      val hopPriorIds = HashSet<String>(hopArtistIds.size + hopGenreTracks.size).apply {
+        addAll(hopArtistIds)
+        hopGenreTracks.forEach { add(it.id) }
+      }
+      val hopEraTracks = if (grabbedMedianYear != null) {
+        groupByArtistAndInterleave(
+          allTracks.filter { t ->
+            t.id !in seenIds && t.id !in hopPriorIds &&
+              isValidYear(t.year) && abs(t.year - grabbedMedianYear) <= 5
+          },
+          preferredYear = grabbedMedianYear,
+        )
+      } else {
+        emptyList()
+      }
+
+      val oneHopPool = interleaveTrackListsWithArtistCooldown(
+        listOf(hopArtistTracks, hopGenreTracks, hopEraTracks).filter { it.isNotEmpty() },
+        artistCooldown = 2,
+      )
+      appendUntilTarget(selected, seenIds, oneHopPool, safeMinMs)
+    }
+
+    return MusicPlaylist(
+      id = mixId,
+      name = mixTitle,
+      tracks = selected,
+      subtitle = "${seed.kindLabel} Mix",
+      isGeneratedHomeMix = false,
+    )
   }
 
   /**

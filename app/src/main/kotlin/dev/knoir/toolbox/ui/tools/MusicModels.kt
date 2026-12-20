@@ -649,6 +649,35 @@ data class MusicPlaylist(
 }
 
 /**
+ * Seed specification for generating a contextual ~1-hour Mix playlist from a Song, Artist,
+ * Album, or Genre context menu.
+ */
+sealed class MusicMixSeed {
+  abstract val displayName: String
+  abstract val kindLabel: String
+
+  data class Song(val track: MusicTrack) : MusicMixSeed() {
+    override val displayName: String get() = track.title
+    override val kindLabel: String get() = "Song"
+  }
+
+  data class Artist(val artist: MusicArtist) : MusicMixSeed() {
+    override val displayName: String get() = artist.name
+    override val kindLabel: String get() = "Artist"
+  }
+
+  data class Album(val album: MusicAlbum) : MusicMixSeed() {
+    override val displayName: String get() = album.name
+    override val kindLabel: String get() = "Album"
+  }
+
+  data class Genre(val genre: MusicGenre) : MusicMixSeed() {
+    override val displayName: String get() = genre.name
+    override val kindLabel: String get() = "Genre"
+  }
+}
+
+/**
  * Represents a grouped section of [MusicTrack] items under a common [title] header.
  */
 @Immutable
