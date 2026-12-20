@@ -40,6 +40,7 @@ object TodoNotificationHelper {
   const val TODO_NOTIFICATION_SHORTCUT_ID = "shortcut_notification_todo_list"
   const val ACTION_TODO_SCHEDULE_ALARM = "dev.knoir.toolbox.ACTION_TODO_SCHEDULE_ALARM"
   const val ACTION_TODO_NOTIFICATION_COMPLETE = "dev.knoir.toolbox.ACTION_TODO_NOTIFICATION_COMPLETE"
+  const val ACTION_TODO_NOTIFICATION_DISMISS = "dev.knoir.toolbox.ACTION_TODO_NOTIFICATION_DISMISS"
   const val EXTRA_TASK_ID = "extra_todo_task_id"
   const val EXTRA_TASK_TITLE = "extra_todo_task_title"
   const val EXTRA_TASK_CONTENT = "extra_todo_task_content"
@@ -92,6 +93,7 @@ object TodoNotificationHelper {
   fun showTaskNotification(
     context: Context,
     task: TodoItem,
+    silentUpdate: Boolean = false,
   ) {
     val contentBody = task.buildNotificationContent()
     val scheduleSummary = task.scheduledAtMillis?.let {
@@ -104,7 +106,15 @@ object TodoNotificationHelper {
       content = contentBody,
       summaryText = scheduleSummary,
       taskId = task.id,
+      scheduledAtMillis = task.scheduledAtMillis,
+      silentUpdate = silentUpdate,
     )
+  }
+
+  fun dismissTaskNotification(context: Context, taskId: String) {
+    try {
+      NotificationManagerCompat.from(context).cancel(taskId.hashCode())
+    } catch (_: Throwable) {}
   }
 
   fun createMarkCompletedBroadcastIntent(
@@ -116,6 +126,22 @@ object TodoNotificationHelper {
       action = ACTION_TODO_NOTIFICATION_COMPLETE
       putExtra(EXTRA_TASK_ID, taskId)
       putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+    }
+  }
+
+  fun createDismissNotificationBroadcastIntent(
+    context: Context,
+    taskId: String,
+    scheduledAtMillis: Long? = null,
+    notificationId: Int = taskId.hashCode(),
+  ): Intent {
+    return Intent(context, TodoAlarmReceiver::class.java).apply {
+      action = ACTION_TODO_NOTIFICATION_DISMISS
+      putExtra(EXTRA_TASK_ID, taskId)
+      putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+      if (scheduledAtMillis != null) {
+        putExtra(EXTRA_SCHEDULED_AT, scheduledAtMillis)
+      }
     }
   }
 
@@ -151,6 +177,30 @@ object TodoNotificationHelper {
     )
   }
 
+  fun handleDismissFromNotification(
+    context: Context?,
+    repository: TodoListRepository? = context?.let { SharedPreferencesTodoListRepository(it) },
+    taskId: String?,
+    scheduledAtMillis: Long? = null,
+    notificationId: Int = taskId?.hashCode() ?: 0,
+  ): Boolean {
+    if (context != null) {
+      runCatching { NotificationManagerCompat.from(context).cancel(notificationId) }
+    }
+    val cleanTaskId = taskId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val repo = repository ?: return false
+    val currentTasks = repo.loadTasks()
+    val updated = TodoListEngine.dismissTaskNotification(
+      tasks = currentTasks,
+      taskId = cleanTaskId,
+      scheduledAtMillis = scheduledAtMillis,
+    )
+    if (updated == currentTasks) return false
+    repo.saveTasks(updated)
+    TodoListEngine.notifyExternalRepositoryChanged()
+    return true
+  }
+
   fun showNotification(
     context: Context,
     notificationId: Int,
@@ -158,6 +208,8 @@ object TodoNotificationHelper {
     content: String,
     summaryText: String? = null,
     taskId: String? = null,
+    scheduledAtMillis: Long? = null,
+    silentUpdate: Boolean = false,
   ) {
     ensureNotificationChannel(context)
     if (!hasNotificationPermission(context)) return
@@ -198,9 +250,15 @@ object TodoNotificationHelper {
       .setStyle(bigTextStyle)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setCategory(NotificationCompat.CATEGORY_REMINDER)
-      .setDefaults(NotificationCompat.DEFAULT_ALL)
+      .setOnlyAlertOnce(true)
       .setAutoCancel(true)
       .setContentIntent(contentPendingIntent)
+
+    if (silentUpdate) {
+      builder.setSilent(true)
+    } else {
+      builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+    }
 
     if (!summaryText.isNullOrBlank()) {
       builder.setSubText(summaryText)
@@ -244,6 +302,20 @@ object TodoNotificationHelper {
           reschedulePendingIntent,
         ).build()
       )
+
+      val dismissIntent = createDismissNotificationBroadcastIntent(
+        context = context,
+        taskId = taskId,
+        scheduledAtMillis = scheduledAtMillis,
+        notificationId = notificationId,
+      )
+      val dismissPendingIntent = PendingIntent.getBroadcast(
+        context,
+        (notificationId * 31) xor 3,
+        dismissIntent,
+        pendingIntentFlags,
+      )
+      builder.setDeleteIntent(dismissPendingIntent)
     }
 
     if (todoIconBitmap != null) {
@@ -385,19 +457,57 @@ object TodoNotificationHelper {
       cancelTaskAlarm(context, taskId, dismissActiveNotification = true)
     }
     val soonestEligible = tasks
-      .filter { it.scheduledAtMillis != null && it.notifiedAtScheduleMillis != it.scheduledAtMillis }
+      .filter {
+        it.scheduledAtMillis != null &&
+          it.notifiedAtScheduleMillis != it.scheduledAtMillis &&
+          it.dismissedNotificationAtScheduleMillis != it.scheduledAtMillis
+      }
       .sortedBy { it.scheduledAtMillis }
       .take(MAX_SCHEDULED_TASK_ALARMS)
     val soonestIds = soonestEligible.map { it.id }.toSet()
     val currentlyTrackedIds = synchronized(scheduledAlarmTaskIds) { scheduledAlarmTaskIds.toSet() }
     tasks.forEach { task ->
-      if (task.id !in soonestIds && (task.id in currentlyTrackedIds || task.scheduledAtMillis == null || task.notifiedAtScheduleMillis == task.scheduledAtMillis)) {
+      if (
+        task.id !in soonestIds && (
+          task.id in currentlyTrackedIds ||
+            task.scheduledAtMillis == null ||
+            task.notifiedAtScheduleMillis == task.scheduledAtMillis ||
+            task.dismissedNotificationAtScheduleMillis == task.scheduledAtMillis
+          )
+      ) {
         cancelTaskAlarm(context, task.id, dismissActiveNotification = false)
       }
     }
     soonestEligible.forEach { task ->
       scheduleTaskAlarm(context, task)
     }
+  }
+
+  /**
+   * Reconciles both pending alarms and active status-bar notifications when the task list
+   * transitions from [previousTasks] to [currentTasks]:
+   * - Cancels pending alarms without disturbing unrelated active notifications.
+   * - Dismisses active notifications only for tasks that were completed, deleted, unscheduled,
+   *   rescheduled/recurred to a different timestamp, explicitly dismissed, or reverted.
+   * - Silently refreshes active notifications whose title/notes/subtasks were edited or restored.
+   * - Schedules upcoming alarms for eligible tasks.
+   */
+  fun syncTaskNotificationsAndAlarms(
+    context: Context,
+    previousTasks: List<TodoItem>,
+    currentTasks: List<TodoItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ) {
+    TodoListEngine.getTaskIdsToCancelAlarms(previousTasks, currentTasks).forEach { id ->
+      cancelTaskAlarm(context, id, dismissActiveNotification = false)
+    }
+    TodoListEngine.getTaskIdsToDismissNotifications(previousTasks, currentTasks, nowMillis).forEach { id ->
+      dismissTaskNotification(context, id)
+    }
+    TodoListEngine.getTasksToRefreshNotifications(previousTasks, currentTasks, nowMillis).forEach { task ->
+      showTaskNotification(context, task, silentUpdate = true)
+    }
+    syncTaskAlarms(context, currentTasks)
   }
 }
 
@@ -444,6 +554,24 @@ class TodoAlarmReceiver : BroadcastReceiver() {
       return
     }
 
+    if (action == TodoNotificationHelper.ACTION_TODO_NOTIFICATION_DISMISS) {
+      val taskId = intent.getStringExtra(TodoNotificationHelper.EXTRA_TASK_ID)
+      val scheduledAt = intent.getLongExtra(TodoNotificationHelper.EXTRA_SCHEDULED_AT, -1L)
+        .takeIf { it > 0L }
+      val notificationId = intent.getIntExtra(
+        TodoNotificationHelper.EXTRA_NOTIFICATION_ID,
+        taskId?.hashCode() ?: 0,
+      )
+      TodoNotificationHelper.handleDismissFromNotification(
+        context = context,
+        repository = repo,
+        taskId = taskId,
+        scheduledAtMillis = scheduledAt,
+        notificationId = notificationId,
+      )
+      return
+    }
+
     if (action == TodoNotificationHelper.ACTION_TODO_SCHEDULE_ALARM) {
       val taskId = intent.getStringExtra(TodoNotificationHelper.EXTRA_TASK_ID)
       val intentScheduledAt = intent.getLongExtra(TodoNotificationHelper.EXTRA_SCHEDULED_AT, -1L)
@@ -458,6 +586,7 @@ class TodoAlarmReceiver : BroadcastReceiver() {
         TodoNotificationHelper.syncTaskAlarms(context, repo.loadTasks())
         TodoListWidgets.updateAllWidgets(context)
         CalendarWidgets.updateAllWidgets(context)
+        TodoListEngine.notifyExternalRepositoryChanged()
       }
     }
   }

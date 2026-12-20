@@ -1770,4 +1770,120 @@ class TodoListTest {
     assertEquals("Buy milk and eggs", multilinePaste.second.text)
     assertEquals(TextRange(17), multilinePaste.second.selection)
   }
+
+  @Test
+  fun scheduledTaskSync_keepsNotificationInAppCardAndTaskListAligned() {
+    val scheduledAt = 1_800_000_000_000L
+    val nowDue = scheduledAt + 5_000L
+    val nextHour = scheduledAt + 3_600_000L
+
+    val recurringTask = TodoItem(
+      id = "due-sync-1",
+      title = "Take vitamins",
+      notes = "With water",
+      scheduledAtMillis = scheduledAt,
+      recurrenceRule = TodoRecurrenceRule.DAILY,
+    )
+    val repo = InMemoryTodoListRepository(initialTasks = listOf(recurringTask))
+
+    // 1. Background alarm fires -> task is marked notified and appears in active in-app due cards
+    val consumed = TodoListEngine.consumeScheduledAlarm(
+      repository = repo,
+      taskId = recurringTask.id,
+      scheduledAtMillis = scheduledAt,
+    )
+    assertNotNull(consumed)
+    val afterAlarmTasks = repo.loadTasks()
+    assertEquals(listOf("due-sync-1"), TodoListEngine.getActiveDueNotificationTasks(afterAlarmTasks, nowDue).map { it.id })
+
+    // 2. Adding an unrelated task must NOT dismiss the due task's system notification
+    val withUnrelated = listOf(TodoItem(id = "unrelated", title = "Buy coffee")) + afterAlarmTasks
+    assertTrue(
+      "Unrelated task mutation must not dismiss active due task notification",
+      "due-sync-1" !in TodoListEngine.getTaskIdsToDismissNotifications(afterAlarmTasks, withUnrelated, nowDue),
+    )
+
+    // 3. Editing the due task's title/notes updates the live in-app card AND triggers silent notification refresh
+    val editedTasks = TodoListEngine.updateTaskNotes(afterAlarmTasks, "due-sync-1", "With breakfast")
+    val liveCardTask = TodoListEngine.getActiveDueNotificationTasks(editedTasks, nowDue).single()
+    assertEquals("With breakfast", liveCardTask.notes)
+    assertEquals(
+      listOf("due-sync-1"),
+      TodoListEngine.getTasksToRefreshNotifications(afterAlarmTasks, editedTasks, nowDue).map { it.id },
+    )
+    assertTrue(TodoListEngine.getTaskIdsToDismissNotifications(afterAlarmTasks, editedTasks, nowDue).isEmpty())
+
+    // 4. Completing a recurring due task dismisses the old notification and removes the in-app card
+    val completedRecurringSnapshot = TodoListEngine.completeTask(
+      snapshot = TodoHistorySnapshot(tasks = editedTasks, completedToday = 0),
+      taskId = "due-sync-1",
+      nowMillis = nowDue,
+    )
+    assertEquals(
+      setOf("due-sync-1"),
+      TodoListEngine.getTaskIdsToDismissNotifications(editedTasks, completedRecurringSnapshot.tasks, nowDue),
+    )
+    assertTrue(TodoListEngine.getActiveDueNotificationTasks(completedRecurringSnapshot.tasks, nowDue).isEmpty())
+
+    // 5. Rescheduling a due task to a future time dismisses the old notification and clears in-app card
+    val rescheduledTasks = TodoListEngine.scheduleTask(
+      tasks = editedTasks,
+      taskId = "due-sync-1",
+      scheduledAtMillis = nextHour,
+      recurrenceRule = TodoRecurrenceRule.DAILY,
+    )
+    assertEquals(
+      setOf("due-sync-1"),
+      TodoListEngine.getTaskIdsToDismissNotifications(editedTasks, rescheduledTasks, nowDue),
+    )
+    assertTrue(TodoListEngine.getActiveDueNotificationTasks(rescheduledTasks, nowDue).isEmpty())
+
+    // 6. Swiping away the system notification dismisses the in-app card and notifies external observers,
+    //    while ignoring stale dismissals for older schedule timestamps
+    val repo2 = InMemoryTodoListRepository(initialTasks = afterAlarmTasks)
+    val versionBefore = TodoListEngine.externalMutationVersion
+    assertFalse(
+      TodoNotificationHelper.handleDismissFromNotification(
+        context = null,
+        repository = repo2,
+        taskId = "due-sync-1",
+        scheduledAtMillis = scheduledAt - 60_000L,
+      ),
+    )
+    assertEquals(1, TodoListEngine.getActiveDueNotificationTasks(repo2.loadTasks(), nowDue).size)
+
+    assertTrue(
+      TodoNotificationHelper.handleDismissFromNotification(
+        context = null,
+        repository = repo2,
+        taskId = "due-sync-1",
+        scheduledAtMillis = scheduledAt,
+      ),
+    )
+    assertTrue(TodoListEngine.externalMutationVersion > versionBefore)
+    val afterDismissTasks = repo2.loadTasks()
+    assertTrue(TodoListEngine.getActiveDueNotificationTasks(afterDismissTasks, nowDue).isEmpty())
+    assertTrue(TodoListEngine.getDueUnnotifiedTasks(afterDismissTasks, nowDue).isEmpty())
+    assertNull(
+      TodoListEngine.consumeScheduledAlarm(
+        repository = repo2,
+        taskId = "due-sync-1",
+        scheduledAtMillis = scheduledAt,
+      ),
+    )
+
+    // JSON round-trip preserves dismissedNotificationAtScheduleMillis
+    val restored = TodoItem.fromJson(afterDismissTasks.single().toJson())
+    assertEquals(scheduledAt, restored.dismissedNotificationAtScheduleMillis)
+    assertTrue(restored.isNotificationDismissedForCurrentSchedule())
+
+    // Rescheduling after dismissal clears dismissedNotificationAtScheduleMillis so future schedule alerts again
+    val rescheduledAfterDismiss = TodoListEngine.scheduleTask(
+      tasks = afterDismissTasks,
+      taskId = "due-sync-1",
+      scheduledAtMillis = nextHour,
+    )
+    assertNull(rescheduledAfterDismiss.single().dismissedNotificationAtScheduleMillis)
+    assertEquals(1, TodoListEngine.getDueUnnotifiedTasks(rescheduledAfterDismiss, nextHour).size)
+  }
 }

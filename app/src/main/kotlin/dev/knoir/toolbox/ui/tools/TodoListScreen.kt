@@ -473,9 +473,6 @@ fun TodoListScreen(
   }
   var hasPendingSchedule by remember { mutableStateOf(false) }
 
-  // Active in-app due notification popups
-  var duePopupTasks by remember { mutableStateOf<List<TodoItem>>(emptyList()) }
-
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
   ) { _ -> }
@@ -522,6 +519,7 @@ fun TodoListScreen(
     val todayKey = getTodayDateKey()
     val latestCompletedToday = repo.getCompletedTodayCount(todayKey)
     val latestCompletedTasks = repo.loadCompletedTasks(todayKey)
+    nowMillis = System.currentTimeMillis()
     if (latestTasks != tasks ||
       latestCompletedToday != completedTodayCount ||
       latestCompletedTasks != completedTasks
@@ -529,11 +527,22 @@ fun TodoListScreen(
       tasks = latestTasks
       completedTodayCount = latestCompletedToday
       completedTasks = latestCompletedTasks
-      val activeScheduledIds = latestTasks.filter { it.isScheduled }.map { it.id }.toSet()
-      duePopupTasks = duePopupTasks.filter { it.id in activeScheduledIds }
+      if (schedulingTaskId != null && latestTasks.none { it.id == schedulingTaskId }) {
+        schedulingTaskId = null
+        showSchedulePanel = false
+      }
       undoStack = TodoListWidgets.loadUndoStack(context)
       redoStack = TodoListWidgets.loadRedoStack(context)
     }
+  }
+
+  fun dismissDueNotification(taskId: String) {
+    val updated = TodoListEngine.dismissTaskNotification(tasks, taskId)
+    if (updated != tasks) {
+      tasks = updated
+      repo.saveTasks(updated)
+    }
+    TodoNotificationHelper.dismissTaskNotification(context, taskId)
   }
 
   // Check midnight reset periodically / on resume
@@ -590,11 +599,16 @@ fun TodoListScreen(
       editingSubtaskParentTaskId = null
       if (!rescheduleTaskId.isNullOrBlank()) {
         val latestTasks = repo.loadTasks()
-        if (latestTasks != tasks) {
-          tasks = latestTasks
+        nowMillis = System.currentTimeMillis()
+        val dismissedTasks = TodoListEngine.dismissTaskNotification(latestTasks, rescheduleTaskId)
+        if (dismissedTasks != latestTasks) {
+          repo.saveTasks(dismissedTasks)
         }
+        if (dismissedTasks != tasks) {
+          tasks = dismissedTasks
+        }
+        TodoNotificationHelper.dismissTaskNotification(context, rescheduleTaskId)
         val targetTask = tasks.firstOrNull { it.id == rescheduleTaskId }
-        duePopupTasks = duePopupTasks.filter { it.id != rescheduleTaskId }
         selectedTab = TodoFilterTab.SCHEDULED
         if (targetTask != null) {
           openScheduleForTask(targetTask)
@@ -635,38 +649,52 @@ fun TodoListScreen(
     TodoNotificationHelper.syncTaskAlarms(context, tasks)
     while (true) {
       val now = System.currentTimeMillis()
-      if (TodoListEngine.getMainViewTasks(tasks, now) != TodoListEngine.getMainViewTasks(tasks, nowMillis)) {
+      val mainChanged = TodoListEngine.getMainViewTasks(tasks, now) != TodoListEngine.getMainViewTasks(tasks, nowMillis)
+      val activeDueChanged = TodoListEngine.getActiveDueNotificationTasks(tasks, now) !=
+        TodoListEngine.getActiveDueNotificationTasks(tasks, nowMillis)
+      if (mainChanged || activeDueChanged) {
         nowMillis = now
       }
       val dueList = TodoListEngine.getDueUnnotifiedTasks(tasks, now)
       if (dueList.isNotEmpty()) {
-        var updated = tasks
+        var anyNotified = false
         dueList.forEach { dueTask ->
           val scheduledAt = dueTask.scheduledAtMillis ?: now
-          TodoNotificationHelper.showTaskNotification(context, dueTask)
-          updated = TodoListEngine.markTaskNotified(updated, dueTask.id, scheduledAt)
-          if (duePopupTasks.none { it.id == dueTask.id }) {
-            duePopupTasks = listOf(dueTask) + duePopupTasks
+          val consumed = TodoListEngine.consumeScheduledAlarm(
+            repository = repo,
+            taskId = dueTask.id,
+            scheduledAtMillis = scheduledAt,
+          )
+          if (consumed != null) {
+            TodoNotificationHelper.showTaskNotification(context, consumed)
+            anyNotified = true
           }
         }
-        tasks = updated
-        repo.saveTasks(updated)
+        val latestTasks = repo.loadTasks()
+        nowMillis = now
+        if (latestTasks != tasks) {
+          tasks = latestTasks
+        }
+        if (anyNotified) {
+          TodoListWidgets.updateAllWidgets(context)
+          CalendarWidgets.updateAllWidgets(context)
+        }
       }
       delay(1_000L)
     }
   }
 
   fun syncAlarmsForTaskUpdate(previousTasks: List<TodoItem>, nextTasks: List<TodoItem>) {
-    TodoListEngine.getTaskIdsToCancelAlarms(previousTasks, nextTasks).forEach { id ->
-      TodoNotificationHelper.cancelTaskAlarm(context, id)
-    }
-    val activeScheduledIds = nextTasks.filter { it.isScheduled }.map { it.id }.toSet()
-    duePopupTasks = duePopupTasks.filter { it.id in activeScheduledIds }
     if (schedulingTaskId != null && nextTasks.none { it.id == schedulingTaskId }) {
       schedulingTaskId = null
       showSchedulePanel = false
     }
-    TodoNotificationHelper.syncTaskAlarms(context, nextTasks)
+    TodoNotificationHelper.syncTaskNotificationsAndAlarms(
+      context = context,
+      previousTasks = previousTasks,
+      currentTasks = nextTasks,
+      nowMillis = nowMillis,
+    )
   }
 
   fun applyAction(
@@ -780,7 +808,6 @@ fun TodoListScreen(
     val nextSnapshot = TodoListEngine.deleteTask(currentSnapshot, task.id, now)
     if (nextSnapshot == currentSnapshot) return
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    duePopupTasks = duePopupTasks.filter { it.id != task.id }
     applySnapshot(nextSnapshot)
     val rescheduledTask = nextSnapshot.tasks.firstOrNull { it.id == task.id }
     if (task.isRecurring && rescheduledTask?.scheduledAtMillis != null) {
@@ -963,7 +990,6 @@ fun TodoListScreen(
       scheduledEndMillis = scheduledEndMillis,
       recurrenceRule = recurrenceRule,
     )
-    duePopupTasks = duePopupTasks.filter { it.id != taskId }
     applyAction(updated)
     val label = TodoListEngine.formatScheduleLabel(scheduledAtMillis, scheduledEndMillis)
     val repeatSuffix = recurrenceRule?.let { " (${it.formatLabel()})" } ?: ""
@@ -988,7 +1014,6 @@ fun TodoListScreen(
       scheduledEndMillis = scheduledEndMillis,
       recurrenceRule = recurrenceRule,
     )
-    duePopupTasks = duePopupTasks.filter { it.id !in taskIds }
     applyAction(updated)
     selectedTaskIds = emptySet()
     val label = TodoListEngine.formatScheduleLabel(scheduledAtMillis, scheduledEndMillis)
@@ -998,9 +1023,7 @@ fun TodoListScreen(
 
   fun unscheduleTask(taskId: String) {
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    TodoNotificationHelper.cancelTaskAlarm(context, taskId)
     val updated = TodoListEngine.unscheduleTask(tasks, taskId)
-    duePopupTasks = duePopupTasks.filter { it.id != taskId }
     applyAction(updated)
   }
 
@@ -1036,6 +1059,10 @@ fun TodoListScreen(
 
   val mainViewTasks = remember(tasks, nowMillis) {
     TodoListEngine.getMainViewTasks(tasks, nowMillis)
+  }
+
+  val duePopupTasks = remember(tasks, nowMillis) {
+    TodoListEngine.getActiveDueNotificationTasks(tasks, nowMillis)
   }
 
   val activeFilteredTasks = remember(tasks, mainViewTasks, selectedTab, isSearchActive, searchQuery) {
@@ -1637,7 +1664,6 @@ fun TodoListScreen(
                     }
                     if (nextSnapshot != currentSnapshot) {
                       haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                      duePopupTasks = duePopupTasks.filter { it.id !in selectedTaskIds }
                       applySnapshot(nextSnapshot)
                     }
                     selectedTaskIds = emptySet()
@@ -1740,9 +1766,7 @@ fun TodoListScreen(
                           onClick = {
                             showOverflowMenu = false
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            selectedTaskIds.forEach { id -> TodoNotificationHelper.cancelTaskAlarm(context, id) }
                             val updated = TodoListEngine.unscheduleTasks(tasks, selectedTaskIds)
-                            duePopupTasks = duePopupTasks.filter { it.id !in selectedTaskIds }
                             applyAction(updated)
                             selectedTaskIds = emptySet()
                           },
@@ -1822,7 +1846,6 @@ fun TodoListScreen(
                         }
                         if (nextSnapshot != currentSnapshot) {
                           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                          duePopupTasks = duePopupTasks.filter { it.id !in selectedTaskIds }
                           applySnapshot(nextSnapshot)
                         }
                         selectedTaskIds = emptySet()
@@ -1965,17 +1988,14 @@ fun TodoListScreen(
             DueNotificationPopupCard(
               task = topDue,
               onMarkCompleted = {
-                duePopupTasks = duePopupTasks.filter { it.id != topDue.id }
-                TodoNotificationHelper.cancelTaskAlarm(context, topDue.id)
                 completeTask(topDue)
               },
               onReschedule = {
-                duePopupTasks = duePopupTasks.filter { it.id != topDue.id }
-                runCatching { NotificationManagerCompat.from(context).cancel(topDue.id.hashCode()) }
+                dismissDueNotification(topDue.id)
                 openScheduleForTask(topDue)
               },
               onDismiss = {
-                duePopupTasks = duePopupTasks.filter { it.id != topDue.id }
+                dismissDueNotification(topDue.id)
               },
             )
           }
@@ -2423,9 +2443,7 @@ fun TodoListScreen(
                             when {
                               isSchedulingBulk -> {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                selectedTaskIds.forEach { id -> TodoNotificationHelper.cancelTaskAlarm(context, id) }
                                 val updated = TodoListEngine.unscheduleTasks(tasks, selectedTaskIds)
-                                duePopupTasks = duePopupTasks.filter { it.id !in selectedTaskIds }
                                 applyAction(updated)
                                 selectedTaskIds = emptySet()
                                 isSchedulingBulk = false

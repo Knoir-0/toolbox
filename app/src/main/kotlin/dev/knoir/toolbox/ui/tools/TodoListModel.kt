@@ -799,6 +799,7 @@ data class TodoItem(
   val scheduledAtMillis: Long? = null,
   val scheduledEndMillis: Long? = null,
   val notifiedAtScheduleMillis: Long? = null,
+  val dismissedNotificationAtScheduleMillis: Long? = null,
   val recurrenceRule: TodoRecurrenceRule? = null,
 ) {
   val isScheduled: Boolean
@@ -814,10 +815,20 @@ data class TodoItem(
   fun isDue(nowMillis: Long = System.currentTimeMillis()): Boolean =
     scheduledAtMillis != null && nowMillis >= scheduledAtMillis
 
+  fun isNotificationDismissedForCurrentSchedule(): Boolean =
+    scheduledAtMillis != null && dismissedNotificationAtScheduleMillis == scheduledAtMillis
+
   fun shouldTriggerNotification(nowMillis: Long = System.currentTimeMillis()): Boolean =
     scheduledAtMillis != null &&
       nowMillis >= scheduledAtMillis &&
-      notifiedAtScheduleMillis != scheduledAtMillis
+      notifiedAtScheduleMillis != scheduledAtMillis &&
+      dismissedNotificationAtScheduleMillis != scheduledAtMillis
+
+  fun hasActiveDueNotification(nowMillis: Long = System.currentTimeMillis()): Boolean =
+    scheduledAtMillis != null &&
+      nowMillis >= scheduledAtMillis &&
+      notifiedAtScheduleMillis == scheduledAtMillis &&
+      dismissedNotificationAtScheduleMillis != scheduledAtMillis
 
   /**
    * Builds the notification body from the note's contents (notes text and/or subtasks).
@@ -879,6 +890,9 @@ data class TodoItem(
     if (notifiedAtScheduleMillis != null) {
       put("notifiedAtScheduleMillis", notifiedAtScheduleMillis)
     }
+    if (dismissedNotificationAtScheduleMillis != null) {
+      put("dismissedNotificationAtScheduleMillis", dismissedNotificationAtScheduleMillis)
+    }
     if (recurrenceRule != null) {
       put("recurrenceRule", recurrenceRule.toJson())
     }
@@ -924,6 +938,14 @@ data class TodoItem(
       } else {
         null
       }
+      val dismissedAt = if (
+        json.has("dismissedNotificationAtScheduleMillis") &&
+        !json.isNull("dismissedNotificationAtScheduleMillis")
+      ) {
+        json.optLong("dismissedNotificationAtScheduleMillis")
+      } else {
+        null
+      }
       val recurrence = if (json.has("recurrenceRule") && !json.isNull("recurrenceRule")) {
         TodoRecurrenceRule.fromJson(json.optJSONObject("recurrenceRule"))
       } else {
@@ -941,6 +963,7 @@ data class TodoItem(
           scheduledAtMillis = scheduledAt,
           scheduledEndMillis = scheduledEnd,
           notifiedAtScheduleMillis = notifiedAt,
+          dismissedNotificationAtScheduleMillis = dismissedAt,
           recurrenceRule = recurrence,
         )
       }
@@ -954,6 +977,7 @@ data class TodoItem(
         scheduledAtMillis = scheduledAt,
         scheduledEndMillis = scheduledEnd,
         notifiedAtScheduleMillis = notifiedAt,
+        dismissedNotificationAtScheduleMillis = dismissedAt,
         recurrenceRule = recurrence,
       )
     }
@@ -2507,6 +2531,7 @@ object TodoListEngine {
       scheduledAtMillis = nextStart,
       scheduledEndMillis = duration?.let { nextStart + it },
       notifiedAtScheduleMillis = null,
+      dismissedNotificationAtScheduleMillis = null,
       recurrenceRule = rule.copy(completedOccurrences = nextCompleted),
       subtasks = setAllSubTasksCompletedRecursive(task.subtasks, false),
     )
@@ -2801,6 +2826,7 @@ object TodoListEngine {
           scheduledAtMillis = scheduledAtMillis,
           scheduledEndMillis = normalizedEnd,
           notifiedAtScheduleMillis = null,
+          dismissedNotificationAtScheduleMillis = null,
           notes = notes?.trim() ?: item.notes,
           recurrenceRule = recurrenceRule,
         )
@@ -2827,6 +2853,7 @@ object TodoListEngine {
           scheduledAtMillis = scheduledAtMillis,
           scheduledEndMillis = normalizedEnd,
           notifiedAtScheduleMillis = null,
+          dismissedNotificationAtScheduleMillis = null,
           recurrenceRule = recurrenceRule,
         )
       } else {
@@ -2845,6 +2872,7 @@ object TodoListEngine {
           scheduledAtMillis = null,
           scheduledEndMillis = null,
           notifiedAtScheduleMillis = null,
+          dismissedNotificationAtScheduleMillis = null,
           recurrenceRule = null,
         )
       } else {
@@ -2863,6 +2891,7 @@ object TodoListEngine {
           scheduledAtMillis = null,
           scheduledEndMillis = null,
           notifiedAtScheduleMillis = null,
+          dismissedNotificationAtScheduleMillis = null,
           recurrenceRule = null,
         )
       } else {
@@ -2903,6 +2932,34 @@ object TodoListEngine {
   }
 
   /**
+   * Marks the active due notification / in-app card for [taskId] as dismissed for its current
+   * schedule (or for [scheduledAtMillis] when provided, ignoring stale dismissals for older schedules).
+   */
+  fun dismissTaskNotification(
+    tasks: List<TodoItem>,
+    taskId: String,
+    scheduledAtMillis: Long? = null,
+  ): List<TodoItem> {
+    return tasks.map { item ->
+      if (item.id != taskId) {
+        item
+      } else {
+        val currentScheduledAt = item.scheduledAtMillis ?: return@map item
+        if (scheduledAtMillis != null && scheduledAtMillis > 0L && scheduledAtMillis != currentScheduledAt) {
+          item
+        } else if (item.dismissedNotificationAtScheduleMillis == currentScheduledAt) {
+          item
+        } else {
+          item.copy(
+            notifiedAtScheduleMillis = currentScheduledAt,
+            dismissedNotificationAtScheduleMillis = currentScheduledAt,
+          )
+        }
+      }
+    }
+  }
+
+  /**
    * Returns all active tasks whose scheduled date/time has been reached and have not yet
    * triggered a notification for their current schedule.
    */
@@ -2914,15 +2971,32 @@ object TodoListEngine {
   }
 
   /**
-   * Returns the set of task IDs from [previousTasks] whose alarms should be cancelled because
-   * they were deleted, completed, unscheduled, or already notified in [currentTasks].
+   * Returns all active tasks whose due notification is currently active (due, notified, and not
+   * dismissed) ordered with the most recently due schedule first.
+   */
+  fun getActiveDueNotificationTasks(
+    tasks: List<TodoItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): List<TodoItem> {
+    return tasks
+      .filter { it.hasActiveDueNotification(nowMillis) }
+      .sortedByDescending { it.scheduledAtMillis ?: 0L }
+  }
+
+  /**
+   * Returns the set of task IDs from [previousTasks] whose pending alarms should be cancelled
+   * because they were deleted, completed, unscheduled, dismissed, or already notified in [currentTasks].
    */
   fun getTaskIdsToCancelAlarms(
     previousTasks: List<TodoItem>,
     currentTasks: List<TodoItem>,
   ): Set<String> {
     val activePendingAlarmIds = currentTasks
-      .filter { it.scheduledAtMillis != null && it.notifiedAtScheduleMillis != it.scheduledAtMillis }
+      .filter {
+        it.scheduledAtMillis != null &&
+          it.notifiedAtScheduleMillis != it.scheduledAtMillis &&
+          it.dismissedNotificationAtScheduleMillis != it.scheduledAtMillis
+      }
       .map { it.id }
       .toSet()
     return previousTasks
@@ -2932,11 +3006,66 @@ object TodoListEngine {
   }
 
   /**
+   * Returns the set of task IDs whose active status-bar notifications should be dismissed when
+   * transitioning from [previousTasks] to [currentTasks] (completed, deleted, unscheduled,
+   * rescheduled/recurred to a new timestamp, explicitly dismissed, or no longer actively due).
+   * Unrelated tasks that remain due for the same schedule are NOT included.
+   */
+  fun getTaskIdsToDismissNotifications(
+    previousTasks: List<TodoItem>,
+    currentTasks: List<TodoItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Set<String> {
+    val currentById = currentTasks.associateBy { it.id }
+    val toDismiss = mutableSetOf<String>()
+    previousTasks.forEach { prev ->
+      val curr = currentById[prev.id]
+      when {
+        curr == null -> toDismiss.add(prev.id)
+        curr.scheduledAtMillis == null -> toDismiss.add(prev.id)
+        prev.scheduledAtMillis != null && curr.scheduledAtMillis != prev.scheduledAtMillis ->
+          toDismiss.add(prev.id)
+        curr.isNotificationDismissedForCurrentSchedule() -> toDismiss.add(prev.id)
+        prev.hasActiveDueNotification(nowMillis) && !curr.hasActiveDueNotification(nowMillis) ->
+          toDismiss.add(prev.id)
+      }
+    }
+    return toDismiss
+  }
+
+  /**
+   * Returns active tasks whose status-bar notification should be silently refreshed in place
+   * (either because their title/notes/subtasks/end-time were edited while actively due, or because
+   * an actively due task was restored via undo/uncomplete).
+   */
+  fun getTasksToRefreshNotifications(
+    previousTasks: List<TodoItem>,
+    currentTasks: List<TodoItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): List<TodoItem> {
+    val previousById = previousTasks.associateBy { it.id }
+    return currentTasks.filter { curr ->
+      if (!curr.hasActiveDueNotification(nowMillis)) return@filter false
+      val prev = previousById[curr.id]
+      if (prev == null || !prev.hasActiveDueNotification(nowMillis) || prev.scheduledAtMillis != curr.scheduledAtMillis) {
+        true
+      } else {
+        prev.title != curr.title ||
+          prev.notes != curr.notes ||
+          prev.subtasks != curr.subtasks ||
+          prev.scheduledEndMillis != curr.scheduledEndMillis
+      }
+    }
+  }
+
+  /**
    * Evaluates a fired scheduled alarm against the active tasks in [repository].
    * If the task still exists in active tasks, is still scheduled for [scheduledAtMillis] (when provided),
-   * and has not yet been notified for that schedule, marks it notified in [repository] and returns it.
-   * Returns null if the task was deleted, completed, unscheduled, rescheduled, or already notified.
+   * and has not yet been notified or dismissed for that schedule, marks it notified in [repository]
+   * and returns it. Returns null if the task was deleted, completed, unscheduled, rescheduled,
+   * dismissed, or already notified.
    */
+  @Synchronized
   fun consumeScheduledAlarm(
     repository: TodoListRepository,
     taskId: String?,
@@ -2950,6 +3079,9 @@ object TodoListEngine {
       return null
     }
     if (matchingTask.notifiedAtScheduleMillis == currentScheduledAt) {
+      return null
+    }
+    if (matchingTask.dismissedNotificationAtScheduleMillis == currentScheduledAt) {
       return null
     }
     val updated = markTaskNotified(tasks, matchingTask.id, currentScheduledAt)

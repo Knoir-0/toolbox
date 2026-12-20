@@ -621,10 +621,12 @@ object TodoListWidgets {
     )
 
     if (context != null) {
-      TodoListEngine.getTaskIdsToCancelAlarms(currentTasks, nextSnapshot.tasks).forEach { id ->
-        TodoNotificationHelper.cancelTaskAlarm(context, id)
-      }
-      TodoNotificationHelper.syncTaskAlarms(context, nextSnapshot.tasks)
+      TodoNotificationHelper.syncTaskNotificationsAndAlarms(
+        context = context,
+        previousTasks = currentTasks,
+        currentTasks = nextSnapshot.tasks,
+        nowMillis = nowMillis,
+      )
       updateAllWidgets(context)
       CalendarWidgets.updateAllWidgets(context)
     }
@@ -668,10 +670,12 @@ object TodoListWidgets {
     )
 
     if (context != null) {
-      TodoListEngine.getTaskIdsToCancelAlarms(previousTasks, restored.tasks).forEach { id ->
-        TodoNotificationHelper.cancelTaskAlarm(context, id)
-      }
-      TodoNotificationHelper.syncTaskAlarms(context, restored.tasks)
+      TodoNotificationHelper.syncTaskNotificationsAndAlarms(
+        context = context,
+        previousTasks = previousTasks,
+        currentTasks = restored.tasks,
+        nowMillis = nowMillis,
+      )
       updateAllWidgets(context)
       CalendarWidgets.updateAllWidgets(context)
     }
@@ -715,10 +719,12 @@ object TodoListWidgets {
     )
 
     if (context != null) {
-      TodoListEngine.getTaskIdsToCancelAlarms(previousTasks, restored.tasks).forEach { id ->
-        TodoNotificationHelper.cancelTaskAlarm(context, id)
-      }
-      TodoNotificationHelper.syncTaskAlarms(context, restored.tasks)
+      TodoNotificationHelper.syncTaskNotificationsAndAlarms(
+        context = context,
+        previousTasks = previousTasks,
+        currentTasks = restored.tasks,
+        nowMillis = nowMillis,
+      )
       updateAllWidgets(context)
       CalendarWidgets.updateAllWidgets(context)
     }

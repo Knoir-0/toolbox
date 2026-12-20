@@ -834,6 +834,7 @@
             <intent-filter>
                 <action android:name="dev.knoir.toolbox.ACTION_TODO_SCHEDULE_ALARM" />
                 <action android:name="dev.knoir.toolbox.ACTION_TODO_NOTIFICATION_COMPLETE" />
+                <action android:name="dev.knoir.toolbox.ACTION_TODO_NOTIFICATION_DISMISS" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
