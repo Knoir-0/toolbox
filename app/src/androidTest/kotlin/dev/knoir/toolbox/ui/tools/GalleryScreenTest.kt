@@ -1614,4 +1614,58 @@ class GalleryScreenTest {
     // Entering the album should start at the top, showing the newest/first photo immediately
     composeTestRule.onNodeWithTag("photo_tile_item_photo_01.png").assertIsDisplayed()
   }
+
+  @Test
+  fun enteringAlbumWithDifferentSavedRootSortOrder_startsAtTopOfAlbum() {
+    val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+    val dcimDir = File(testRootDir, "DCIM").apply { mkdirs() }
+    val cameraDir = File(dcimDir, "Camera").apply { mkdirs() }
+    val baseTimeMs = 10_000_000L
+
+    // Create 36 photos where photo_01.png is oldest and photo_36.png is newest
+    for (p in 1..36) {
+      GalleryEngine.writeSolidColorPng(
+        outputFile = File(cameraDir, "photo_%02d.png".format(p)),
+        lastModifiedMs = baseTimeMs + (p * 1_000L),
+      )
+    }
+
+    // Save a root-specific sort order (DATE_ASC) while default for albums is DATE_DESC
+    GalleryEngine.setDefaultSortGroupConfig(
+      context = context,
+      config = GallerySortGroupConfig(
+        groupOption = GalleryGroupOption.NONE,
+        sortOrder = GallerySortOrder.DATE_DESC,
+      ),
+    )
+    GalleryEngine.setFolderSortGroupConfig(
+      context = context,
+      folderKey = GALLERY_ROOT_FOLDER_KEY,
+      config = GallerySortGroupConfig(
+        groupOption = GalleryGroupOption.NONE,
+        sortOrder = GallerySortOrder.DATE_ASC,
+      ),
+    )
+
+    try {
+      composeTestRule.setContent {
+        ToolboxTheme {
+          GalleryScreen(
+            rootDirectory = testRootDir,
+            initialGrantedFolders = GalleryDefaultFolder.entries.toSet(),
+          )
+        }
+      }
+      composeTestRule.waitForIdle()
+
+      composeTestRule.onNodeWithTag("album_tile_item_Camera").assertIsDisplayed().performClick()
+      composeTestRule.waitForIdle()
+
+      // Entering Camera should immediately start at the top (newest photo_36.png),
+      // not jump to the bottom following photo_01.png from root's DATE_ASC order.
+      composeTestRule.onNodeWithTag("photo_tile_item_photo_36.png").assertIsDisplayed()
+    } finally {
+      GalleryEngine.removeFolderSortGroupConfig(context, GALLERY_ROOT_FOLDER_KEY)
+    }
+  }
 }

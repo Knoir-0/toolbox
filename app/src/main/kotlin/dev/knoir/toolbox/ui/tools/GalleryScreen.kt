@@ -451,54 +451,6 @@ fun GalleryScreen(
     prefs?.edit()?.putString(PREF_KEY_GALLERY_VIEW_MODE, newMode.name)?.apply()
   }
 
-  // Default sort & group configuration for folders without a saved folder-specific override
-  var defaultSortGroupConfig by remember {
-    val loaded = if (isInspection) {
-      GallerySortGroupConfig()
-    } else {
-      GalleryEngine.getDefaultSortGroupConfig(context)
-    }
-    mutableStateOf(
-      GallerySortGroupConfig(
-        groupOption = initialGroupOption ?: loaded.groupOption,
-        sortOrder = initialSortOrder ?: loaded.sortOrder,
-      )
-    )
-  }
-
-  val initialFolderKey = initialAlbumDirectory?.absolutePath ?: GALLERY_ROOT_FOLDER_KEY
-  val initialResolvedSortGroup = remember(initialFolderKey) {
-    if (isInspection) {
-      defaultSortGroupConfig to false
-    } else {
-      val (resolved, saved) = GalleryEngine.resolveSortGroupConfig(context, initialFolderKey)
-      GallerySortGroupConfig(
-        groupOption = initialGroupOption ?: resolved.groupOption,
-        sortOrder = initialSortOrder ?: resolved.sortOrder,
-      ) to saved
-    }
-  }
-
-  // Sort order: defaults to DATE_DESC (Newest first)
-  var sortOrder by rememberSaveable {
-    mutableStateOf(initialResolvedSortGroup.first.sortOrder)
-  }
-
-  var randomSortSeed by rememberSaveable {
-    mutableLongStateOf(
-      if (initialResolvedSortGroup.first.sortOrder == GallerySortOrder.RANDOM) {
-        System.currentTimeMillis().takeIf { it != 0L } ?: 1L
-      } else {
-        0L
-      }
-    )
-  }
-
-  // Group option: defaults to NONE (un-nested root view; FOLDERS groups by DCIM and Pictures)
-  var groupOption by rememberSaveable {
-    mutableStateOf(initialResolvedSortGroup.first.groupOption)
-  }
-
   var showSortMenu by remember { mutableStateOf(false) }
   var isFabExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -722,36 +674,77 @@ fun GalleryScreen(
   fun albumScrollScopeKey(stack: List<GalleryAlbum>): String =
     "album:${stack.joinToString(separator = " -> ") { it.path }}"
   fun openAlbum(album: GalleryAlbum) {
-    val nextScopeKey = albumScrollScopeKey(albumStack + album)
-    savedScrollPositions.remove("$nextScopeKey:${GalleryViewMode.TILE.name}")
-    savedScrollPositions.remove("$nextScopeKey:${GalleryViewMode.LIST.name}")
+    val nextScopePrefix = "${albumScrollScopeKey(albumStack + album)}:"
+    savedScrollPositions.keys.removeAll { it.startsWith(nextScopePrefix) }
     isFabExpanded = false
     albumStack.add(album)
   }
+  fun clearCurrentScopeScrollPositions() {
+    val scopePrefix = if (currentAlbum != null) {
+      "${albumScrollScopeKey(albumStack)}:"
+    } else {
+      "root:"
+    }
+    savedScrollPositions.keys.removeAll { it.startsWith(scopePrefix) }
+  }
+
+  // Default sort & group configuration for folders without a saved folder-specific override
+  var defaultSortGroupConfig by remember {
+    val loaded = if (isInspection) {
+      GallerySortGroupConfig()
+    } else {
+      GalleryEngine.getDefaultSortGroupConfig(context)
+    }
+    mutableStateOf(
+      GallerySortGroupConfig(
+        groupOption = initialGroupOption ?: loaded.groupOption,
+        sortOrder = initialSortOrder ?: loaded.sortOrder,
+      )
+    )
+  }
+
+  // Resolve folder-specific sort & group synchronously for currentFolderKey so opening an album
+  // never composes Frame 1 in the previous folder's sort order and then jumps to follow item 0
+  // when the album's actual sort order applies on Frame 2.
+  val resolvedFolderSortGroup = remember(currentFolderKey, isInspection) {
+    val folderConfig = if (isInspection) {
+      null
+    } else {
+      GalleryEngine.getFolderSortGroupConfig(context, currentFolderKey)
+    }
+    if (folderConfig != null) {
+      folderConfig to true
+    } else {
+      defaultSortGroupConfig to false
+    }
+  }
 
   var isSortGroupSavedForFolder by remember(currentFolderKey) {
-    mutableStateOf(
-      if (isInspection) false else GalleryEngine.hasFolderSortGroupConfig(context, currentFolderKey)
-    )
+    mutableStateOf(resolvedFolderSortGroup.second)
   }
   var folderEntryDefaultConfig by remember(currentFolderKey) {
     mutableStateOf(defaultSortGroupConfig)
   }
-
-  LaunchedEffect(currentFolderKey) {
-    val folderConfig = if (isInspection) null else GalleryEngine.getFolderSortGroupConfig(context, currentFolderKey)
-    if (folderConfig != null) {
-      isSortGroupSavedForFolder = true
-      groupOption = folderConfig.groupOption
-      sortOrder = folderConfig.sortOrder
-    } else {
-      isSortGroupSavedForFolder = false
-      groupOption = defaultSortGroupConfig.groupOption
-      sortOrder = defaultSortGroupConfig.sortOrder
-    }
+  // Sort order: defaults to DATE_DESC (Newest first)
+  var sortOrder by rememberSaveable(currentFolderKey) {
+    mutableStateOf(resolvedFolderSortGroup.first.sortOrder)
+  }
+  var randomSortSeed by rememberSaveable(currentFolderKey) {
+    mutableLongStateOf(
+      if (resolvedFolderSortGroup.first.sortOrder == GallerySortOrder.RANDOM) {
+        System.currentTimeMillis().takeIf { it != 0L } ?: 1L
+      } else {
+        0L
+      }
+    )
+  }
+  // Group option: defaults to NONE (un-nested root view; FOLDERS groups by DCIM and Pictures)
+  var groupOption by rememberSaveable(currentFolderKey) {
+    mutableStateOf(resolvedFolderSortGroup.first.groupOption)
   }
 
   fun updateSortOrder(newOrder: GallerySortOrder) {
+    clearCurrentScopeScrollPositions()
     if (newOrder == GallerySortOrder.RANDOM) {
       val nextSeed = System.currentTimeMillis() + randomSortSeed + 1L
       randomSortSeed = if (nextSeed != 0L) nextSeed else 1L
@@ -771,6 +764,7 @@ fun GalleryScreen(
   }
 
   fun updateGroupOption(newOption: GalleryGroupOption) {
+    clearCurrentScopeScrollPositions()
     groupOption = newOption
     val updated = GallerySortGroupConfig(groupOption = newOption, sortOrder = sortOrder)
     if (isSortGroupSavedForFolder) {
@@ -800,6 +794,7 @@ fun GalleryScreen(
         }
       }
     } else {
+      clearCurrentScopeScrollPositions()
       if (!isInspection) {
         GalleryEngine.removeFolderSortGroupConfig(context, currentFolderKey)
       }
@@ -1981,14 +1976,11 @@ fun GalleryScreen(
         (0..folderPills.size).toList()
       }
       val activeGalleryRootPillIndex = remember(
-        albumStack.size,
         pendingPermissionFolder,
         selectedDefaultFolder,
         folderPills,
       ) {
-        if (albumStack.isNotEmpty()) {
-          -1
-        } else if (pendingPermissionFolder != null) {
+        if (pendingPermissionFolder != null) {
           val idx = folderPills.indexOfFirst {
             it.displayPath.equals(pendingPermissionFolder.displayPath, ignoreCase = true)
           }
@@ -2094,8 +2086,8 @@ fun GalleryScreen(
               )
             }
           } else if (viewMode == GalleryViewMode.TILE) {
-            key(pageScrollScopeKey) {
-              val scrollPositionKey = "$pageScrollScopeKey:${GalleryViewMode.TILE.name}"
+            val scrollPositionKey = "$pageScrollScopeKey:${GalleryViewMode.TILE.name}:${groupOption.name}:${sortOrder.name}:$randomSortSeed"
+            key(scrollPositionKey) {
               val initialScroll = savedScrollPositions[scrollPositionKey] ?: (0 to 0)
               GalleryTileGridView(
                 albums = pageAlbums,
@@ -2179,8 +2171,8 @@ fun GalleryScreen(
               )
             }
           } else {
-            key(pageScrollScopeKey) {
-              val scrollPositionKey = "$pageScrollScopeKey:${GalleryViewMode.LIST.name}"
+            val scrollPositionKey = "$pageScrollScopeKey:${GalleryViewMode.LIST.name}:${groupOption.name}:${sortOrder.name}:$randomSortSeed"
+            key(scrollPositionKey) {
               val initialScroll = savedScrollPositions[scrollPositionKey] ?: (0 to 0)
               GalleryListView(
                 albums = pageAlbums,
