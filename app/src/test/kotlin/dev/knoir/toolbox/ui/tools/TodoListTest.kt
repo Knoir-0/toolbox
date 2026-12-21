@@ -1886,4 +1886,130 @@ class TodoListTest {
     assertNull(rescheduledAfterDismiss.single().dismissedNotificationAtScheduleMillis)
     assertEquals(1, TodoListEngine.getDueUnnotifiedTasks(rescheduledAfterDismiss, nextHour).size)
   }
+
+  @Test
+  fun todoWidget_buildTaskItemSubtitleHidesCheckedSubtasksWithCheckedCountText() {
+    val now = 1_760_000_000_000L
+
+    // Only unchecked subtasks: shows unchecked items without checked count text
+    val uncheckedOnly = TodoItem(
+      id = "t-unchecked",
+      title = "Pack kit",
+      subtasks = listOf(
+        TodoSubTask(id = "s1", title = "Multimeter", isCompleted = false),
+        TodoSubTask(id = "s2", title = "Probes", isCompleted = false),
+      ),
+    )
+    assertEquals(
+      "○ Multimeter • ○ Probes",
+      TodoListWidgets.buildTaskItemSubtitle(uncheckedOnly, now),
+    )
+
+    // Mixed with 1 checked subtask: hides checked item and appends "+ 1 checked item"
+    val oneChecked = TodoItem(
+      id = "t-one-checked",
+      title = "Order leads",
+      subtasks = listOf(
+        TodoSubTask(id = "s1", title = "Red 1m", isCompleted = true),
+        TodoSubTask(id = "s2", title = "Black 1m", isCompleted = false),
+      ),
+    )
+    assertEquals(
+      "○ Black 1m • + 1 checked item",
+      TodoListWidgets.buildTaskItemSubtitle(oneChecked, now),
+    )
+
+    // Mixed with multiple checked subtasks (including nested): hides checked items and appends "+ 2 checked items"
+    val multiChecked = TodoItem(
+      id = "t-multi-checked",
+      title = "Bench setup",
+      subtasks = listOf(
+        TodoSubTask(
+          id = "s1",
+          title = "Power rail",
+          isCompleted = false,
+          subtasks = listOf(
+            TodoSubTask(id = "s1a", title = "Check 5V", isCompleted = true),
+            TodoSubTask(id = "s1b", title = "Check 3.3V", isCompleted = false),
+          ),
+        ),
+        TodoSubTask(id = "s2", title = "Ground strap", isCompleted = true),
+      ),
+    )
+    assertEquals(
+      "○ Power rail • ○ Check 3.3V • + 2 checked items",
+      TodoListWidgets.buildTaskItemSubtitle(multiChecked, now),
+    )
+
+    // All subtasks checked (singular and plural)
+    val allOneChecked = TodoItem(
+      id = "t-all-one",
+      title = "Single done",
+      subtasks = listOf(TodoSubTask(id = "s1", title = "Done item", isCompleted = true)),
+    )
+    assertEquals(
+      "+ 1 checked item",
+      TodoListWidgets.buildTaskItemSubtitle(allOneChecked, now),
+    )
+
+    val allMultiChecked = TodoItem(
+      id = "t-all-multi",
+      title = "All done",
+      subtasks = listOf(
+        TodoSubTask(id = "s1", title = "First done", isCompleted = true),
+        TodoSubTask(id = "s2", title = "Second done", isCompleted = true),
+      ),
+    )
+    assertEquals(
+      "+ 2 checked items",
+      TodoListWidgets.buildTaskItemSubtitle(allMultiChecked, now),
+    )
+  }
+
+  @Test
+  fun scheduledView_ordersTasksChronologicallyWithNearestAtTop() {
+    val now = 1_760_000_000_000L
+    val unscheduled = TodoItem(id = "u1", title = "Unscheduled task")
+    val farFuture = TodoItem(
+      id = "s-far",
+      title = "Next week",
+      scheduledAtMillis = now + 7 * 24L * 3_600_000L,
+    )
+    val soonest = TodoItem(
+      id = "s-soonest",
+      title = "In 30 minutes",
+      scheduledAtMillis = now + 30 * 60_000L,
+    )
+    val overdue = TodoItem(
+      id = "s-overdue",
+      title = "10 minutes ago",
+      scheduledAtMillis = now - 10 * 60_000L,
+    )
+    val tomorrowFirst = TodoItem(
+      id = "s-tomorrow-1",
+      title = "Tomorrow A",
+      scheduledAtMillis = now + 24L * 3_600_000L,
+    )
+    val tomorrowSecond = TodoItem(
+      id = "s-tomorrow-2",
+      title = "Tomorrow B",
+      scheduledAtMillis = now + 24L * 3_600_000L,
+    )
+
+    // Deliberately unsorted input order
+    val tasks = listOf(farFuture, unscheduled, tomorrowFirst, soonest, tomorrowSecond, overdue)
+
+    val ordered = TodoListEngine.getScheduledViewTasks(tasks)
+    assertEquals(
+      listOf("s-overdue", "s-soonest", "s-tomorrow-1", "s-tomorrow-2", "s-far"),
+      ordered.map { it.id },
+    )
+
+    // Scheduled To-Do widget uses the same chronological ordering
+    val widgetOrdered = TodoWidgetConfig(TodoWidgetFilterMode.SCHEDULED).filterTasks(tasks, now)
+    assertEquals(
+      listOf("s-overdue", "s-soonest", "s-tomorrow-1", "s-tomorrow-2", "s-far"),
+      widgetOrdered.map { it.id },
+    )
+  }
 }

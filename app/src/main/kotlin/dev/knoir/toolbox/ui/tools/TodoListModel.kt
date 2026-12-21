@@ -2458,6 +2458,18 @@ object TodoListEngine {
     return tasks.filter { it.isVisibleInMainTasksView(nowMillis) }
   }
 
+  /**
+   * Returns all active scheduled tasks ordered chronologically by [TodoItem.scheduledAtMillis]
+   * ascending so the nearest/soonest task appears at the top.
+   */
+  fun getScheduledViewTasks(
+    tasks: List<TodoItem>,
+  ): List<TodoItem> {
+    return tasks
+      .filter { it.isScheduled }
+      .sortedBy { it.scheduledAtMillis ?: Long.MAX_VALUE }
+  }
+
   private fun containsSubTaskQueryRecursive(
     subtasks: List<TodoSubTask>,
     query: String,

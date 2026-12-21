@@ -166,7 +166,7 @@ data class TodoWidgetConfig(
     nowMillis: Long = System.currentTimeMillis(),
   ): List<TodoItem> = when (filterMode) {
     TodoWidgetFilterMode.TASKS -> TodoListEngine.getMainViewTasks(tasks, nowMillis)
-    TodoWidgetFilterMode.SCHEDULED -> tasks.filter { it.isScheduled }
+    TodoWidgetFilterMode.SCHEDULED -> TodoListEngine.getScheduledViewTasks(tasks)
     TodoWidgetFilterMode.UNSCHEDULED -> tasks.filter { !it.isScheduled }
   }
 
@@ -564,11 +564,15 @@ object TodoListWidgets {
       parts.add(task.notes.trim().replace("\n", " "))
     } else if (task.subtasks.isNotEmpty()) {
       val flattened = flattenTodoSubTasks(task.subtasks)
-      val preview = flattened.joinToString(" • ") { (sub, _) ->
-        val mark = if (sub.isCompleted) "✓" else "○"
-        "$mark ${sub.title}"
+      val unchecked = flattened.filter { !it.subtask.isCompleted }
+      val checkedCount = flattened.size - unchecked.size
+      unchecked.forEach { (sub, _) ->
+        parts.add("○ ${sub.title}")
       }
-      parts.add(preview)
+      if (checkedCount > 0) {
+        val word = if (checkedCount == 1) "checked item" else "checked items"
+        parts.add("+ $checkedCount $word")
+      }
     }
     return parts.joinToString(" • ")
   }

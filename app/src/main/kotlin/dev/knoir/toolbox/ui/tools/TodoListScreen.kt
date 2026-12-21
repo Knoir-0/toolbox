@@ -1067,7 +1067,7 @@ fun TodoListScreen(
 
   val activeFilteredTasks = remember(tasks, mainViewTasks, selectedTab, isSearchActive, searchQuery) {
     val base = if (selectedTab == TodoFilterTab.SCHEDULED) {
-      tasks.filter { it.isScheduled }
+      TodoListEngine.getScheduledViewTasks(tasks)
     } else {
       mainViewTasks
     }
@@ -2109,7 +2109,7 @@ fun TodoListScreen(
                     TodoFilterTab.SCHEDULED -> {
                       val pageFilteredTasks = remember(tasks, mainViewTasks, pageTab, hasActiveSearchQuery, searchQuery) {
                         val base = if (pageTab == TodoFilterTab.SCHEDULED) {
-                          tasks.filter { it.isScheduled }
+                          TodoListEngine.getScheduledViewTasks(tasks)
                         } else {
                           mainViewTasks
                         }
