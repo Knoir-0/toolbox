@@ -1,5 +1,6 @@
 import org.gradle.process.CommandLineArgumentProvider
 import java.time.LocalDateTime
+import java.util.Properties
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -9,6 +10,27 @@ plugins {
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
 }
+
+val localProps = Properties().apply {
+  val localPropsFile = rootProject.file("local.properties")
+  if (localPropsFile.isFile) {
+    localPropsFile.inputStream().use { load(it) }
+  }
+}
+
+fun resolveSigningProp(propKey: String, envKey: String): String? =
+  providers.environmentVariable(envKey).orNull?.takeIf { it.isNotBlank() }
+    ?: localProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath = resolveSigningProp("release.storeFile", "RELEASE_STORE_FILE")
+val releaseStorePassword = resolveSigningProp("release.storePassword", "RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = resolveSigningProp("release.keyAlias", "RELEASE_KEY_ALIAS")
+val releaseKeyPassword = resolveSigningProp("release.keyPassword", "RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+  !releaseStorePassword.isNullOrBlank() &&
+  !releaseKeyAlias.isNullOrBlank() &&
+  !releaseKeyPassword.isNullOrBlank() &&
+  file(releaseStoreFilePath).isFile
 
 android {
   namespace = "dev.knoir.toolbox"
@@ -22,6 +44,17 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       abiFilters += listOf("arm64-v8a")
+    }
+  }
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = file(releaseStoreFilePath!!)
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
     }
   }
 
@@ -39,6 +72,9 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules-release.pro")
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
     }
   }
   compileOptions {

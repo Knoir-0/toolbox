@@ -38,23 +38,24 @@ Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both th
 
 ## Phase 2: Release Build, Signing & QA
 
-- [ ] **Confirm permanent `applicationId` (`dev.knoir.toolbox`) & ABI strategy**
-  - Verify `knoir.dev` ownership (`applicationId` cannot change after first Play upload).
-  - Confirm `arm64-v8a`-only (`abiFilters += listOf("arm64-v8a")`) is intentional.
+- [x] **Confirm permanent `applicationId` (`dev.knoir.toolbox`) & ABI strategy**
+  - Confirmed `knoir.dev` ownership (`dev.knoir.toolbox` is permanent).
+  - Confirmed `arm64-v8a`-only (`abiFilters += listOf("arm64-v8a")`) — meets Play Store 64-bit requirement while keeping native ML/FFmpeg size down.
 - [ ] **Configure release signing (`signingConfigs.release`)**
-  - Generate release/upload keystore with `keytool` (store securely outside git; back up offline).
-  - Load keystore credentials from `local.properties` or environment variables in `app/build.gradle.kts`.
-  - Establish `versionCode` / `versionName` bump and git tag (`v1.0.0`) workflow.
-- [ ] **Verify AAB/APK size & 16 KB ELF alignment**
-  - Build `./gradlew bundleRelease` and check compressed download size with `bundletool get-size total` (must be **< 200 MB** for Play Store; current assets are ~92 MB before FOSS OCR weights).
-  - Verify **every** `.so` file inside the release `.aab` / `.apk` has 16 KB ELF `PT_LOAD` alignment (`0x4000`).
+  - [x] Wired `signingConfigs.release` in `app/build.gradle.kts` to read `release.storeFile` / `release.storePassword` / `release.keyAlias` / `release.keyPassword` from `local.properties` or `RELEASE_*` env vars (cleanly falling back to unsigned release builds when unset for F-Droid); added `*.jks`, `*.keystore`, `*.p12`, and `keystore.properties` to `.gitignore`.
+  - [ ] Generate release/upload keystore with `keytool` (store securely outside git; back up offline) and populate `local.properties`.
+  - [ ] Establish `versionCode` / `versionName` bump and git tag (`v1.0.0`) workflow.
+- [x] **Verify AAB/APK size & 16 KB ELF alignment**
+  - Built `./gradlew :app:bundleRelease :app:assembleRelease`: release `.aab` is **147.94 MB** (~124 MB excluding `BUNDLE-METADATA/` symbols & `proguard.map` — well under Play Store's **200 MB** limit); unsigned release `.apk` is **163.82 MB**.
+  - Verified all **14** `arm64-v8a` `.so` libraries inside both `.aab` and `.apk` have `0x4000` (16 KB) ELF `PT_LOAD` alignment, and all 14 uncompressed `.so` entries in the APK are 16 KB zip-offset aligned. Confirmed `DEPENDENCY_INFO` is absent.
 - [ ] **Verify F-Droid offline build & scanner compliance**
-  - Pin `distributionSha256Sum` in `gradle/wrapper/gradle-wrapper.properties`.
-  - Verify `./gradlew assembleRelease --offline` works on Linux with system JDK 17 (`JAVA_HOME`, no Foojay JDK download required).
-  - Run `fdroid scanner` (via `fdroidserver` / Docker) on the source repo and release APK and resolve all errors/warnings.
+  - [x] `distributionSha256Sum` is pinned in `gradle/wrapper/gradle-wrapper.properties`.
+  - [x] Removed hardcoded macOS `org.gradle.java.home` from tracked `gradle.properties` (moved to local `~/.gradle/gradle.properties`) and verified `./gradlew :app:assembleRelease --offline -Dorg.gradle.java.installations.auto-download=false` succeeds with explicit JDK 17 `JAVA_HOME`.
+  - [x] Static pre-scan verified zero proprietary SDK/tracker classes in release `classes.dex`, zero tracked `.DS_Store` files, and only `gradle-wrapper.jar` + the 5 documented FOSS models in git.
+  - [ ] Run official `fdroid scanner` (via `fdroidserver` / Docker once Docker Desktop is running) on the source repo and release APK and resolve any errors/warnings.
 - [ ] **End-to-end release QA on physical devices**
-  - Test the R8-minified release build (`isMinifyEnabled = true`, `isShrinkResources = true`) across all 39 tools, FOSS OCR, MediaPipe Vision, Whisper transcription, FFmpeg conversions, Kotlin Wireless ADB, Bluetooth HID/BLE, and all 16 AppWidgets.
-  - Keep R8 `mapping.txt` for Play Console crash symbolication.
+  - Test the R8-minified release build (`isMinifyEnabled = true`, `isShrinkResources = true`) across all 39 tools, ONNX OCR & Vision (`ToolboxOcrEngine` / `ToolboxVisionEngine`), Whisper transcription, FFmpeg conversions, Kotlin Wireless ADB, Bluetooth HID/BLE, and all 16 AppWidgets.
+  - Keep R8 `mapping.txt` (`app/build/outputs/mapping/release/mapping.txt`, also bundled into `app-release.aab`) for Play Console crash symbolication.
 
 ---
 
