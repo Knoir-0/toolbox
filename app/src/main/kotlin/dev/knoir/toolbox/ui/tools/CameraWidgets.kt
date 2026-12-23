@@ -203,7 +203,7 @@ object CameraWidgets {
       views.setImageViewBitmap(R.id.widget_camera_background, bgBmp)
     }
 
-    val pillWidthPx = ((bgWidthPx - (24f * density * scaleFactor)) / 5f).roundToInt().coerceAtLeast(64)
+    val pillWidthPx = ((bgWidthPx - (20f * density * scaleFactor)) / 4f).roundToInt().coerceAtLeast(64)
     val pillHeightPx = (bgHeightPx - (12f * density * scaleFactor)).roundToInt().coerceAtLeast(52)
     val pillCornerPx = PILL_CORNER_RADIUS_DP * density * scaleFactor
     val pillBorderPx = max(1f, 1f * density * scaleFactor)
@@ -249,13 +249,6 @@ object CameraWidgets {
         bgId = R.id.widget_camera_mode_video_bg,
         iconId = R.id.widget_camera_mode_video_icon,
         labelId = R.id.widget_camera_mode_video_label,
-      ),
-      ModeSlotIds(
-        mode = CameraCaptureMode.SCANNER,
-        containerId = R.id.widget_camera_mode_scan,
-        bgId = R.id.widget_camera_mode_scan_bg,
-        iconId = R.id.widget_camera_mode_scan_icon,
-        labelId = R.id.widget_camera_mode_scan_label,
       ),
       ModeSlotIds(
         mode = CameraCaptureMode.NOTE,

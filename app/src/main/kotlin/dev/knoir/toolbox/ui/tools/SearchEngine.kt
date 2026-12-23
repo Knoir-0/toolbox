@@ -405,6 +405,20 @@ object SearchEngine {
       keywords = listOf("good", "positive", "affirmation", "kindness", "encouragement", "quote", "vibes", "mindfulness", "motivation", "love"),
       sampleQueries = listOf("Good", "Positive", "Kindness"),
     ),
+    Tool.CODES to ToolSearchMetadata(
+      tool = Tool.CODES,
+      summary = "QR code & 1D/2D barcode generator, saved wallet, fullscreen display & image decoder",
+      description = "Create QR codes (URL, Wi-Fi, Contact vCard, Email, Phone, SMS), Data Matrix, Aztec, PDF417, and 9 linear barcode formats (EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, Code 93, ITF, Codabar), save favorite codes, display fullscreen with brightness boost, export PNGs, or decode codes from images.",
+      capabilities = listOf(
+        "13 2D & 1D Code Formats (QR, Data Matrix, Aztec, PDF417, EAN, UPC, Code 128/39/93, ITF, Codabar)",
+        "Structured QR Templates (Text/URL, Wi-Fi, Contact vCard, Email, Phone, SMS)",
+        "Saved Codes Library with Favorites & Search",
+        "Fullscreen High-Contrast Display with Brightness Boost",
+        "PNG Export & Decode from Gallery Image",
+      ),
+      keywords = listOf("codes", "qr", "qr code", "barcode", "generator", "wifi qr", "vcard", "ean", "upc", "code 128", "aztec", "data matrix", "pdf417", "scan", "decode"),
+      sampleQueries = listOf("QR Code", "Wi-Fi", "Barcode"),
+    ),
     Tool.CHESS to ToolSearchMetadata(
       tool = Tool.CHESS,
       summary = "Full-rules offline chess with 3-tier AI bot, 2-player pass-and-play, castling, en passant & move history",
@@ -2361,9 +2375,8 @@ object SearchEngine {
     val results = mutableListOf<SearchResultItem>()
     for (mode in CameraCaptureMode.entries) {
       val description = when (mode) {
-        CameraCaptureMode.PHOTO -> "High-resolution still photography with grid overlays, flash, and aspect ratios"
+        CameraCaptureMode.PHOTO -> "High-resolution still photography with grid overlays, flash, aspect ratios, and ambient QR/barcode scanning"
         CameraCaptureMode.VIDEO -> "Video recording with live timer, torch control, and gallery integration"
-        CameraCaptureMode.SCANNER -> "Real-time QR code, Aztec, Data Matrix, EAN-13, UPC-A, and Code 128 barcode scanner"
         CameraCaptureMode.NOTE -> "Optical Character Recognition (OCR) document scanner with contrast enhancement and direct save to Notes"
         CameraCaptureMode.VISION -> "Live on-device ML Kit image labeling and visual scene tagging accuracy inspector"
       }

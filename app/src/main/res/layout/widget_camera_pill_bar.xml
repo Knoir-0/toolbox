@@ -120,54 +120,7 @@
             </LinearLayout>
         </FrameLayout>
 
-        <!-- 3. Scan (QR/Barcode) Mode Pill -->
-        <FrameLayout
-            android:id="@+id/widget_camera_mode_scan"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_marginStart="2dp"
-            android:layout_marginEnd="2dp"
-            android:layout_weight="1"
-            android:contentDescription="Open Camera in QR and Barcode Scan mode">
-
-            <ImageView
-                android:id="@+id/widget_camera_mode_scan_bg"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="@null"
-                android:scaleType="fitXY"
-                android:src="@drawable/bg_todo_widget_pill" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:padding="4dp">
-
-                <ImageView
-                    android:id="@+id/widget_camera_mode_scan_icon"
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:contentDescription="@null"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_widget_camera_scan"
-                    android:tint="#FFCDC4CF" />
-
-                <TextView
-                    android:id="@+id/widget_camera_mode_scan_label"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Scan"
-                    android:textColor="#FFE7E1E6"
-                    android:textSize="10.5sp" />
-            </LinearLayout>
-        </FrameLayout>
-
-        <!-- 4. Note (OCR Document) Mode Pill -->
+        <!-- 3. Note (OCR Document) Mode Pill -->
         <FrameLayout
             android:id="@+id/widget_camera_mode_note"
             android:layout_width="0dp"

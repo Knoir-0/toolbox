@@ -105,17 +105,19 @@ class CameraScreenTest {
     composeTestRule.onNodeWithTag("photo_sub_mode_HDR").assertDoesNotExist()
     composeTestRule.onNodeWithTag("photo_sub_mode_BURST").assertDoesNotExist()
 
-    // Verify Night Mode icon button is to the left of the device camera selector,
-    // and the Zoom toggle icon button is to the right of the device camera selector
-    composeTestRule.onNodeWithTag("camera_lens_selector_row").assertIsDisplayed()
+    // Verify device camera pill selector is hidden when only a single back camera exists,
+    // Night Mode icon button is to the left of the camera mode selector,
+    // and the Zoom toggle icon button is to the right of the camera mode selector
+    composeTestRule.onNodeWithTag("camera_lens_selector_row").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("camera_back_lens_selector_row").assertDoesNotExist()
     val nightButtonBounds = composeTestRule.onNodeWithTag("camera_night_mode_button").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-    val backLensSelectorBounds = composeTestRule.onNodeWithTag("camera_back_lens_selector_row").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    val modeSelectorBounds = composeTestRule.onNodeWithTag("capture_mode_selector").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
     val zoomButtonBounds = composeTestRule.onNodeWithTag("camera_zoom_button").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
     composeTestRule.onNodeWithTag("camera_zoom_slider_container").assertDoesNotExist()
     composeTestRule.onNodeWithTag("zoom_presets_row").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_night_mode_label", useUnmergedTree = true).assertDoesNotExist()
-    assertTrue(nightButtonBounds.right <= backLensSelectorBounds.left + 1f)
-    assertTrue(backLensSelectorBounds.right <= zoomButtonBounds.left + 1f)
+    assertTrue(nightButtonBounds.right <= modeSelectorBounds.left + 1f)
+    assertTrue(modeSelectorBounds.right <= zoomButtonBounds.left + 1f)
 
     composeTestRule.onNodeWithTag("camera_night_mode_button").assertContentDescriptionEquals("Night Mode Auto")
     composeTestRule.onNodeWithTag("camera_night_mode_auto_badge", useUnmergedTree = true).assertIsDisplayed()
@@ -197,37 +199,8 @@ class CameraScreenTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_screen").assertIsDisplayed()
 
-    // Switch to Scan mode (QR Code Reader & Barcode Scanner) — Night Mode button hides cleanly
-    composeTestRule.onNodeWithTag("mode_tab_SCANNER").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("camera_scanner_reticle_overlay").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("scanner_controls_bar").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("camera_night_mode_button").assertDoesNotExist()
-
-    // Filter to QR Code and trigger scan
-    composeTestRule.onNodeWithTag("scan_filter_QR_CODE").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("scanner_detected_card").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("scanner_detected_format_badge").assertIsDisplayed()
-
-    // Switch filter to 1D Barcode and scan an EAN-13 barcode
-    composeTestRule.onNodeWithTag("scan_filter_BARCODE").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("scanner_detected_card").assertIsDisplayed()
-
-    // Open Create Code modal from the All / QR / Barcode selector row
-    composeTestRule.onNodeWithTag("open_code_generator_chip").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("create_code_dialog").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("generator_preview_canvas").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("close_create_code_button").performClick()
-    composeTestRule.waitForIdle()
-
-    // Verify Note option is in the Photo/Video/Scan/Note selector and icon buttons moved down to camera shutter row
+    // Verify Note option is in the Photo/Video/Note/Vision selector and icon buttons moved down to camera shutter row
+    composeTestRule.onNodeWithTag("mode_tab_SCANNER").assertDoesNotExist()
     composeTestRule.onNodeWithTag("mode_tab_NOTE").assertIsDisplayed()
     val selectorBounds = composeTestRule.onNodeWithTag("capture_mode_selector").fetchSemanticsNode().boundsInRoot
     val shutterRowBounds = composeTestRule.onNodeWithTag("camera_shutter_row").fetchSemanticsNode().boundsInRoot
@@ -353,6 +326,16 @@ class CameraScreenTest {
           hasFlash = false,
         ),
         RawCameraCharacteristicsInfo(
+          cameraId = "4",
+          openCameraId = "4",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 1.6f,
+          sensorWidthMm = 2.2f,
+          aperture = 2.4f,
+          hasFlash = false,
+          minFocusDistanceDiopters = 25f,
+        ),
+        RawCameraCharacteristicsInfo(
           cameraId = "1",
           openCameraId = "1",
           lensFacing = CameraLensFacing.FRONT,
@@ -374,12 +357,13 @@ class CameraScreenTest {
     }
     composeTestRule.waitForIdle()
 
-    // Initially on back camera: verify Back camera selector bar is displayed with the 3 back camera pills (0.5x Ultra, 1x Wide, 3x Tele) and Front pill is not in the back bar
+    // Initially on back camera: verify Back camera selector bar is displayed because a non-zoom Macro lens (ID 4) is present alongside 0.5x Ultra, 1x Wide, and 3x Tele
     composeTestRule.onNodeWithTag("camera_lens_selector_row").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_back_lens_selector_row").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_front_lens_selector_row").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_device_pill_2").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_device_pill_0").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("camera_device_pill_4").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_device_pill_3").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_device_pill_1").assertDoesNotExist()
 
@@ -413,14 +397,16 @@ class CameraScreenTest {
     composeTestRule.onNodeWithTag("camera_zoom_button").performClick()
     composeTestRule.waitForIdle()
 
-    // Front/back switch button toggles from back (3x Tele) to primary Front camera (ID 1) and shows the Front camera selector bar
+    // Front/back switch button toggles from back to primary Front camera (ID 1);
+    // Front camera selector bar is hidden because only a single front camera exists
     composeTestRule.onNodeWithTag("camera_flip_lens_button").performClick()
     composeTestRule.waitForIdle()
     assertEquals("1", prefs.getString(PREF_KEY_CAMERA_ID, null))
     composeTestRule.onNodeWithTag("viewfinder_status_pill").assertTextEquals("Front")
-    composeTestRule.onNodeWithTag("camera_front_lens_selector_row").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("camera_lens_selector_row").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("camera_front_lens_selector_row").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_back_lens_selector_row").assertDoesNotExist()
-    composeTestRule.onNodeWithTag("camera_device_pill_1").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("camera_device_pill_1").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_device_pill_0").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_device_pill_2").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_device_pill_3").assertDoesNotExist()
@@ -434,6 +420,7 @@ class CameraScreenTest {
     composeTestRule.onNodeWithTag("camera_front_lens_selector_row").assertDoesNotExist()
     composeTestRule.onNodeWithTag("camera_device_pill_0").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_device_pill_2").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("camera_device_pill_4").assertIsDisplayed()
     composeTestRule.onNodeWithTag("camera_device_pill_3").assertIsDisplayed()
 
     // Open Camera Settings dialog and verify photo format and front mirror controls are shown,

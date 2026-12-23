@@ -154,6 +154,7 @@ fun resolveToolShortcutAliasClassName(tool: Tool): String {
     Tool.OBD2_SCANNER -> "dev.knoir.toolbox.MainActivityToolObd2Scanner"
     Tool.ELEMENTS -> "dev.knoir.toolbox.MainActivityToolElements"
     Tool.GOOD -> "dev.knoir.toolbox.MainActivityToolGood"
+    Tool.CODES -> "dev.knoir.toolbox.MainActivityToolCodes"
     Tool.CHESS -> "dev.knoir.toolbox.MainActivityToolChess"
     Tool.CHECKERS -> "dev.knoir.toolbox.MainActivityToolCheckers"
     Tool.TIC_TAC_TOE -> "dev.knoir.toolbox.MainActivityToolTicTacToe"
@@ -205,6 +206,7 @@ fun resolveToolShortcutMipmapResId(tool: Tool): Int {
     Tool.OBD2_SCANNER -> R.mipmap.ic_tool_obd2_scanner
     Tool.ELEMENTS -> R.mipmap.ic_tool_elements
     Tool.GOOD -> R.mipmap.ic_tool_good
+    Tool.CODES -> R.mipmap.ic_tool_codes
     Tool.CHESS -> R.mipmap.ic_tool_chess
     Tool.CHECKERS -> R.mipmap.ic_tool_checkers
     Tool.TIC_TAC_TOE -> R.mipmap.ic_tool_tic_tac_toe

@@ -1073,7 +1073,6 @@ fun CameraScreen(
 
   // Dialog & cross-tool navigation states
   var showFolderSettingsDialog by remember { mutableStateOf(false) }
-  var showCreateCodeDialog by rememberSaveable { mutableStateOf(false) }
   var scannedCodeToInspect by remember { mutableStateOf<CameraScannedCode?>(null) }
   var directoryForGallery by remember { mutableStateOf<File?>(null) }
   val openToolboxSettings = LocalOpenToolboxSettings.current
@@ -1205,6 +1204,9 @@ fun CameraScreen(
   val latestBackgroundAnalysisBitmapRef = remember {
     java.util.concurrent.atomic.AtomicReference<Bitmap?>(null)
   }
+  val latestBackgroundLumaFrameRef = remember {
+    java.util.concurrent.atomic.AtomicReference<CameraYuvLumaFrame?>(null)
+  }
   var latestRawPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
   var lastPreviewGrabUptimeMs by remember { mutableLongStateOf(0L) }
 
@@ -1247,79 +1249,45 @@ fun CameraScreen(
     }
   }
 
-  // Continuous live frame QR & Barcode scanning when in SCANNER mode and hardware TextureView is rendering
-  LaunchedEffect(captureMode, scanFilter, activeTextureView, zoomLevel, lensFacing, mirrorFrontCamera) {
-    if (captureMode != CameraCaptureMode.SCANNER || isInspection) {
+  // Low-overhead ambient QR & Barcode scanning in normal PHOTO mode using the background
+  // Camera2 YUV_420_888 luminance plane (0 ms main-thread stall, single-pass ZXing decode at ~2 Hz).
+  LaunchedEffect(captureMode, isInspection) {
+    if (captureMode != CameraCaptureMode.PHOTO || isInspection) {
+      latestScannedCode = null
+      latestBackgroundLumaFrameRef.set(null)
       return@LaunchedEffect
     }
-    while (isActive && captureMode == CameraCaptureMode.SCANNER) {
-      val alignedFrame = captureTransformedAnalysisBitmap(maxEdgePx = 640)
-      if (alignedFrame != null && alignedFrame.width > 32 && alignedFrame.height > 32) {
-        val decoded = withContext(Dispatchers.Default) {
-          CameraEngine.decodeCodesFromBitmap(alignedFrame, filter = scanFilter)
-        }
-        if (decoded.isNotEmpty()) {
-          val first = decoded.first()
-          if (latestScannedCode?.rawValue != first.rawValue || latestScannedCode?.format != first.format) {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            recordScannedCode(first, showToast = false)
+    val ambientReader = CameraEngine.createAmbientBarcodeReader(CameraScanFilter.ALL)
+    var lastDetectedUptimeMs = 0L
+    while (isActive && captureMode == CameraCaptureMode.PHOTO) {
+      if (!isCapturingPhoto && !isCapturingNightPhoto && !isCountingDown) {
+        val lumaFrame = latestBackgroundLumaFrameRef.getAndSet(null)
+        if (lumaFrame != null) {
+          val decoded = withContext(Dispatchers.Default) {
+            CameraEngine.decodeCodeFromYuvLumaAmbient(
+              frame = lumaFrame,
+              reader = ambientReader,
+              filter = CameraScanFilter.ALL,
+            )
+          }
+          val nowMs = android.os.SystemClock.uptimeMillis()
+          if (decoded != null) {
+            lastDetectedUptimeMs = nowMs
+            if (latestScannedCode?.rawValue != decoded.rawValue || latestScannedCode?.format != decoded.format) {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              recordScannedCode(decoded, showToast = false)
+            }
+          } else if (latestScannedCode != null &&
+            scannedCodeToInspect == null &&
+            lastDetectedUptimeMs > 0L &&
+            (nowMs - lastDetectedUptimeMs) > 4_000L
+          ) {
+            latestScannedCode = null
           }
         }
       }
-      delay(350L)
+      delay(500L)
     }
-  }
-
-  fun performCodeScan() {
-    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    showShutterFlash = true
-
-    // 1. Try decoding from live hardware TextureView frame first (aspect- and zoom-aligned)
-    val hwDecoded = try {
-      val aligned = captureTransformedAnalysisBitmap(maxEdgePx = 800)
-      if (aligned != null && aligned.width > 32 && aligned.height > 32) {
-        CameraEngine.decodeCodesFromBitmap(aligned, filter = scanFilter)
-      } else {
-        emptyList()
-      }
-    } catch (_: Throwable) {
-      emptyList()
-    }
-
-    if (hwDecoded.isNotEmpty()) {
-      recordScannedCode(hwDecoded.first(), showToast = true)
-      return
-    }
-
-    // 2. Fallback to decoding a synthetic target code through ZXing's pixel decoder pipeline when hardware frame is unavailable
-    val fallbackPreset = CameraScanSamplePreset.presetsForFilter(scanFilter).first()
-    val targetFormat = fallbackPreset.format
-    val targetContent = fallbackPreset.payload
-
-    val synthW = if (targetFormat.is2D) 360 else 440
-    val synthH = if (targetFormat.is2D) 360 else 200
-    val pixels = CameraEngine.renderCodeToArgbPixels(
-      content = targetContent,
-      format = targetFormat,
-      width = synthW,
-      height = synthH,
-    )
-    val decodedFromPixels = if (pixels != null) {
-      CameraEngine.decodeCodesFromArgbPixels(
-        pixels = pixels,
-        width = synthW,
-        height = synthH,
-        filter = scanFilter,
-      )
-    } else {
-      emptyList()
-    }
-
-    val resultCode = decodedFromPixels.firstOrNull() ?: CameraEngine.analyzeScannedPayload(
-      rawValue = CameraEngine.normalizeBarcodeInputForEncoding(targetContent, targetFormat),
-      format = targetFormat,
-    )
-    recordScannedCode(resultCode, showToast = true)
   }
 
   // Continuous live frame OCR document scanning when in NOTE mode and hardware TextureView is rendering
@@ -2198,11 +2166,6 @@ fun CameraScreen(
       return
     }
 
-    if (captureMode == CameraCaptureMode.SCANNER) {
-      performCodeScan()
-      return
-    }
-
     if (captureMode == CameraCaptureMode.NOTE) {
       performNoteDocumentScan()
       return
@@ -2409,23 +2372,8 @@ fun CameraScreen(
             onNightTelemetryUpdated = { telemetry -> hardwareNightTelemetry = telemetry },
             onHardwareAfStatusChanged = { status -> hardwareAfStatus = status },
             latestAnalysisBitmapRef = latestBackgroundAnalysisBitmapRef,
+            latestAnalysisLumaFrameRef = latestBackgroundLumaFrameRef,
             modifier = Modifier.fillMaxSize(),
-          )
-        }
-
-        // QR Code & Barcode Scanner Viewfinder Reticle Overlay
-        if (captureMode == CameraCaptureMode.SCANNER) {
-          // Pin the reticle near the top of the screen, just below the top controls overlay.
-          val frameTopInScreen = (containerH - frameH) / 2
-          val topOverlayHeight = with(density) { topOverlayHeightPx.toDp() }
-          val reticleTopInset = (topOverlayHeight + 24.dp - frameTopInScreen).coerceAtLeast(24.dp)
-          ScannerReticleOverlayCanvas(
-            scanFilter = scanFilter,
-            hasDetectedCode = latestScannedCode != null,
-            topInset = reticleTopInset,
-            modifier = Modifier
-              .fillMaxSize()
-              .testTag("camera_scanner_reticle_overlay"),
           )
         }
 
@@ -2861,7 +2809,7 @@ fun CameraScreen(
       }
     }
 
-    // 3. Bottom Controls Overlay (Night Mode + Device Camera Selector + Zoom Toggle + Expandable Sliders/Filters + Translucent Control Deck)
+    // 3. Bottom Controls Overlay (Device Camera Selector + Expandable Sliders/Filters + Translucent Control Deck with Night Mode, Mode Selector & Zoom Toggle)
     Column(
       modifier = Modifier
         .fillMaxWidth()
@@ -2907,209 +2855,107 @@ fun CameraScreen(
         }
       }
 
-      // Floating Night Mode Icon Button (left) + Detected System Cameras Pill Selector Bar (center) + Zoom Toggle Button (right)
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 12.dp)
-          .padding(bottom = 6.dp)
-          .testTag("camera_lens_selector_row"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        if (isNightModeSupportedInMode) {
-          val nightContainerColor by animateColorAsState(
-            targetValue = when {
-              nightMode == CameraNightMode.ON -> MaterialTheme.colorScheme.primaryContainer
-              nightMode == CameraNightMode.AUTO && isNightSightEngaged -> MaterialTheme.colorScheme.tertiaryContainer
-              nightMode == CameraNightMode.AUTO -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
-              else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-            },
-            label = "NightModeButtonContainerColor",
-          )
-          val nightContentColor by animateColorAsState(
-            targetValue = when {
-              nightMode == CameraNightMode.ON -> MaterialTheme.colorScheme.onPrimaryContainer
-              nightMode == CameraNightMode.AUTO && isNightSightEngaged -> MaterialTheme.colorScheme.onTertiaryContainer
-              nightMode == CameraNightMode.AUTO -> MaterialTheme.colorScheme.onSurface
-              else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            label = "NightModeButtonContentColor",
-          )
-
-          Surface(
-            shape = CircleShape,
-            color = nightContainerColor,
-            modifier = Modifier
-              .size(38.dp)
-              .clip(CircleShape)
-              .clickable(enabled = !isCountingDown && !isCapturingNightPhoto) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                updateNightMode(nightMode.next())
-              }
-              .testTag("camera_night_mode_button")
-              .semantics {
-                contentDescription = nightMode.displayName
-              },
-          ) {
-            Box(
-              contentAlignment = Alignment.Center,
-              modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
-            ) {
-              Icon(
-                imageVector = if (nightMode == CameraNightMode.OFF) {
-                  Icons.Default.BedtimeOff
-                } else {
-                  Icons.Default.NightsStay
-                },
-                contentDescription = null,
-                tint = nightContentColor,
-                modifier = Modifier.size(20.dp),
-              )
-              if (nightMode == CameraNightMode.AUTO) {
-                Text(
-                  text = "A",
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.ExtraBold,
-                  color = nightContentColor,
-                  modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 5.dp, bottom = 3.dp)
-                    .clearAndSetSemantics {}
-                    .testTag("camera_night_mode_auto_badge"),
-                )
-              }
-            }
-          }
-        }
-
-        val activeFacingCameras = if (selectedCamera.lensFacing == CameraLensFacing.FRONT) {
-          frontSystemCameras.ifEmpty { systemCameras }
-        } else {
-          backSystemCameras.ifEmpty { systemCameras }
-        }
-        val facingSelectorTestTag = if (selectedCamera.lensFacing == CameraLensFacing.FRONT) {
-          "camera_front_lens_selector_row"
-        } else {
-          "camera_back_lens_selector_row"
-        }
-        val hexagonEnabled = currentHexagonIconButtons()
-        val lensBarOuterShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(24.dp)
-        val lensPillShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(16.dp)
+      // Floating Detected System Cameras Pill Selector Bar (hidden when <= 1 camera or all cameras are already handled by zoom)
+      val showDeviceCameraSelector = remember(systemCameras, selectedCamera.lensFacing) {
+        CameraEngine.shouldShowDeviceCameraSelector(
+          cameras = systemCameras,
+          facing = selectedCamera.lensFacing,
+        )
+      }
+      if (showDeviceCameraSelector) {
         Row(
           modifier = Modifier
-            .weight(1f, fill = false)
-            .clip(lensBarOuterShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-            .testTag(facingSelectorTestTag),
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 6.dp)
+            .testTag("camera_lens_selector_row"),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          activeFacingCameras.forEach { camera ->
-            val isSelected = camera.cameraId == selectedCamera.cameraId
-            val canSelectLens = !isCountingDown && (
-              !isRecordingVideo ||
-                CameraEngine.usesSameCaptureSession(selectedCamera, camera, systemCameras)
-              )
-            Surface(
-              shape = lensPillShape,
-              color = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer
-              } else {
-                Color.Transparent
-              },
-              modifier = Modifier
-                .height(28.dp)
-                .clip(lensPillShape)
-                .clickable(enabled = canSelectLens) {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  selectCameraDevice(camera)
-                }
-                .testTag("camera_device_pill_${camera.cameraId}")
-                .semantics {
-                  contentDescription = camera.displayName
+          val activeFacingCameras = if (selectedCamera.lensFacing == CameraLensFacing.FRONT) {
+            frontSystemCameras.ifEmpty { systemCameras }
+          } else {
+            backSystemCameras.ifEmpty { systemCameras }
+          }
+          val facingSelectorTestTag = if (selectedCamera.lensFacing == CameraLensFacing.FRONT) {
+            "camera_front_lens_selector_row"
+          } else {
+            "camera_back_lens_selector_row"
+          }
+          val hexagonEnabled = currentHexagonIconButtons()
+          val lensBarOuterShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(24.dp)
+          val lensPillShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(16.dp)
+          Row(
+            modifier = Modifier
+              .weight(1f, fill = false)
+              .clip(lensBarOuterShape)
+              .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+              .horizontalScroll(rememberScrollState())
+              .padding(horizontal = 6.dp, vertical = 4.dp)
+              .testTag(facingSelectorTestTag),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            activeFacingCameras.forEach { camera ->
+              val isSelected = camera.cameraId == selectedCamera.cameraId
+              val canSelectLens = !isCountingDown && (
+                !isRecordingVideo ||
+                  CameraEngine.usesSameCaptureSession(selectedCamera, camera, systemCameras)
+                )
+              Surface(
+                shape = lensPillShape,
+                color = if (isSelected) {
+                  MaterialTheme.colorScheme.primaryContainer
+                } else {
+                  Color.Transparent
                 },
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                  .height(28.dp)
+                  .clip(lensPillShape)
+                  .clickable(enabled = canSelectLens) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    selectCameraDevice(camera)
+                  }
+                  .testTag("camera_device_pill_${camera.cameraId}")
+                  .semantics {
+                    contentDescription = camera.displayName
+                  },
               ) {
-                Icon(
-                  imageVector = if (camera.lensFacing == CameraLensFacing.FRONT) {
-                    Icons.Default.CameraAlt
-                  } else {
-                    Icons.Default.PhotoCamera
-                  },
-                  contentDescription = null,
-                  tint = if (isSelected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                  } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                  },
-                  modifier = Modifier
-                    .size(12.dp)
-                    .graphicsLayer { rotationZ = iconRotationDegrees },
-                )
-                Text(
-                  text = camera.chipLabel,
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                  color = if (isSelected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                  } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                  },
-                  maxLines = 1,
-                )
+                Row(
+                  modifier = Modifier.padding(horizontal = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    imageVector = if (camera.lensFacing == CameraLensFacing.FRONT) {
+                      Icons.Default.CameraAlt
+                    } else {
+                      Icons.Default.PhotoCamera
+                    },
+                    contentDescription = null,
+                    tint = if (isSelected) {
+                      MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                      MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                      .size(12.dp)
+                      .graphicsLayer { rotationZ = iconRotationDegrees },
+                  )
+                  Text(
+                    text = camera.chipLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                    color = if (isSelected) {
+                      MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                      MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                  )
+                }
               }
             }
-          }
-        }
-
-        val zoomContainerColor by animateColorAsState(
-          targetValue = if (showZoomSlider) {
-            MaterialTheme.colorScheme.primaryContainer
-          } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-          },
-          label = "ZoomButtonContainerColor",
-        )
-        val zoomContentColor by animateColorAsState(
-          targetValue = if (showZoomSlider) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-          } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-          },
-          label = "ZoomButtonContentColor",
-        )
-
-        Surface(
-          shape = CircleShape,
-          color = zoomContainerColor,
-          modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .clickable(enabled = !isCountingDown) {
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              showZoomSlider = !showZoomSlider
-            }
-            .testTag("camera_zoom_button")
-            .semantics {
-              contentDescription = if (showZoomSlider) "Hide zoom slider" else "Show zoom slider"
-            },
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.Default.ZoomIn,
-              contentDescription = null,
-              tint = zoomContentColor,
-              modifier = Modifier
-                .size(20.dp)
-                .graphicsLayer { rotationZ = iconRotationDegrees },
-            )
           }
         }
       }
@@ -3240,10 +3086,10 @@ fun CameraScreen(
             }
           }
 
-          // Live Scanned QR Code / Barcode Result Card
+          // Ambient Scanned QR Code / Barcode Result Card in PHOTO mode
           val activeDetectedCode = latestScannedCode
           AnimatedVisibility(
-            visible = activeDetectedCode != null && captureMode == CameraCaptureMode.SCANNER,
+            visible = activeDetectedCode != null && captureMode == CameraCaptureMode.PHOTO,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
           ) {
@@ -3300,79 +3146,6 @@ fun CameraScreen(
                   }
                 },
                 onDismiss = { latestScannedCode = null },
-              )
-            }
-          }
-
-          // QR Code Reader & Barcode Scanner Selector Row (All / QR / Barcode + Create Code)
-          AnimatedVisibility(
-            visible = !showZoomSlider && captureMode == CameraCaptureMode.SCANNER,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .testTag("scanner_controls_bar"),
-              horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              CameraScanFilter.entries.forEach { filterOption ->
-                val selected = filterOption == scanFilter
-                FilterChip(
-                  selected = selected,
-                  onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    updateScanFilter(filterOption)
-                  },
-                  label = {
-                    Text(
-                      text = filterOption.shortLabel,
-                      style = MaterialTheme.typography.labelMedium,
-                      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    )
-                  },
-                  leadingIcon = {
-                    Icon(
-                      imageVector = when (filterOption) {
-                        CameraScanFilter.ALL -> Icons.Default.QrCodeScanner
-                        CameraScanFilter.QR_CODE -> Icons.Default.QrCode2
-                        CameraScanFilter.BARCODE -> Icons.Default.ViewWeek
-                      },
-                      contentDescription = null,
-                      modifier = Modifier
-                        .size(16.dp)
-                        .graphicsLayer { rotationZ = iconRotationDegrees },
-                    )
-                  },
-                  shape = RoundedCornerShape(20.dp),
-                  modifier = Modifier.testTag("scan_filter_${filterOption.name}"),
-                )
-              }
-
-              FilterChip(
-                selected = showCreateCodeDialog,
-                onClick = {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  showCreateCodeDialog = true
-                },
-                label = {
-                  Text(
-                    text = "Create Code",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                  )
-                },
-                leadingIcon = {
-                  Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                  )
-                },
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.testTag("open_code_generator_chip"),
               )
             }
           }
@@ -3563,20 +3336,88 @@ fun CameraScreen(
             }
           }
 
-          // Mode Selector Row: Photo / Video / Scan / Note / Vision Mode Switcher Pill
+          // Mode Selector Row: Night Mode Icon Button (left) + Photo / Video / Scan / Note / Vision Mode Switcher Pill (center) + Zoom Toggle Button (right)
           val modeSelectorOuterShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(24.dp)
           val modeTabShape = if (hexagonEnabled) HorizontalHexagonShape else RoundedCornerShape(20.dp)
           Row(
             modifier = Modifier
               .fillMaxWidth()
               .testTag("capture_mode_selector_row"),
-            horizontalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            if (isNightModeSupportedInMode) {
+              val nightContainerColor by animateColorAsState(
+                targetValue = when {
+                  nightMode == CameraNightMode.ON -> MaterialTheme.colorScheme.primaryContainer
+                  nightMode == CameraNightMode.AUTO && isNightSightEngaged -> MaterialTheme.colorScheme.tertiaryContainer
+                  nightMode == CameraNightMode.AUTO -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
+                  else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                },
+                label = "NightModeButtonContainerColor",
+              )
+              val nightContentColor by animateColorAsState(
+                targetValue = when {
+                  nightMode == CameraNightMode.ON -> MaterialTheme.colorScheme.onPrimaryContainer
+                  nightMode == CameraNightMode.AUTO && isNightSightEngaged -> MaterialTheme.colorScheme.onTertiaryContainer
+                  nightMode == CameraNightMode.AUTO -> MaterialTheme.colorScheme.onSurface
+                  else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                label = "NightModeButtonContentColor",
+              )
+
+              Surface(
+                shape = CircleShape,
+                color = nightContainerColor,
+                modifier = Modifier
+                  .size(38.dp)
+                  .clip(CircleShape)
+                  .clickable(enabled = !isCountingDown && !isCapturingNightPhoto) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    updateNightMode(nightMode.next())
+                  }
+                  .testTag("camera_night_mode_button")
+                  .semantics {
+                    contentDescription = nightMode.displayName
+                  },
+              ) {
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier.graphicsLayer { rotationZ = iconRotationDegrees },
+                ) {
+                  Icon(
+                    imageVector = if (nightMode == CameraNightMode.OFF) {
+                      Icons.Default.BedtimeOff
+                    } else {
+                      Icons.Default.NightsStay
+                    },
+                    contentDescription = null,
+                    tint = nightContentColor,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  if (nightMode == CameraNightMode.AUTO) {
+                    Text(
+                      text = "A",
+                      style = MaterialTheme.typography.labelSmall,
+                      fontWeight = FontWeight.ExtraBold,
+                      color = nightContentColor,
+                      modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 5.dp, bottom = 3.dp)
+                        .clearAndSetSemantics {}
+                        .testTag("camera_night_mode_auto_badge"),
+                    )
+                  }
+                }
+              }
+            }
+
             Surface(
               shape = modeSelectorOuterShape,
               color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-              modifier = Modifier.testTag("capture_mode_selector"),
+              modifier = Modifier
+                .weight(1f, fill = false)
+                .testTag("capture_mode_selector"),
             ) {
               Row(
                 modifier = Modifier
@@ -3613,7 +3454,6 @@ fun CameraScreen(
                       Icon(
                         imageVector = when (mode) {
                           CameraCaptureMode.VIDEO -> Icons.Default.Videocam
-                          CameraCaptureMode.SCANNER -> Icons.Default.QrCodeScanner
                           CameraCaptureMode.NOTE -> Icons.AutoMirrored.Filled.StickyNote2
                           CameraCaptureMode.VISION -> Icons.Default.Visibility
                           CameraCaptureMode.PHOTO -> Icons.Default.PhotoCamera
@@ -3641,6 +3481,50 @@ fun CameraScreen(
                     }
                   }
                 }
+              }
+            }
+
+            val zoomContainerColor by animateColorAsState(
+              targetValue = if (showZoomSlider) {
+                MaterialTheme.colorScheme.primaryContainer
+              } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+              },
+              label = "ZoomButtonContainerColor",
+            )
+            val zoomContentColor by animateColorAsState(
+              targetValue = if (showZoomSlider) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              label = "ZoomButtonContentColor",
+            )
+
+            Surface(
+              shape = CircleShape,
+              color = zoomContainerColor,
+              modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .clickable(enabled = !isCountingDown) {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  showZoomSlider = !showZoomSlider
+                }
+                .testTag("camera_zoom_button")
+                .semantics {
+                  contentDescription = if (showZoomSlider) "Hide zoom slider" else "Show zoom slider"
+                },
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.Default.ZoomIn,
+                  contentDescription = null,
+                  tint = zoomContentColor,
+                  modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = iconRotationDegrees },
+                )
               }
             }
           }
@@ -3770,8 +3654,7 @@ fun CameraScreen(
               targetValue = when {
                 isRecordingVideo -> MaterialTheme.colorScheme.error
                 captureMode == CameraCaptureMode.VIDEO -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                captureMode == CameraCaptureMode.SCANNER ||
-                  captureMode == CameraCaptureMode.NOTE ||
+                captureMode == CameraCaptureMode.NOTE ||
                   captureMode == CameraCaptureMode.VISION ->
                   MaterialTheme.colorScheme.tertiary
                 else -> MaterialTheme.colorScheme.primary
@@ -3783,8 +3666,7 @@ fun CameraScreen(
               targetValue = when {
                 isRecordingVideo -> MaterialTheme.colorScheme.error
                 captureMode == CameraCaptureMode.VIDEO -> MaterialTheme.colorScheme.error
-                captureMode == CameraCaptureMode.SCANNER ||
-                  captureMode == CameraCaptureMode.NOTE ||
+                captureMode == CameraCaptureMode.NOTE ||
                   captureMode == CameraCaptureMode.VISION ->
                   MaterialTheme.colorScheme.tertiaryContainer
                 isCountingDown -> MaterialTheme.colorScheme.tertiaryContainer
@@ -3817,7 +3699,6 @@ fun CameraScreen(
                     isCountingDown -> "Cancel timer"
                     captureMode == CameraCaptureMode.VIDEO && isRecordingVideo -> "Stop video recording"
                     captureMode == CameraCaptureMode.VIDEO -> "Start video recording"
-                    captureMode == CameraCaptureMode.SCANNER -> "Scan QR code or barcode"
                     captureMode == CameraCaptureMode.NOTE -> "Scan document to note"
                     captureMode == CameraCaptureMode.VISION -> "Capture photo and analyze with ML Kit Vision"
                     else -> "Take photo"
@@ -3878,12 +3759,6 @@ fun CameraScreen(
                         modifier = Modifier
                           .size(26.dp)
                           .testTag("camera_shutter_video_dot_icon"),
-                      )
-                      mode == CameraCaptureMode.SCANNER -> Icon(
-                        imageVector = Icons.Default.QrCodeScanner,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.size(26.dp),
                       )
                       mode == CameraCaptureMode.NOTE -> Icon(
                         imageVector = Icons.Default.DocumentScanner,
@@ -4016,39 +3891,7 @@ fun CameraScreen(
     )
   }
 
-  // Dialog 2: Create QR / Barcode Modal
-  if (showCreateCodeDialog) {
-    CreateCodeDialog(
-      onSaveGeneratedCodeToFolder = { content, format ->
-        if (CameraEngine.validateBarcodeInput(content, format) != null) {
-          return@CreateCodeDialog
-        }
-        val normalized = CameraEngine.normalizeBarcodeInputForEncoding(content, format)
-        val outFile = CameraEngine.createTimestampedBarcodeFile(
-          directory = cameraDirectory,
-          format = format,
-        )
-        CameraEngine.saveBarcodeImageFile(
-          outputFile = outFile,
-          content = normalized,
-          format = format,
-        )
-        if (outFile.exists() && outFile.length() > 0L) {
-          refreshTrigger++
-          showCreateCodeDialog = false
-          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          if (!isInspection) {
-            Toast.makeText(context, "Saved ${outFile.name}", Toast.LENGTH_SHORT).show()
-          }
-        } else if (!isInspection) {
-          Toast.makeText(context, "Unable to encode ${format.displayName}", Toast.LENGTH_SHORT).show()
-        }
-      },
-      onDismiss = { showCreateCodeDialog = false },
-    )
-  }
-
-  // Dialog 3: Scanned Code Structured Details & Inspector Dialog
+  // Dialog 2: Scanned Code Structured Details & Inspector Dialog
   val activeInspectedCode = scannedCodeToInspect
   if (activeInspectedCode != null) {
     ScannedCodeDetailsDialog(

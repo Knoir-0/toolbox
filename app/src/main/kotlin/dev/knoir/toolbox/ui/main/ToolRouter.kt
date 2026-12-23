@@ -133,6 +133,7 @@ import dev.knoir.toolbox.ui.tools.CalendarScreen
 import dev.knoir.toolbox.ui.tools.CameraScreen
 import dev.knoir.toolbox.ui.tools.CheckersScreen
 import dev.knoir.toolbox.ui.tools.ChessScreen
+import dev.knoir.toolbox.ui.tools.CodesScreen
 import dev.knoir.toolbox.ui.tools.ChordBookScreen
 import dev.knoir.toolbox.ui.tools.ColorPickerScreen
 import dev.knoir.toolbox.ui.tools.DecibelMeterScreen
@@ -525,6 +526,10 @@ fun ToolContentView(
         modifier = Modifier.padding(bottom = bottomPadding),
       )
       Tool.GOOD -> GoodScreen(
+        modifier = Modifier.padding(bottom = bottomPadding),
+      )
+      Tool.CODES -> CodesScreen(
+        initialDirectory = effectiveDirectory,
         modifier = Modifier.padding(bottom = bottomPadding),
       )
       Tool.CHESS -> ChessScreen(

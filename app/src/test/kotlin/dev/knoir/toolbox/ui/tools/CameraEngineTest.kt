@@ -816,7 +816,6 @@ class CameraEngineTest {
     assertTrue(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.PHOTO))
     assertTrue(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.VISION))
     assertTrue(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.VIDEO))
-    assertFalse(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.SCANNER))
     assertFalse(CameraEngine.isNightModeSupportedInCaptureMode(CameraCaptureMode.NOTE))
 
     val fpsRanges = listOf(Pair(15, 15), Pair(15, 30), Pair(24, 24), Pair(30, 30))
@@ -1898,16 +1897,15 @@ class CameraEngineTest {
       listOf(
         CameraCaptureMode.PHOTO,
         CameraCaptureMode.VIDEO,
-        CameraCaptureMode.SCANNER,
         CameraCaptureMode.NOTE,
         CameraCaptureMode.VISION,
       ),
       defaultState.modes,
     )
 
-    CameraWidgets.saveActiveCaptureMode(null, CameraCaptureMode.SCANNER, refreshWidgets = false)
-    val scanState = CameraWidgets.resolveWidgetState(context = null)
-    assertEquals(CameraCaptureMode.SCANNER, scanState.activeMode)
+    CameraWidgets.saveActiveCaptureMode(null, CameraCaptureMode.NOTE, refreshWidgets = false)
+    val noteState = CameraWidgets.resolveWidgetState(context = null)
+    assertEquals(CameraCaptureMode.NOTE, noteState.activeMode)
 
     CameraEngine.requestCaptureMode(CameraCaptureMode.VISION)
     val pending = CameraEngine.consumePendingCaptureModeRequest()
@@ -2987,5 +2985,122 @@ class CameraEngineTest {
     assertEquals(2.9f, CameraEngine.sliderFractionToZoom(teleFrac - 0.01f, 0.6f, 8.0f, snapOpticalStops = listOf(0.6f, 1.0f, 2.9f)), 0.001f)
     assertEquals(0.6f, CameraEngine.sliderFractionToZoom(0f, 0.6f, 8.0f), 0.001f)
     assertEquals(8.0f, CameraEngine.sliderFractionToZoom(1f, 0.6f, 8.0f), 0.001f)
+  }
+
+  @Test
+  fun shouldShowDeviceCameraSelector_hidesWhenSingleOrAllHandledByZoom_andShowsWhenSpecialtyOrDuplicateExists() {
+    // 1. Default single-lens fallback: hidden for both back and front
+    val defaultFallback = CameraEngine.getDefaultFallbackSystemCameras()
+    assertFalse(CameraEngine.shouldShowDeviceCameraSelector(defaultFallback, CameraLensFacing.BACK))
+    assertFalse(CameraEngine.shouldShowDeviceCameraSelector(defaultFallback, CameraLensFacing.FRONT))
+
+    // 2. Multi-lens back array where every lens (Ultra, Wide, Tele) is handled by continuous zoom: hidden
+    val autoZoomOnlyCatalog = CameraEngine.buildSystemCameraCatalog(
+      listOf(
+        RawCameraCharacteristicsInfo(
+          cameraId = "0",
+          openCameraId = "0",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 4.2f,
+          sensorWidthMm = 5.6f,
+          aperture = 1.8f,
+          hasFlash = true,
+        ),
+        RawCameraCharacteristicsInfo(
+          cameraId = "2",
+          openCameraId = "2",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 2.1f,
+          sensorWidthMm = 5.6f,
+          aperture = 2.2f,
+          hasFlash = false,
+        ),
+        RawCameraCharacteristicsInfo(
+          cameraId = "3",
+          openCameraId = "3",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 12.6f,
+          sensorWidthMm = 5.6f,
+          aperture = 2.8f,
+          hasFlash = false,
+        ),
+        RawCameraCharacteristicsInfo(
+          cameraId = "1",
+          openCameraId = "1",
+          lensFacing = CameraLensFacing.FRONT,
+          focalLengthMm = 3.2f,
+          sensorWidthMm = 4.0f,
+          aperture = 2.0f,
+          hasFlash = false,
+        ),
+      )
+    )
+    assertFalse(CameraEngine.shouldShowDeviceCameraSelector(autoZoomOnlyCatalog, CameraLensFacing.BACK))
+    assertFalse(CameraEngine.shouldShowDeviceCameraSelector(autoZoomOnlyCatalog, CameraLensFacing.FRONT))
+
+    // 3. Adding a Macro lens (not eligible for auto-zoom) reveals the back selector while front stays hidden
+    val catalogWithMacro = CameraEngine.buildSystemCameraCatalog(
+      listOf(
+        RawCameraCharacteristicsInfo(
+          cameraId = "0",
+          openCameraId = "0",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 4.2f,
+          sensorWidthMm = 5.6f,
+          aperture = 1.8f,
+          hasFlash = true,
+        ),
+        RawCameraCharacteristicsInfo(
+          cameraId = "4",
+          openCameraId = "4",
+          lensFacing = CameraLensFacing.BACK,
+          focalLengthMm = 1.6f,
+          sensorWidthMm = 2.2f,
+          aperture = 2.4f,
+          hasFlash = false,
+          minFocusDistanceDiopters = 25f,
+        ),
+        RawCameraCharacteristicsInfo(
+          cameraId = "1",
+          openCameraId = "1",
+          lensFacing = CameraLensFacing.FRONT,
+          focalLengthMm = 3.2f,
+          sensorWidthMm = 4.0f,
+          aperture = 2.0f,
+          hasFlash = false,
+        ),
+      )
+    )
+    assertTrue(CameraEngine.shouldShowDeviceCameraSelector(catalogWithMacro, CameraLensFacing.BACK))
+    assertFalse(CameraEngine.shouldShowDeviceCameraSelector(catalogWithMacro, CameraLensFacing.FRONT))
+
+    // 4. Two cameras at the same optical zoom stop (only primary is in auto-zoom ladder): selector is shown
+    val duplicateStopCatalog = listOf(
+      CameraSystemDevice(
+        cameraId = "0",
+        openCameraId = "0",
+        lensFacing = CameraLensFacing.BACK,
+        lensType = CameraLensType.WIDE,
+        opticalZoomFactor = 1.0f,
+        isPrimaryForFacing = true,
+        shortLabel = "1x",
+        chipLabel = "1x",
+        displayName = "Back • Wide 1x",
+        specsSummary = "26mm • f/1.8",
+      ),
+      CameraSystemDevice(
+        cameraId = "5",
+        openCameraId = "5",
+        lensFacing = CameraLensFacing.BACK,
+        lensType = CameraLensType.WIDE,
+        opticalZoomFactor = 1.0f,
+        isPrimaryForFacing = false,
+        shortLabel = "1x #2",
+        chipLabel = "1x #2",
+        displayName = "Back • Wide 1x #2",
+        specsSummary = "26mm • f/2.0",
+      ),
+    )
+    assertTrue(CameraEngine.shouldShowDeviceCameraSelector(duplicateStopCatalog, CameraLensFacing.BACK))
   }
 }

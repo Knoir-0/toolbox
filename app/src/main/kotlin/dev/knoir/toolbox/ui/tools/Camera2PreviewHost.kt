@@ -285,6 +285,7 @@ internal fun HardwareCamera2Preview(
   onHardwareAfStatusChanged: (CameraHardwareAfStatus) -> Unit = {},
   onPreviewFrameUpdated: (() -> Unit)? = null,
   latestAnalysisBitmapRef: java.util.concurrent.atomic.AtomicReference<Bitmap?>? = null,
+  latestAnalysisLumaFrameRef: java.util.concurrent.atomic.AtomicReference<CameraYuvLumaFrame?>? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -1015,7 +1016,7 @@ internal fun HardwareCamera2Preview(
                   val chosenYuvSize = CameraEngine.selectOptimalAnalysisYuvSize(
                     supportedYuvSizes = yuvSizes,
                     previewSize = chosenSize,
-                    maxEdgePx = 360,
+                    maxEdgePx = 640,
                   )
                   if (chosenYuvSize != null) {
                     val thread = HandlerThread("CameraAnalysisThread").apply { start() }
@@ -1027,6 +1028,7 @@ internal fun HardwareCamera2Preview(
                       2,
                     )
                     var lastConvertUptimeMs = 0L
+                    var lastLumaPublishUptimeMs = 0L
                     var reusableY = ByteArray(0)
                     var reusableU = ByteArray(0)
                     var reusableV = ByteArray(0)
@@ -1101,6 +1103,23 @@ internal fun HardwareCamera2Preview(
                             )
                             if (alignedBmp != null) {
                               latestAnalysisBitmapRef.set(alignedBmp)
+                            }
+                            if (latestAnalysisLumaFrameRef != null &&
+                              currentCaptureMode == CameraCaptureMode.PHOTO &&
+                              (nowMs - lastLumaPublishUptimeMs) >= 420L
+                            ) {
+                              lastLumaPublishUptimeMs = nowMs
+                              val lumaFrame = CameraEngine.extractUprightLumaFrame(
+                                yBytes = reusableY,
+                                width = image.width,
+                                height = image.height,
+                                yRowStride = planes[0].rowStride,
+                                sensorOrientationDegrees = sensorOrientation,
+                                lensFacing = currentLensFacing,
+                              )
+                              if (lumaFrame != null) {
+                                latestAnalysisLumaFrameRef.set(lumaFrame)
+                              }
                             }
                           }
                         } catch (_: Throwable) {

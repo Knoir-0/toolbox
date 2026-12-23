@@ -316,6 +316,16 @@ data class CameraSensorMeteringRegion(
 }
 
 /**
+ * Compact, upright 8-bit grayscale luminance frame extracted directly from the Camera2
+ * background `YUV_420_888` Y-plane for zero-main-thread-stall ambient QR/barcode scanning.
+ */
+class CameraYuvLumaFrame(
+  val yBytes: ByteArray,
+  val width: Int,
+  val height: Int,
+)
+
+/**
  * Capture modes supported by the Camera tool.
  */
 enum class CameraCaptureMode(
@@ -324,7 +334,6 @@ enum class CameraCaptureMode(
 ) {
   PHOTO(displayName = "Photo", shortLabel = "PHOTO"),
   VIDEO(displayName = "Video", shortLabel = "VIDEO"),
-  SCANNER(displayName = "Scan", shortLabel = "SCAN"),
   NOTE(displayName = "Note", shortLabel = "NOTE"),
   VISION(displayName = "Vision", shortLabel = "VISION"),
   ;

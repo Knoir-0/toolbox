@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
@@ -176,6 +177,12 @@ enum class Tool(
   GOOD(
     title = "Good",
     icon = Icons.Default.Mood,
+    category = ToolCategory.MISCELLANEOUS,
+    screenOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+  ),
+  CODES(
+    title = "Codes",
+    icon = Icons.Default.QrCode2,
     category = ToolCategory.MISCELLANEOUS,
     screenOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
   ),

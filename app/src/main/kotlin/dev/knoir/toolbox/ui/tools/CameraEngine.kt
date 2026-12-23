@@ -25,6 +25,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.MultiFormatWriter
+import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.Result
 import com.google.zxing.common.GlobalHistogramBinarizer
@@ -929,6 +930,26 @@ object CameraEngine {
       val stopTenths = (cam.opticalZoomFactor * 10f).roundToInt()
       seenStops.add(stopTenths)
     }
+  }
+
+  /**
+   * Returns `true` when the floating device camera pill selector should be shown for [facing]:
+   * - Hidden when there are fewer than 2 cameras to choose from for [facing].
+   * - Hidden when every camera for [facing] is already reachable through continuous auto-zoom
+   *   lens switching ([getAutoZoomCamerasForFacing]).
+   * - Shown when multiple cameras exist and at least one cannot be selected via zoom alone
+   *   (e.g. `MACRO`, `AUXILIARY`, `EXTERNAL`, or a duplicate-zoom-stop lens).
+   */
+  fun shouldShowDeviceCameraSelector(
+    cameras: List<CameraSystemDevice>,
+    facing: CameraLensFacing,
+  ): Boolean {
+    val effectiveList = cameras.ifEmpty { getDefaultFallbackSystemCameras() }
+    val activeFacingCameras = getCamerasForFacing(effectiveList, facing).ifEmpty { effectiveList }
+    if (activeFacingCameras.size <= 1) return false
+    val autoZoomCameraIds = getAutoZoomCamerasForFacing(effectiveList, facing)
+      .mapTo(HashSet()) { it.cameraId }
+    return activeFacingCameras.any { it.cameraId !in autoZoomCameraIds }
   }
 
   /**
@@ -2166,14 +2187,13 @@ object CameraEngine {
 
   /**
    * Returns `true` when [captureMode] supports Night Mode (`PHOTO`, `VISION`, and low-light `VIDEO`),
-   * and `false` for utility scanner modes (`SCANNER`, `NOTE`) where Torch is used instead.
+   * and `false` for document OCR mode (`NOTE`) where Torch is used instead.
    */
   fun isNightModeSupportedInCaptureMode(captureMode: CameraCaptureMode): Boolean {
     return when (captureMode) {
       CameraCaptureMode.PHOTO,
       CameraCaptureMode.VISION,
       CameraCaptureMode.VIDEO -> true
-      CameraCaptureMode.SCANNER,
       CameraCaptureMode.NOTE -> false
     }
   }
@@ -4172,6 +4192,158 @@ object CameraEngine {
       )
     }
     return outputFile
+  }
+
+  /**
+   * Extracts a tightly packed, portrait-upright 8-bit luminance plane directly from a Camera2
+   * `YUV_420_888` Y-plane buffer without any RGB conversion or Bitmap allocation.
+   *
+   * Rotating the Y-plane upright ensures both 2D codes (QR, Data Matrix, Aztec) and horizontal
+   * 1D linear barcodes (EAN-13, UPC-A, Code 128) decode on the first single-pass ZXing scan.
+   */
+  fun extractUprightLumaFrame(
+    yBytes: ByteArray,
+    width: Int,
+    height: Int,
+    yRowStride: Int,
+    sensorOrientationDegrees: Int,
+    lensFacing: CameraLensFacing = CameraLensFacing.BACK,
+  ): CameraYuvLumaFrame? {
+    if (width <= 16 || height <= 16 || yRowStride < width) return null
+    val requiredMinBytes = (height - 1) * yRowStride + width
+    if (yBytes.size < requiredMinBytes) return null
+
+    val normRot = ((sensorOrientationDegrees % 360) + 360) % 360
+    val outW: Int
+    val outH: Int
+    val out: ByteArray
+    when (normRot) {
+      90 -> {
+        outW = height
+        outH = width
+        out = ByteArray(outW * outH)
+        if (lensFacing == CameraLensFacing.FRONT) {
+          for (sy in 0 until height) {
+            val rowOff = sy * yRowStride
+            val dx = sy
+            for (sx in 0 until width) {
+              out[sx * outW + dx] = yBytes[rowOff + sx]
+            }
+          }
+        } else {
+          for (sy in 0 until height) {
+            val rowOff = sy * yRowStride
+            val dx = height - 1 - sy
+            for (sx in 0 until width) {
+              out[sx * outW + dx] = yBytes[rowOff + sx]
+            }
+          }
+        }
+      }
+      270 -> {
+        outW = height
+        outH = width
+        out = ByteArray(outW * outH)
+        for (sy in 0 until height) {
+          val rowOff = sy * yRowStride
+          val dx = sy
+          for (sx in 0 until width) {
+            out[(width - 1 - sx) * outW + dx] = yBytes[rowOff + sx]
+          }
+        }
+      }
+      180 -> {
+        outW = width
+        outH = height
+        out = ByteArray(outW * outH)
+        for (sy in 0 until height) {
+          val rowOff = sy * yRowStride
+          val dyOff = (height - 1 - sy) * outW
+          for (sx in 0 until width) {
+            out[dyOff + (width - 1 - sx)] = yBytes[rowOff + sx]
+          }
+        }
+      }
+      else -> {
+        outW = width
+        outH = height
+        out = ByteArray(outW * outH)
+        for (sy in 0 until height) {
+          System.arraycopy(yBytes, sy * yRowStride, out, sy * outW, outW)
+        }
+      }
+    }
+    return CameraYuvLumaFrame(yBytes = out, width = outW, height = outH)
+  }
+
+  /**
+   * Creates a reusable single-pass [MultiFormatReader] tuned for low-overhead ambient scanning
+   * in normal `PHOTO` mode (`TRY_HARDER` disabled).
+   */
+  fun createAmbientBarcodeReader(
+    filter: CameraScanFilter = CameraScanFilter.ALL,
+  ): MultiFormatReader {
+    val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+      put(DecodeHintType.POSSIBLE_FORMATS, CameraBarcodeFormat.zxingFormatsForFilter(filter))
+      put(DecodeHintType.CHARACTER_SET, "UTF-8")
+    }
+    return MultiFormatReader().apply { setHints(hints) }
+  }
+
+  /**
+   * Low-overhead single-pass QR/barcode decoder for ambient `PHOTO` mode scanning.
+   *
+   * Operates directly on the YUV luminance plane via [PlanarYUVLuminanceSource] with a single
+   * [HybridBinarizer] pass and `TRY_HARDER` disabled — avoiding `GenericMultipleBarcodeReader`,
+   * `GlobalHistogramBinarizer`, and inverted passes so empty frames finish in ~5–15 ms off the
+   * main thread.
+   */
+  fun decodeCodeFromYuvLumaAmbient(
+    frame: CameraYuvLumaFrame,
+    reader: MultiFormatReader? = null,
+    filter: CameraScanFilter = CameraScanFilter.ALL,
+    scannedAtMs: Long = System.currentTimeMillis(),
+  ): CameraScannedCode? {
+    if (frame.width <= 16 || frame.height <= 16 || frame.yBytes.size < frame.width * frame.height) {
+      return null
+    }
+    val activeReader = reader ?: createAmbientBarcodeReader(filter)
+    return try {
+      val source = PlanarYUVLuminanceSource(
+        frame.yBytes,
+        frame.width,
+        frame.height,
+        0,
+        0,
+        frame.width,
+        frame.height,
+        false,
+      )
+      val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
+      val res = activeReader.decodeWithState(binaryBitmap)
+      val text = res.text ?: return null
+      val camFormat = CameraBarcodeFormat.fromZxingFormat(res.barcodeFormat)
+      if (!camFormat.matchesFilter(filter)) return null
+      val normalizedPoints = res.resultPoints
+        ?.filterNotNull()
+        ?.map { pt ->
+          Pair(
+            (pt.x / frame.width.toFloat()).coerceIn(0f, 1f),
+            (pt.y / frame.height.toFloat()).coerceIn(0f, 1f),
+          )
+        }
+        .orEmpty()
+      analyzeScannedPayload(
+        rawValue = text,
+        format = camFormat,
+        scannedAtMs = scannedAtMs,
+        cornerPoints = normalizedPoints,
+      )
+    } catch (_: Throwable) {
+      null
+    } finally {
+      activeReader.reset()
+    }
   }
 
   /**
