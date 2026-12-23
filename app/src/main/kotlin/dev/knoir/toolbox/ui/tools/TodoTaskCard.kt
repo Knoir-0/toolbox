@@ -235,6 +235,7 @@ internal fun SwipeableTaskItem(
   dragOffsetY: Float,
   isSelected: Boolean = false,
   isSelectionMode: Boolean = false,
+  showDragHandle: Boolean = true,
   isEditingInline: Boolean,
   initialCursorOffset: Int = task.title.length,
   inlineEditRequestId: Long = 0L,
@@ -392,7 +393,7 @@ internal fun SwipeableTaskItem(
         dragScale = dragScale,
         isSelected = isSelected,
         isSelectionMode = isSelectionMode,
-        showDragHandle = true,
+        showDragHandle = showDragHandle,
         isEditingInline = isEditingInline,
         initialCursorOffset = initialCursorOffset,
         inlineEditRequestId = inlineEditRequestId,
@@ -454,6 +455,7 @@ internal fun TaskCardContent(
   isSelected: Boolean = false,
   isSelectionMode: Boolean = false,
   showDragHandle: Boolean = true,
+  showSubtaskDragHandle: Boolean = true,
   isEditingInline: Boolean,
   initialCursorOffset: Int = task.title.length,
   inlineEditRequestId: Long = 0L,
@@ -1186,7 +1188,7 @@ internal fun TaskCardContent(
                   ),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                if (showDragHandle && !isSelectionMode) {
+                if (showSubtaskDragHandle && !isSelectionMode) {
                   var subtaskDragHandleCoords by remember(subtask.id) { mutableStateOf<LayoutCoordinates?>(null) }
                   var lastSubtaskDownLocalOffset by remember(subtask.id) { mutableStateOf<Offset?>(null) }
                   // Smaller drag handle with double bar
@@ -1525,7 +1527,7 @@ internal fun TaskCardContent(
                 .heightIn(min = 40.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              if (showDragHandle) {
+              if (showSubtaskDragHandle) {
                 Spacer(modifier = Modifier.width(38.dp))
               }
 

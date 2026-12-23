@@ -1170,6 +1170,7 @@ fun TodoListScreen(
   }
 
   fun startDragging(taskId: String, startRootY: Float? = null) {
+    if (selectedTab == TodoFilterTab.SCHEDULED) return
     if (draggedSubtaskId != null) {
       endDraggingSubTask()
     }
@@ -1183,7 +1184,7 @@ fun TodoListScreen(
   }
 
   fun onDragDelta(taskId: String, deltaY: Float, pointerRootY: Float? = null) {
-    if (draggedTaskId != taskId) return
+    if (selectedTab == TodoFilterTab.SCHEDULED || draggedTaskId != taskId) return
     if (pointerRootY != null) {
       dragPointerRootY = pointerRootY
     }
@@ -2158,7 +2159,8 @@ fun TodoListScreen(
                             items = pageFilteredTasks,
                             key = { it.id },
                           ) { task ->
-                            val isBeingDragged = draggedTaskId == task.id
+                            val isScheduledPage = pageTab == TodoFilterTab.SCHEDULED
+                            val isBeingDragged = !isScheduledPage && draggedTaskId == task.id
                             val activeInlineEdit = inlineEditingRequest?.takeIf { it.taskId == task.id }
                             val isEditingInline = activeInlineEdit != null
                             SwipeableTaskItem(
@@ -2168,6 +2170,7 @@ fun TodoListScreen(
                               dragOffsetY = if (isBeingDragged) dragOffsetY else 0f,
                               isSelected = task.id in selectedTaskIds,
                               isSelectionMode = isSelectionMode,
+                              showDragHandle = !isScheduledPage,
                               isEditingInline = isEditingInline,
                               initialCursorOffset = activeInlineEdit?.cursorOffset ?: task.title.length,
                               inlineEditRequestId = activeInlineEdit?.requestId ?: 0L,
