@@ -245,6 +245,7 @@ internal fun SingleNoteView(
   val canRedo = historyState.canRedo
   var newlyCreatedLabels by remember(initialNote.id) { mutableStateOf(listOf<String>()) }
   var newChecklistItemText by remember(initialNote.id) { mutableStateOf("") }
+  var isChecklistInputFocused by remember(initialNote.id) { mutableStateOf(false) }
   var focusContentAtEndAction by remember(initialNote.id) { mutableStateOf<(() -> Unit)?>(null) }
   var isColorSelectorOpen by remember(initialNote.id) { mutableStateOf(false) }
   var isLabelControlsOpen by remember(initialNote.id) { mutableStateOf(false) }
@@ -566,7 +567,13 @@ internal fun SingleNoteView(
     val currentHandleEmptySpaceTap by rememberUpdatedState(handleEmptySpaceTap)
     var editorContentCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val showFloatingChecklistInput = draft.isChecklist && !draft.isTrashed
+    LaunchedEffect(showFloatingChecklistInput) {
+      if (!showFloatingChecklistInput) {
+        isChecklistInputFocused = false
+      }
+    }
     val floatingChecklistBottomClearance = if (showFloatingChecklistInput) 88.dp else 0.dp
+    val checklistInputImeBottomPadding = if (isChecklistInputFocused) effectiveImeBottomPadding else 0.dp
     val effectiveCheckedFraction = if (hasCheckedItems) checkedSheetFraction else 0f
     val showEditorZone = effectiveCheckedFraction < 0.999f
     val showCheckedSheet = hasCheckedItems && effectiveCheckedFraction > 0.001f
@@ -699,8 +706,13 @@ internal fun SingleNoteView(
                 onProvideFocusContentAtEnd = { focusContentAtEndAction = it },
               )
             }
-            if (floatingChecklistBottomClearance + effectiveImeBottomPadding > 0.dp) {
-              Spacer(modifier = Modifier.height(floatingChecklistBottomClearance + effectiveImeBottomPadding))
+            val bottomContentClearance = if (isChecklistInputFocused) {
+              floatingChecklistBottomClearance + effectiveImeBottomPadding
+            } else {
+              maxOf(floatingChecklistBottomClearance, effectiveImeBottomPadding)
+            }
+            if (bottomContentClearance > 0.dp) {
+              Spacer(modifier = Modifier.height(bottomContentClearance))
             }
           }
 
@@ -713,7 +725,7 @@ internal fun SingleNoteView(
                   start = 14.dp,
                   end = 14.dp,
                   top = 12.dp,
-                  bottom = (if (hasCheckedItems && !hideCheckedHandleWhileImeOpen) 4.dp else 12.dp) + effectiveImeBottomPadding,
+                  bottom = (if (hasCheckedItems && !hideCheckedHandleWhileImeOpen) 4.dp else 12.dp) + checklistInputImeBottomPadding,
                 )
                 .onGloballyPositioned { floatingChecklistBarCoordinates = it }
                 .testTag("single_note_bottom_checklist_input_bar"),
@@ -739,6 +751,7 @@ internal fun SingleNoteView(
                 },
                 suggestionsAbove = true,
                 inputFocusRequester = checklistInputFocusRequester,
+                onInputFocusChanged = { isChecklistInputFocused = it },
                 modifier = Modifier.fillMaxWidth(),
               )
             }
@@ -1113,6 +1126,7 @@ private fun ChecklistItemInputRow(
   onSelectCheckedSuggestion: (NoteChecklistItem) -> Unit = {},
   suggestionsAbove: Boolean = false,
   inputFocusRequester: FocusRequester = remember { FocusRequester() },
+  onInputFocusChanged: (Boolean) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val trimmed = text.trim()
@@ -1238,6 +1252,7 @@ private fun ChecklistItemInputRow(
             modifier = Modifier
               .weight(1f)
               .focusRequester(inputFocusRequester)
+              .onFocusChanged { onInputFocusChanged(it.isFocused) }
               .testTag("editor_new_checklist_input"),
           )
         }

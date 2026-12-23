@@ -270,21 +270,15 @@ internal fun DueNotificationPopupCard(
             modifier = Modifier.size(20.dp),
           )
         }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Scheduled Note Reached",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
-          )
-          Text(
-            text = task.title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onTertiaryContainer,
-            modifier = Modifier.testTag("todo_due_notification_title"),
-          )
-        }
+        Text(
+          text = task.title,
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onTertiaryContainer,
+          modifier = Modifier
+            .weight(1f)
+            .testTag("todo_due_notification_title"),
+        )
         IconButton(
           onClick = onDismiss,
           modifier = Modifier

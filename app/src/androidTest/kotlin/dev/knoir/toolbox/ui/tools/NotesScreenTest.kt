@@ -1671,15 +1671,43 @@ class NotesScreenTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("single_note_view").assertIsDisplayed()
 
-    val checklistInputBoundsWithKeyboard = composeTestRule
+    val checklistInputBoundsWhenUnfocused = composeTestRule
+      .onNodeWithTag("editor_checklist_input_card")
+      .fetchSemanticsNode()
+      .boundsInRoot
+
+    assertTrue(
+      "Checklist item input should stay at the bottom (not float above the keyboard) when not focused",
+      checklistInputBoundsWhenUnfocused.bottom > addNoteBarBoundsWithKeyboard.bottom + 20f,
+    )
+
+    composeTestRule.onNodeWithTag("editor_new_checklist_input").performClick()
+    composeTestRule.waitForIdle()
+
+    val checklistInputBoundsWhenFocused = composeTestRule
       .onNodeWithTag("editor_checklist_input_card")
       .fetchSemanticsNode()
       .boundsInRoot
 
     assertEquals(
-      "Checklist item input should sit at the exact same distance just above the keyboard as the add-a-note bar",
+      "Checklist item input should sit at the exact same distance just above the keyboard as the add-a-note bar when focused",
       addNoteBarBoundsWithKeyboard.bottom,
-      checklistInputBoundsWithKeyboard.bottom,
+      checklistInputBoundsWhenFocused.bottom,
+      2f,
+    )
+
+    composeTestRule.onNodeWithTag("editor_title_input").performClick()
+    composeTestRule.waitForIdle()
+
+    val checklistInputBoundsWhenTitleFocused = composeTestRule
+      .onNodeWithTag("editor_checklist_input_card")
+      .fetchSemanticsNode()
+      .boundsInRoot
+
+    assertEquals(
+      "Checklist item input should return to the bottom when another input is focused",
+      checklistInputBoundsWhenUnfocused.bottom,
+      checklistInputBoundsWhenTitleFocused.bottom,
       2f,
     )
   }
