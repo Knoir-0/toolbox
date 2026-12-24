@@ -329,6 +329,7 @@ fun TodoListScreen(
   initialOpenSchedule: Boolean = false,
   initialGrantedFolderPaths: Set<String>? = null,
   onRequestFolderSystemAccess: ((TodoFolder, (Boolean) -> Unit) -> Unit)? = null,
+  imeBottomInsetOverridePx: Int? = null,
 ) {
   val context = LocalContext.current
   val isInspection = LocalInspectionMode.current
@@ -1352,7 +1353,10 @@ fun TodoListScreen(
     activeFilteredTasks
   }
 
-  BackHandler(enabled = isSchedulePanelOpen || isSelectionMode || isSearchActive) {
+  val isEditingExistingTask = inlineEditingRequest != null || editingSubtaskParentTaskId != null
+  val hideQuickAddBarWhileEditingTask = isEditingExistingTask && !isSchedulePanelOpen
+
+  BackHandler(enabled = isSchedulePanelOpen || isSelectionMode || isEditingExistingTask || isSearchActive) {
     when {
       isSchedulePanelOpen -> {
         if (taskToSchedule == null && !isSchedulingBulk) {
@@ -1364,6 +1368,9 @@ fun TodoListScreen(
       }
       isSelectionMode -> {
         selectedTaskIds = emptySet()
+      }
+      isEditingExistingTask -> {
+        focusManager.clearFocus()
       }
       isSearchActive -> {
         isSearchActive = false
@@ -1419,7 +1426,7 @@ fun TodoListScreen(
   }
 
   var rootBottomInsetPx by remember { mutableIntStateOf(0) }
-  val imeBottomPx = WindowInsets.ime.getBottom(density)
+  val imeBottomPx = imeBottomInsetOverridePx ?: WindowInsets.ime.getBottom(density)
   val extraImeBottomPadding = with(density) {
     (imeBottomPx - rootBottomInsetPx).coerceAtLeast(0).toDp()
   }
@@ -2128,13 +2135,12 @@ fun TodoListScreen(
                         }
                       } else {
                         val pageListState = if (isActivePage) listState else rememberLazyListState()
-                        val hasActiveInlineEdit = inlineEditingRequest != null || editingSubtaskParentTaskId != null
                         LazyColumn(
                           state = pageListState,
                           modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(hasActiveInlineEdit) {
-                              if (hasActiveInlineEdit) {
+                            .pointerInput(isEditingExistingTask) {
+                              if (isEditingExistingTask) {
                                 detectTapGestures(onTap = { focusManager.clearFocus() })
                               }
                             }
@@ -2151,7 +2157,7 @@ fun TodoListScreen(
                             start = 12.dp,
                             end = 12.dp,
                             top = 8.dp,
-                            bottom = 104.dp,
+                            bottom = if (hideQuickAddBarWhileEditingTask) 16.dp else 104.dp,
                           ),
                           verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -2265,7 +2271,7 @@ fun TodoListScreen(
               }
 
               // 5. Floating 28.dp Pill Quick-Add Bar (styled like NotesQuickCaptureBar)
-              if (isTodoFolderGranted && (!isSelectionMode || isSchedulePanelOpen)) {
+              if (isTodoFolderGranted && (!isSelectionMode || isSchedulePanelOpen) && !hideQuickAddBarWhileEditingTask) {
                 val hexagonEnabled = currentHexagonIconButtons()
                 val savedTaskSuggestions = remember(savedTasks, newTaskTitle, isSelectionMode) {
                   if (isSelectionMode) {
@@ -2481,8 +2487,8 @@ fun TodoListScreen(
           }
 
           // 4b. Integrated Saved Tasks / Templates Grab Handle Bar (modeled after Music Player Queue & Dice Roller Roll History)
-          val hideSavedBarWhileTypingQuickAdd = isQuickAddInputFocused && imeBottomPx > 0 && !isSavedTasksExpanded
-          if (isTodoFolderGranted && !isSelectionMode && !hideSavedBarWhileTypingQuickAdd) {
+          val hideSavedBarWhileTyping = (isEditingExistingTask || (isQuickAddInputFocused && imeBottomPx > 0)) && !isSavedTasksExpanded
+          if (isTodoFolderGranted && !isSelectionMode && !hideSavedBarWhileTyping) {
             val savedArrowRotation by animateFloatAsState(
               targetValue = if (isSavedTasksExpanded) 180f else 0f,
               label = "SavedTasksChevronRotation",

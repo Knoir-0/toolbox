@@ -1863,6 +1863,74 @@ class NotesScreenTest {
   }
 
   @Test
+  fun todoListScreen_editingExistingTaskOrSubtask_hidesQuickAddBarAndSavedTasksHandle() {
+    val task = TodoItem(
+      id = "edit-hide-task-1",
+      title = "Calibrate oscilloscope probes",
+      subtasks = listOf(
+        TodoSubTask(
+          id = "edit-hide-sub-1",
+          title = "Check 10x compensation",
+        ),
+      ),
+    )
+    val todoRepo = InMemoryTodoListRepository(initialTasks = listOf(task))
+
+    composeTestRule.setContent {
+      ToolboxTheme {
+        TodoListScreen(
+          repository = todoRepo,
+          imeBottomInsetOverridePx = 400,
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Idle state: both the quick-add bar and saved tasks grab handle are visible
+    composeTestRule.onNodeWithTag("todo_quick_add_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle").assertIsDisplayed()
+
+    // 1. Editing an existing task title hides both floating bottom controls
+    composeTestRule.onNodeWithTag("todo_item_title_edit-hide-task-1").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("todo_edit_title").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_quick_add_card").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle").assertDoesNotExist()
+
+    // Committing the edit restores both controls
+    composeTestRule.onNodeWithTag("todo_edit_title").performImeAction()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("todo_quick_add_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle").assertIsDisplayed()
+
+    // 2. Editing an existing subtask hides both floating bottom controls
+    composeTestRule.onNodeWithTag("todo_subtask_title_edit-hide-sub-1").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("todo_subtask_edit_edit-hide-sub-1").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_quick_add_card").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle").assertDoesNotExist()
+
+    // Committing the subtask edit restores both controls
+    composeTestRule.onNodeWithTag("todo_subtask_edit_edit-hide-sub-1").performImeAction()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("todo_quick_add_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle").assertIsDisplayed()
+
+    // 3. Adding a subtask on an existing task hides both floating bottom controls while focused
+    composeTestRule.onNodeWithTag("todo_add_subtask_toggle_edit-hide-task-1").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("todo_subtask_input_edit-hide-task-1").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_quick_add_card").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle").assertDoesNotExist()
+
+    // Closing the subtask input restores both controls
+    composeTestRule.onNodeWithTag("todo_add_subtask_toggle_edit-hide-task-1").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("todo_quick_add_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("todo_saved_tasks_panel_toggle").assertIsDisplayed()
+  }
+
+  @Test
   fun singleNoteEditor_undoAndRedoWorkForTextNoteAndChecklist() {
     val repo = InMemoryNotesRepository(
       initialNotes = listOf(

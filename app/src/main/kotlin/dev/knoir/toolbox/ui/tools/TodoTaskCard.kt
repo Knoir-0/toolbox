@@ -490,6 +490,7 @@ internal fun TaskCardContent(
   val checkScale = remember { Animatable(1f) }
   var newSubtaskInput by remember { mutableStateOf("") }
   var showAddSubtaskInput by remember { mutableStateOf(false) }
+  var isAddSubtaskInputFocused by remember { mutableStateOf(false) }
   var editingSubtaskState by remember { mutableStateOf<InlineSubtaskEditRequest?>(null) }
   var subtaskEditRequestCounter by remember { mutableLongStateOf(0L) }
   var showContextMenu by remember { mutableStateOf(false) }
@@ -516,8 +517,10 @@ internal fun TaskCardContent(
   val currentOnDragHandlePressedChange by rememberUpdatedState(onDragHandlePressedChange)
   val currentDragScale by rememberUpdatedState(dragScale)
 
-  LaunchedEffect(editingSubtaskState != null) {
-    currentOnSubtaskEditingChange(editingSubtaskState != null)
+  val isEditingOrAddingSubtask = editingSubtaskState != null || (showAddSubtaskInput && isAddSubtaskInputFocused)
+
+  LaunchedEffect(isEditingOrAddingSubtask) {
+    currentOnSubtaskEditingChange(isEditingOrAddingSubtask)
   }
 
   DisposableEffect(task.id) {
@@ -530,6 +533,7 @@ internal fun TaskCardContent(
     if (isBeingDragged || draggedSubtaskId != null || isSelectionMode) {
       editingSubtaskState = null
       showAddSubtaskInput = false
+      isAddSubtaskInputFocused = false
     }
   }
 
@@ -537,6 +541,7 @@ internal fun TaskCardContent(
     if (task.isSubtasksCollapsed) {
       editingSubtaskState = null
       showAddSubtaskInput = false
+      isAddSubtaskInputFocused = false
     }
   }
 
@@ -555,7 +560,7 @@ internal fun TaskCardContent(
   val allFlattenedSubtasks = remember(task.subtasks) { flattenTodoSubTasks(task.subtasks) }
   val subtasksCount = allFlattenedSubtasks.size
   val completedSubtasksCount = allFlattenedSubtasks.count { it.subtask.isCompleted }
-  val hasActiveSubtaskEdit = editingSubtaskState != null
+  val hasActiveSubtaskEdit = isEditingOrAddingSubtask
 
   Card(
     modifier = modifier
@@ -1613,6 +1618,9 @@ internal fun TaskCardContent(
                     modifier = Modifier
                       .weight(1f)
                       .focusRequester(newSubtaskFocusRequester)
+                      .onFocusChanged { focusState ->
+                        isAddSubtaskInputFocused = focusState.isFocused
+                      }
                       .testTag("todo_subtask_input_${task.id}"),
                   )
                 }
