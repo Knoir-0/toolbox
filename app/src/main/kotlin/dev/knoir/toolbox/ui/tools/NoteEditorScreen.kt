@@ -2731,6 +2731,8 @@ private fun InlineChecklistAddRow(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val iconInteractionSource = remember { MutableInteractionSource() }
+  val inputInteractionSource = remember { MutableInteractionSource() }
   Row(
     modifier = modifier
       .fillMaxWidth()
@@ -2741,8 +2743,11 @@ private fun InlineChecklistAddRow(
     Box(
       modifier = Modifier
         .size(28.dp)
-        .clip(CircleShape)
-        .clickable(onClick = onClick)
+        .clickable(
+          interactionSource = iconInteractionSource,
+          indication = null,
+          onClick = onClick,
+        )
         .testTag("editor_checklist_inline_add_icon"),
       contentAlignment = Alignment.Center,
     ) {
@@ -2756,8 +2761,11 @@ private fun InlineChecklistAddRow(
     Box(
       modifier = Modifier
         .weight(1f)
-        .clip(RoundedCornerShape(8.dp))
-        .clickable(onClick = onClick)
+        .clickable(
+          interactionSource = inputInteractionSource,
+          indication = null,
+          onClick = onClick,
+        )
         .padding(horizontal = 2.dp, vertical = 4.dp)
         .testTag("editor_checklist_inline_add_input"),
       contentAlignment = Alignment.CenterStart,

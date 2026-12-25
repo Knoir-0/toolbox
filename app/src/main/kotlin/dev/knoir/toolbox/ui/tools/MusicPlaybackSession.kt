@@ -2801,9 +2801,15 @@ class MusicPlaybackSession(
 
   private fun recordSkipIfEligible(requireActivePlayback: Boolean = false) {
     val outgoingTrack = currentTrack ?: return
-    val duration = trackDurationMs.coerceAtLeast(1_000L)
-    if (currentPositionMs >= (duration * 95L) / 100L) return
-    if (requireActivePlayback && (!isPlaying || currentPositionMs <= 0L)) return
+    if (!MusicPlayerEngine.isSkipEligible(
+        currentPositionMs = currentPositionMs,
+        trackDurationMs = trackDurationMs,
+        isPlaying = isPlaying,
+        requireActivePlayback = requireActivePlayback,
+      )
+    ) {
+      return
+    }
     recordTrackPlayStats(
       trackId = outgoingTrack.id,
       incrementSkipCount = true,

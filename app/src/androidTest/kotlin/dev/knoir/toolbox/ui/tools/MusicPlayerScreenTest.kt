@@ -795,9 +795,10 @@ class MusicPlayerScreenTest {
       .assertIsDisplayed()
       .assertIsSelected()
 
-    // 7. Skipping the track increments its tracked skip count
+    // 7. Skipping the track after 3s of playback increments its tracked skip count
     composeTestRule.runOnIdle {
-      session!!.skipToNext(userInitiated = true)
+      session!!.seekToPositionMs(4_000L)
+      session.skipToNext(userInitiated = true)
     }
     composeTestRule.waitForIdle()
     assertEquals(1, session!!.playStats[targetTrack.id]?.skipCount)

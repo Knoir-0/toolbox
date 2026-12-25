@@ -800,6 +800,48 @@ class MusicPlayerEngineTest {
   }
 
   @Test
+  fun isSkipEligible_respectsMinimumPlaybackAndCompletionThresholds() {
+    // Standard track (>= 3s): requires >= 3s and < 95%
+    assertFalse(MusicPlayerEngine.isSkipEligible(currentPositionMs = 0L, trackDurationMs = 180_000L))
+    assertFalse(MusicPlayerEngine.isSkipEligible(currentPositionMs = 2_999L, trackDurationMs = 180_000L))
+    assertTrue(MusicPlayerEngine.isSkipEligible(currentPositionMs = 3_000L, trackDurationMs = 180_000L))
+    assertTrue(MusicPlayerEngine.isSkipEligible(currentPositionMs = 170_999L, trackDurationMs = 180_000L))
+    assertFalse(MusicPlayerEngine.isSkipEligible(currentPositionMs = 171_000L, trackDurationMs = 180_000L))
+
+    // Short track (< 3s): requires >= 50% of duration and < 95%
+    assertFalse(MusicPlayerEngine.isSkipEligible(currentPositionMs = 999L, trackDurationMs = 2_000L))
+    assertTrue(MusicPlayerEngine.isSkipEligible(currentPositionMs = 1_000L, trackDurationMs = 2_000L))
+    assertTrue(MusicPlayerEngine.isSkipEligible(currentPositionMs = 1_899L, trackDurationMs = 2_000L))
+    assertFalse(MusicPlayerEngine.isSkipEligible(currentPositionMs = 1_900L, trackDurationMs = 2_000L))
+
+    // Very short track (< 1s): uses actual duration (50% = 400ms, 95% = 760ms)
+    assertFalse(MusicPlayerEngine.isSkipEligible(currentPositionMs = 399L, trackDurationMs = 800L))
+    assertTrue(MusicPlayerEngine.isSkipEligible(currentPositionMs = 400L, trackDurationMs = 800L))
+    assertFalse(MusicPlayerEngine.isSkipEligible(currentPositionMs = 760L, trackDurationMs = 800L))
+
+    // Invalid duration
+    assertFalse(MusicPlayerEngine.isSkipEligible(currentPositionMs = 1_000L, trackDurationMs = 0L))
+
+    // Active playback requirement
+    assertFalse(
+      MusicPlayerEngine.isSkipEligible(
+        currentPositionMs = 5_000L,
+        trackDurationMs = 180_000L,
+        isPlaying = false,
+        requireActivePlayback = true,
+      ),
+    )
+    assertTrue(
+      MusicPlayerEngine.isSkipEligible(
+        currentPositionMs = 5_000L,
+        trackDurationMs = 180_000L,
+        isPlaying = false,
+        requireActivePlayback = false,
+      ),
+    )
+  }
+
+  @Test
   fun shuffleQueue_andSmartShuffle_reorderQueueAndWeightMostPlayedTowardsTop() {
     assertEquals(MusicShuffleMode.SHUFFLE, MusicShuffleMode.OFF.next())
     assertEquals(MusicShuffleMode.SMART_SHUFFLE, MusicShuffleMode.SHUFFLE.next())

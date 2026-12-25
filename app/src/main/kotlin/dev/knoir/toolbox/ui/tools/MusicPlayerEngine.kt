@@ -6048,6 +6048,34 @@ object MusicPlayerEngine {
     )
   }
 
+  const val SKIP_MIN_PLAYBACK_MS = 3_000L
+
+  /**
+   * Returns whether leaving a track at [currentPositionMs] of [trackDurationMs] should count as a
+   * skip.
+   *
+   * Leaving before [SKIP_MIN_PLAYBACK_MS] (or before 50% of duration for tracks shorter than
+   * [SKIP_MIN_PLAYBACK_MS]) does not count as a skip, nor does leaving at or after 95% completion.
+   * When [requireActivePlayback] is `true`, playback must also be actively running.
+   */
+  fun isSkipEligible(
+    currentPositionMs: Long,
+    trackDurationMs: Long,
+    isPlaying: Boolean = true,
+    requireActivePlayback: Boolean = false,
+  ): Boolean {
+    if (trackDurationMs <= 0L) return false
+    if (currentPositionMs >= (trackDurationMs * 95L) / 100L) return false
+    val minSkipPositionMs = if (trackDurationMs < SKIP_MIN_PLAYBACK_MS) {
+      trackDurationMs / 2L
+    } else {
+      SKIP_MIN_PLAYBACK_MS
+    }
+    if (currentPositionMs < minSkipPositionMs) return false
+    if (requireActivePlayback && (!isPlaying || currentPositionMs <= 0L)) return false
+    return true
+  }
+
   /**
    * Records a play-count increment, additional listening duration, and/or skip-count increment
    * for [trackId] inside [current].

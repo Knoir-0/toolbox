@@ -117,6 +117,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -127,6 +128,7 @@ import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
@@ -2143,7 +2145,18 @@ fun FilesScreen(
       UnmountVolumeDialog(
         volume = volume,
         onDismiss = { volumeToUnmount = null },
-        onConfirm = {
+        onOpenSystemFiles = {
+          volumeToUnmount = null
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          val opened = FileManagerEngine.openSystemFilesForVolume(context, volume)
+          if (!opened) {
+            val fallbackOpened = FileManagerEngine.openUnmountStorageSettings(context)
+            if (!fallbackOpened) {
+              Toast.makeText(context, "Unable to open System Files or Storage settings", Toast.LENGTH_SHORT).show()
+            }
+          }
+        },
+        onOpenStorageSettings = {
           volumeToUnmount = null
           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
           val opened = FileManagerEngine.openUnmountStorageSettings(context)
@@ -4338,21 +4351,125 @@ internal fun DeleteConfirmDialog(
 internal fun UnmountVolumeDialog(
   volume: StorageVolumeInfo,
   onDismiss: () -> Unit,
-  onConfirm: () -> Unit,
+  onOpenSystemFiles: () -> Unit,
+  onOpenStorageSettings: () -> Unit,
 ) {
   ToolboxAlertDialog(
     onDismissRequest = onDismiss,
     icon = Icons.Default.Eject,
-    title = "Unmount ${volume.name}?",
+    title = "Unmount ${volume.name}",
     subtitle = "Safely eject removable storage",
-    confirmText = "Storage Settings",
+    confirmText = "System Files",
     confirmIcon = Icons.AutoMirrored.Filled.OpenInNew,
-    onConfirm = onConfirm,
+    confirmTestTag = "unmount_confirm_system_files",
+    dismissText = "Close",
+    onConfirm = onOpenSystemFiles,
   ) {
-    Text(
-      text = "Android requires unmounting removable drives from System Storage settings. Once ejected, Files will automatically return to Home.",
-      style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurface,
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState()),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = "Android restricts apps from unmounting drives directly. Use any option below — Files returns to Home automatically once ejected.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      // Option 1: Notification shade (fastest on all modern Android versions)
+      UnmountOptionCard(
+        icon = Icons.Default.Notifications,
+        title = "Notification shade (fastest)",
+        description = "Swipe down from the top, expand the USB or SD card notification, and tap Eject.",
+      )
+
+      // Option 2: System Files app (DocumentsUI / My Files)
+      UnmountOptionCard(
+        icon = Icons.Default.FolderOpen,
+        title = "Open System Files",
+        description = "Open the ☰ menu and tap ⏏ next to ${volume.name}.",
+        onClick = onOpenSystemFiles,
+        testTag = "unmount_open_system_files",
+      )
+
+      // Option 3: Storage Settings (with clear guidance on switching away from "This device")
+      UnmountOptionCard(
+        icon = Icons.Default.Storage,
+        title = "Open Storage Settings",
+        description = "Tap \"This device ▾\" at the top (or swipe left on Samsung) to select ${volume.name}, then tap ⋮ → Eject.",
+        onClick = onOpenStorageSettings,
+        testTag = "unmount_open_storage_settings",
+      )
+    }
+  }
+}
+
+@Composable
+private fun UnmountOptionCard(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  title: String,
+  description: String,
+  onClick: (() -> Unit)? = null,
+  testTag: String? = null,
+) {
+  val cardModifier = Modifier
+    .fillMaxWidth()
+    .let { if (testTag != null) it.testTag(testTag) else it }
+  val content: @Composable () -> Unit = {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(20.dp),
+      )
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = description,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      if (onClick != null) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(16.dp),
+        )
+      }
+    }
+  }
+  if (onClick != null) {
+    Surface(
+      onClick = onClick,
+      shape = RoundedCornerShape(14.dp),
+      color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+      modifier = cardModifier,
+      content = content,
+    )
+  } else {
+    Surface(
+      shape = RoundedCornerShape(14.dp),
+      color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+      modifier = cardModifier,
+      content = content,
     )
   }
 }

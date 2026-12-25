@@ -94,7 +94,15 @@ data class StorageVolumeInfo(
   val file: File,
   val isPrimary: Boolean,
   val isRemovable: Boolean = false,
-)
+  val uuid: String? = null,
+) {
+  /**
+   * Best-effort external volume UUID (e.g. `1234-5678`) used by DocumentsUI root URIs.
+   */
+  val resolvedUuid: String?
+    get() = uuid?.takeIf { it.isNotBlank() }
+      ?: file.name.takeIf { it.isNotBlank() && !isPrimary && it != "0" && it != "emulated" }
+}
 
 /**
  * Holds device storage space statistics (total, free, used).
@@ -1186,6 +1194,59 @@ object FileManagerEngine {
   }
 
   /**
+   * Opens Android's built-in system Files app (`DocumentsUI` or Samsung `My Files`) directly to
+   * [volume] when possible, where a native Eject / Unmount button is available for removable drives.
+   */
+  fun openSystemFilesForVolume(
+    context: android.content.Context,
+    volume: StorageVolumeInfo,
+  ): Boolean {
+    val rootId = volume.resolvedUuid
+    val documentsUiPackages = listOf(
+      "com.google.android.documentsui",
+      "com.android.documentsui",
+    )
+
+    if (!rootId.isNullOrBlank()) {
+      val rootUri = android.provider.DocumentsContract.buildRootUri(
+        "com.android.externalstorage.documents",
+        rootId,
+      )
+      for (pkg in documentsUiPackages) {
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, rootUri).apply {
+          setPackage(pkg)
+          addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+          context.startActivity(intent)
+          return true
+        } catch (_: Throwable) {
+          continue
+        }
+      }
+    }
+
+    val fallbackPackages = documentsUiPackages + "com.sec.android.app.myfiles"
+    for (pkg in fallbackPackages) {
+      val launchIntent = try {
+        context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+          addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      } catch (_: Throwable) {
+        null
+      } ?: continue
+      try {
+        context.startActivity(launchIntent)
+        return true
+      } catch (_: Throwable) {
+        continue
+      }
+    }
+
+    return false
+  }
+
+  /**
    * Opens Android's System Storage settings so the user can safely unmount/eject a removable drive.
    * Android restricts direct programmatic unmounting (`MOUNT_UNMOUNT_FILESYSTEMS`) to system apps.
    */
@@ -1264,6 +1325,7 @@ object FileManagerEngine {
                   file = dir,
                   isPrimary = false,
                   isRemovable = true,
+                  uuid = vol.uuid?.takeIf { it.isNotBlank() } ?: dir.name,
                 )
               )
             }
@@ -1300,6 +1362,7 @@ object FileManagerEngine {
                   file = volRoot,
                   isPrimary = false,
                   isRemovable = true,
+                  uuid = segments[1],
                 )
               )
             }
@@ -1338,6 +1401,7 @@ object FileManagerEngine {
                   file = file,
                   isPrimary = false,
                   isRemovable = true,
+                  uuid = file.name,
                 )
               )
             }

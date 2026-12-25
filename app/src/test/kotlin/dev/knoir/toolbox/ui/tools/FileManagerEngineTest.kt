@@ -345,6 +345,31 @@ class FileManagerEngineTest {
   }
 
   @Test
+  fun storageVolumeInfo_resolvedUuidFallsBackToDirectoryNameForRemovable() {
+    val home = StorageVolumeInfo("primary_root", "Home", File("/storage/emulated/0"), isPrimary = true)
+    assertNull(home.resolvedUuid)
+
+    val usbExplicit = StorageVolumeInfo(
+      id = "/storage/ABCD-1234",
+      name = "USB Drive",
+      file = File("/storage/ABCD-1234"),
+      isPrimary = false,
+      isRemovable = true,
+      uuid = "ABCD-1234",
+    )
+    assertEquals("ABCD-1234", usbExplicit.resolvedUuid)
+
+    val usbFallback = StorageVolumeInfo(
+      id = "/storage/9A8B-7C6D",
+      name = "SD Card",
+      file = File("/storage/9A8B-7C6D"),
+      isPrimary = false,
+      isRemovable = true,
+    )
+    assertEquals("9A8B-7C6D", usbFallback.resolvedUuid)
+  }
+
+  @Test
   fun storageSpaceInfo_computesFormattedAndPercentage() {
     val total = 100L * 1024L * 1024L * 1024L
     val used = 40L * 1024L * 1024L * 1024L
