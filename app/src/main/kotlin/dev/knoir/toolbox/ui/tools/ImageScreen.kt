@@ -99,7 +99,7 @@ import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import dev.knoir.toolbox.ui.theme.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
+import dev.knoir.toolbox.ui.theme.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider

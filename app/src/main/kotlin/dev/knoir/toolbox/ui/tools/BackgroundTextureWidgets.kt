@@ -913,7 +913,9 @@ object BackgroundTextureWidgets {
       val w = safeW.toFloat()
       val h = safeH.toFloat()
 
+      val isHexagon = palette.hexagonIconButtons
       val cardRadius = min(CARD_CORNER_RADIUS_DP * density, min(w, h) * 0.45f)
+      val cardChamfer = min(cardRadius, min(w, h) * 0.29289322f)
       val cardFillArgb = if (isSelected) {
         blendArgb(palette.surfaceArgb, palette.primaryContainerArgb, 0.46f)
       } else {
@@ -935,7 +937,11 @@ object BackgroundTextureWidgets {
         style = Paint.Style.FILL
         color = cardFillArgb
       }
-      canvas.drawRoundRect(RectF(0f, 0f, w, h), cardRadius, cardRadius, fillPaint)
+      if (isHexagon) {
+        canvas.drawPath(buildOctagonRectPath(0f, 0f, w, h, cardChamfer), fillPaint)
+      } else {
+        canvas.drawRoundRect(RectF(0f, 0f, w, h), cardRadius, cardRadius, fillPaint)
+      }
 
       // 2. Inner Texture Preview Swatch above the bottom label band
       val insetPad = (5f * density).coerceAtMost(min(w, h) * 0.12f)
@@ -947,6 +953,7 @@ object BackgroundTextureWidgets {
       val swatchW = (swatchRight - swatchLeft).roundToInt().coerceAtLeast(16)
       val swatchH = (swatchBottom - swatchTop).roundToInt().coerceAtLeast(14)
       val swatchRadius = min(SWATCH_CORNER_RADIUS_DP * density, min(swatchW, swatchH) * 0.45f)
+      val swatchChamfer = min(swatchRadius, min(swatchW, swatchH) * 0.29289322f)
 
       val swatchBmp = Bitmap.createBitmap(swatchW, swatchH, Bitmap.Config.ARGB_8888)
       val swatchCanvas = Canvas(swatchBmp)
@@ -957,7 +964,11 @@ object BackgroundTextureWidgets {
         style = Paint.Style.FILL
         color = palette.surfaceArgb
       }
-      swatchCanvas.drawRoundRect(RectF(0f, 0f, sw, sh), swatchRadius, swatchRadius, swatchBgPaint)
+      if (isHexagon) {
+        swatchCanvas.drawPath(buildOctagonRectPath(0f, 0f, sw, sh, swatchChamfer), swatchBgPaint)
+      } else {
+        swatchCanvas.drawRoundRect(RectF(0f, 0f, sw, sh), swatchRadius, swatchRadius, swatchBgPaint)
+      }
 
       if (texture != BackgroundTexture.NONE) {
         val composeCanvas = androidx.compose.ui.graphics.Canvas(swatchBmp.asImageBitmap())
@@ -968,16 +979,20 @@ object BackgroundTextureWidgets {
           canvas = composeCanvas,
           size = Size(sw, sh),
         ) {
-          val clipPath = androidx.compose.ui.graphics.Path().apply {
-            addRoundRect(
-              RoundRect(
-                left = 0f,
-                top = 0f,
-                right = sw,
-                bottom = sh,
-                cornerRadius = CornerRadius(swatchRadius, swatchRadius),
+          val clipPath = if (isHexagon) {
+            dev.knoir.toolbox.ui.theme.createOctagonCardPath(Size(sw, sh), swatchChamfer)
+          } else {
+            androidx.compose.ui.graphics.Path().apply {
+              addRoundRect(
+                RoundRect(
+                  left = 0f,
+                  top = 0f,
+                  right = sw,
+                  bottom = sh,
+                  cornerRadius = CornerRadius(swatchRadius, swatchRadius),
+                )
               )
-            )
+            }
           }
           clipPath(clipPath) {
             drawBackgroundTexture(
@@ -1022,12 +1037,25 @@ object BackgroundTextureWidgets {
           palette.borderArgb
         }
       }
-      swatchCanvas.drawRoundRect(
-        RectF(swatchBorderInset, swatchBorderInset, sw - swatchBorderInset, sh - swatchBorderInset),
-        max(0f, swatchRadius - swatchBorderInset),
-        max(0f, swatchRadius - swatchBorderInset),
-        swatchBorderPaint,
-      )
+      if (isHexagon) {
+        swatchCanvas.drawPath(
+          buildOctagonRectPath(
+            left = swatchBorderInset,
+            top = swatchBorderInset,
+            right = sw - swatchBorderInset,
+            bottom = sh - swatchBorderInset,
+            chamfer = max(0f, swatchChamfer - swatchBorderInset * 0.5f),
+          ),
+          swatchBorderPaint,
+        )
+      } else {
+        swatchCanvas.drawRoundRect(
+          RectF(swatchBorderInset, swatchBorderInset, sw - swatchBorderInset, sh - swatchBorderInset),
+          max(0f, swatchRadius - swatchBorderInset),
+          max(0f, swatchRadius - swatchBorderInset),
+          swatchBorderPaint,
+        )
+      }
 
       canvas.drawBitmap(swatchBmp, swatchLeft, swatchTop, null)
 
@@ -1084,16 +1112,52 @@ object BackgroundTextureWidgets {
         strokeWidth = cardBorderWidth
         color = cardBorderArgb
       }
-      canvas.drawRoundRect(
-        borderRect,
-        max(0f, cardRadius - strokeInset * 0.5f),
-        max(0f, cardRadius - strokeInset * 0.5f),
-        borderPaint,
-      )
+      if (isHexagon) {
+        canvas.drawPath(
+          buildOctagonRectPath(
+            left = borderRect.left,
+            top = borderRect.top,
+            right = borderRect.right,
+            bottom = borderRect.bottom,
+            chamfer = max(0f, cardChamfer - strokeInset * 0.5f),
+          ),
+          borderPaint,
+        )
+      } else {
+        canvas.drawRoundRect(
+          borderRect,
+          max(0f, cardRadius - strokeInset * 0.5f),
+          max(0f, cardRadius - strokeInset * 0.5f),
+          borderPaint,
+        )
+      }
 
       bitmap
     } catch (_: Throwable) {
       null
+    }
+  }
+
+  private fun buildOctagonRectPath(
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    chamfer: Float,
+  ): Path {
+    val w = (right - left).coerceAtLeast(0f)
+    val h = (bottom - top).coerceAtLeast(0f)
+    val c = chamfer.coerceIn(0f, min(w, h) * 0.29289322f)
+    return Path().apply {
+      moveTo(left + c, top)
+      lineTo(right - c, top)
+      lineTo(right, top + c)
+      lineTo(right, bottom - c)
+      lineTo(right - c, bottom)
+      lineTo(left + c, bottom)
+      lineTo(left, bottom - c)
+      lineTo(left, top + c)
+      close()
     }
   }
 

@@ -39,7 +39,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import dev.knoir.toolbox.ui.theme.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
+import dev.knoir.toolbox.ui.theme.Card
 import androidx.compose.material3.CardDefaults
 import dev.knoir.toolbox.ui.theme.FilledTonalButton
 import dev.knoir.toolbox.ui.theme.FilledTonalIconButton

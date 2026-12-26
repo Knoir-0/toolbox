@@ -58,7 +58,7 @@ import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Warning
 import dev.knoir.toolbox.ui.theme.Button
-import androidx.compose.material3.Card
+import dev.knoir.toolbox.ui.theme.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import dev.knoir.toolbox.ui.theme.FilledTonalButton

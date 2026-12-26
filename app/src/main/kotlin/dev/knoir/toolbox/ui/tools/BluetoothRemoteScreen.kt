@@ -102,7 +102,7 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Visibility
 import dev.knoir.toolbox.ui.theme.ActionButtonShape
 import dev.knoir.toolbox.ui.theme.Button
-import androidx.compose.material3.Card
+import dev.knoir.toolbox.ui.theme.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api

@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,10 +19,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonElevation
+import androidx.compose.material3.CardColors
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CardElevation
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -46,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -299,6 +305,190 @@ object HorizontalHexagonShape : Shape {
     density: Density,
   ): Outline = Outline.Generic(createHorizontalHexagonPath(size))
 }
+
+/**
+ * Maximum chamfer size (in `dp`) for octagonified cards when **Hexagonify** is enabled so large
+ * rounded cards (e.g., `24.dp`–`28.dp`) stay crisp 8-sided octagons without eating into card
+ * content padding.
+ */
+private val MaxOctagonCardChamfer = 18.dp
+
+/**
+ * Exact regular-octagon corner-cut ratio: `1 / (2 + sqrt(2))` (~0.2929).
+ * Clamping each chamfer to `min(width, height) * OCTAGON_REGULAR_RATIO` guarantees that even
+ * compact cards retain flat vertical left/right edges and flat horizontal top/bottom edges
+ * instead of collapsing into diamonds or pointed hexagons.
+ */
+private const val OCTAGON_REGULAR_RATIO = 0.29289322f
+
+/**
+ * Computes the 8 clockwise vertices of an octagonified card for [size] with per-corner chamfer
+ * sizes ([topStartPx], [topEndPx], [bottomEndPx], [bottomStartPx]).
+ */
+fun createOctagonCardVertices(
+  size: Size,
+  topStartPx: Float,
+  topEndPx: Float = topStartPx,
+  bottomEndPx: Float = topStartPx,
+  bottomStartPx: Float = topStartPx,
+): List<Offset> {
+  val w = size.width
+  val h = size.height
+  val maxRatioChamfer = min(w, h) * OCTAGON_REGULAR_RATIO
+  val ts = topStartPx.coerceIn(0f, maxRatioChamfer)
+  val te = topEndPx.coerceIn(0f, maxRatioChamfer)
+  val be = bottomEndPx.coerceIn(0f, maxRatioChamfer)
+  val bs = bottomStartPx.coerceIn(0f, maxRatioChamfer)
+  return listOf(
+    Offset(ts, 0f),
+    Offset(w - te, 0f),
+    Offset(w, te),
+    Offset(w, h - be),
+    Offset(w - be, h),
+    Offset(bs, h),
+    Offset(0f, h - bs),
+    Offset(0f, ts),
+  )
+}
+
+/**
+ * Builds a sharp-edged 8-sided octagonal [Path] for cards when **Hexagonify** is enabled.
+ */
+fun createOctagonCardPath(
+  size: Size,
+  topStartPx: Float,
+  topEndPx: Float = topStartPx,
+  bottomEndPx: Float = topStartPx,
+  bottomStartPx: Float = topStartPx,
+): Path {
+  val path = Path()
+  if (size.width <= 0f || size.height <= 0f) return path
+  val vertices = createOctagonCardVertices(
+    size = size,
+    topStartPx = topStartPx,
+    topEndPx = topEndPx,
+    bottomEndPx = bottomEndPx,
+    bottomStartPx = bottomStartPx,
+  )
+  vertices.forEachIndexed { idx, pt ->
+    if (idx == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
+  }
+  path.close()
+  return path
+}
+
+/**
+ * Octagonal card [Shape] that chamfers each corner of a rounded card into an 8-sided octagon,
+ * capping each chamfer at [maxChamfer] and the regular-octagon short-side ratio
+ * (`1 / (2 + sqrt(2))`) so cards always keep crisp vertical and horizontal edges without
+ * clipping content.
+ */
+class OctagonCardShape(
+  val topStart: CornerSize,
+  val topEnd: CornerSize = topStart,
+  val bottomEnd: CornerSize = topStart,
+  val bottomStart: CornerSize = topStart,
+  val maxChamfer: Dp = MaxOctagonCardChamfer,
+) : Shape {
+  constructor(
+    cornerSize: Dp = 12.dp,
+    maxChamfer: Dp = MaxOctagonCardChamfer,
+  ) : this(
+    topStart = CornerSize(cornerSize),
+    topEnd = CornerSize(cornerSize),
+    bottomEnd = CornerSize(cornerSize),
+    bottomStart = CornerSize(cornerSize),
+    maxChamfer = maxChamfer,
+  )
+
+  override fun createOutline(
+    size: Size,
+    layoutDirection: LayoutDirection,
+    density: Density,
+  ): Outline {
+    if (size.width <= 0f || size.height <= 0f) {
+      return Outline.Rectangle(Rect.Zero)
+    }
+    val maxPx = with(density) { maxChamfer.toPx() }
+    val ts = topStart.toPx(size, density).coerceAtMost(maxPx)
+    val te = topEnd.toPx(size, density).coerceAtMost(maxPx)
+    val be = bottomEnd.toPx(size, density).coerceAtMost(maxPx)
+    val bs = bottomStart.toPx(size, density).coerceAtMost(maxPx)
+    val (effTopLeft, effTopRight, effBottomRight, effBottomLeft) =
+      if (layoutDirection == LayoutDirection.Ltr) {
+        floatArrayOf(ts, te, be, bs)
+      } else {
+        floatArrayOf(te, ts, bs, be)
+      }
+    return Outline.Generic(
+      createOctagonCardPath(
+        size = size,
+        topStartPx = effTopLeft,
+        topEndPx = effTopRight,
+        bottomEndPx = effBottomRight,
+        bottomStartPx = effBottomLeft,
+      ),
+    )
+  }
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is OctagonCardShape) return false
+    return topStart == other.topStart &&
+      topEnd == other.topEnd &&
+      bottomEnd == other.bottomEnd &&
+      bottomStart == other.bottomStart &&
+      maxChamfer == other.maxChamfer
+  }
+
+  override fun hashCode(): Int {
+    var result = topStart.hashCode()
+    result = 31 * result + topEnd.hashCode()
+    result = 31 * result + bottomEnd.hashCode()
+    result = 31 * result + bottomStart.hashCode()
+    result = 31 * result + maxChamfer.hashCode()
+    return result
+  }
+}
+
+/**
+ * Pure helper resolving the effective [Shape] for a card (`Card`, `OutlinedCard`, `ElevatedCard`),
+ * converting [RoundedCornerShape] into an 8-sided [OctagonCardShape] when [hexagonEnabled] is `true`.
+ */
+fun resolveCardShape(
+  requestedShape: Shape,
+  hexagonEnabled: Boolean,
+): Shape {
+  if (!hexagonEnabled) return requestedShape
+  if (requestedShape === androidx.compose.foundation.shape.CircleShape ||
+    requestedShape === CircleShape ||
+    requestedShape === HexagonShape ||
+    requestedShape === HorizontalHexagonShape ||
+    requestedShape === ToolboxPillShape ||
+    requestedShape is OctagonCardShape
+  ) {
+    return requestedShape
+  }
+  return if (requestedShape is RoundedCornerShape) {
+    OctagonCardShape(
+      topStart = requestedShape.topStart,
+      topEnd = requestedShape.topEnd,
+      bottomEnd = requestedShape.bottomEnd,
+      bottomStart = requestedShape.bottomStart,
+    )
+  } else {
+    requestedShape
+  }
+}
+
+/**
+ * Resolves the effective [Shape] for a card (`Card`, `OutlinedCard`, `ElevatedCard`), converting
+ * rounded rectangular shapes into an 8-sided [OctagonCardShape] whenever "Hexagonify" is enabled
+ * in Settings (or via [LocalHexagonIconButtons]).
+ */
+@Composable
+fun resolveCardShape(requestedShape: Shape): Shape =
+  resolveCardShape(requestedShape = requestedShape, hexagonEnabled = currentHexagonIconButtons())
 
 /**
  * Adaptive navigation pill [Shape] that renders a sharp-edged [HorizontalHexagonShape] when
@@ -939,6 +1129,134 @@ fun SmallFloatingActionButton(
     shape = shape,
     containerColor = containerColor,
     contentColor = contentColor,
+    elevation = elevation,
+    interactionSource = interactionSource,
+    content = content,
+  )
+}
+
+@Composable
+fun Card(
+  modifier: Modifier = Modifier,
+  shape: Shape = CardDefaults.shape,
+  colors: CardColors = CardDefaults.cardColors(),
+  elevation: CardElevation = CardDefaults.cardElevation(),
+  border: BorderStroke? = null,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  androidx.compose.material3.Card(
+    modifier = modifier,
+    shape = resolveCardShape(shape),
+    colors = colors,
+    elevation = elevation,
+    border = border,
+    content = content,
+  )
+}
+
+@Composable
+fun Card(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  shape: Shape = CardDefaults.shape,
+  colors: CardColors = CardDefaults.cardColors(),
+  elevation: CardElevation = CardDefaults.cardElevation(),
+  border: BorderStroke? = null,
+  interactionSource: MutableInteractionSource? = null,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  androidx.compose.material3.Card(
+    onClick = onClick,
+    modifier = modifier,
+    enabled = enabled,
+    shape = resolveCardShape(shape),
+    colors = colors,
+    elevation = elevation,
+    border = border,
+    interactionSource = interactionSource,
+    content = content,
+  )
+}
+
+@Composable
+fun OutlinedCard(
+  modifier: Modifier = Modifier,
+  shape: Shape = CardDefaults.outlinedShape,
+  colors: CardColors = CardDefaults.outlinedCardColors(),
+  elevation: CardElevation = CardDefaults.outlinedCardElevation(),
+  border: BorderStroke = CardDefaults.outlinedCardBorder(),
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  androidx.compose.material3.OutlinedCard(
+    modifier = modifier,
+    shape = resolveCardShape(shape),
+    colors = colors,
+    elevation = elevation,
+    border = border,
+    content = content,
+  )
+}
+
+@Composable
+fun OutlinedCard(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  shape: Shape = CardDefaults.outlinedShape,
+  colors: CardColors = CardDefaults.outlinedCardColors(),
+  elevation: CardElevation = CardDefaults.outlinedCardElevation(),
+  border: BorderStroke = CardDefaults.outlinedCardBorder(enabled),
+  interactionSource: MutableInteractionSource? = null,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  androidx.compose.material3.OutlinedCard(
+    onClick = onClick,
+    modifier = modifier,
+    enabled = enabled,
+    shape = resolveCardShape(shape),
+    colors = colors,
+    elevation = elevation,
+    border = border,
+    interactionSource = interactionSource,
+    content = content,
+  )
+}
+
+@Composable
+fun ElevatedCard(
+  modifier: Modifier = Modifier,
+  shape: Shape = CardDefaults.elevatedShape,
+  colors: CardColors = CardDefaults.elevatedCardColors(),
+  elevation: CardElevation = CardDefaults.elevatedCardElevation(),
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  androidx.compose.material3.ElevatedCard(
+    modifier = modifier,
+    shape = resolveCardShape(shape),
+    colors = colors,
+    elevation = elevation,
+    content = content,
+  )
+}
+
+@Composable
+fun ElevatedCard(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  shape: Shape = CardDefaults.elevatedShape,
+  colors: CardColors = CardDefaults.elevatedCardColors(),
+  elevation: CardElevation = CardDefaults.elevatedCardElevation(),
+  interactionSource: MutableInteractionSource? = null,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  androidx.compose.material3.ElevatedCard(
+    onClick = onClick,
+    modifier = modifier,
+    enabled = enabled,
+    shape = resolveCardShape(shape),
+    colors = colors,
     elevation = elevation,
     interactionSource = interactionSource,
     content = content,

@@ -91,7 +91,7 @@ import dev.knoir.toolbox.ui.main.addToolToHomeScreen
 import androidx.compose.material3.AlertDialog
 import dev.knoir.toolbox.ui.theme.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
+import dev.knoir.toolbox.ui.theme.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -103,7 +103,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import dev.knoir.toolbox.ui.theme.OutlinedButton
-import androidx.compose.material3.OutlinedCard
+import dev.knoir.toolbox.ui.theme.OutlinedCard
+import dev.knoir.toolbox.ui.theme.resolveCardShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import dev.knoir.toolbox.ui.theme.SegmentedButton
@@ -1298,7 +1299,7 @@ fun SettingsScreen(
             OutlinedCard(
               modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(resolveCardShape(RoundedCornerShape(12.dp)))
                 .toggleable(
                   value = isMusicThemeSelected,
                   role = Role.Checkbox,
@@ -2387,7 +2388,7 @@ fun SettingsScreen(
             OutlinedCard(
               modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(resolveCardShape(RoundedCornerShape(12.dp)))
                 .toggleable(
                   value = hexagonIconButtons,
                   role = Role.Checkbox,

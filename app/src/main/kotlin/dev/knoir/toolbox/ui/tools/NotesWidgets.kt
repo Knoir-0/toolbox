@@ -49,7 +49,7 @@ import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import dev.knoir.toolbox.ui.theme.Button
-import androidx.compose.material3.Card
+import dev.knoir.toolbox.ui.theme.Card
 import androidx.compose.material3.CardDefaults
 import dev.knoir.toolbox.ui.theme.FilterChip
 import androidx.compose.material3.FilterChipDefaults
