@@ -1074,7 +1074,9 @@ fun CameraScreen(
   // Dialog & cross-tool navigation states
   var showFolderSettingsDialog by remember { mutableStateOf(false) }
   var scannedCodeToInspect by remember { mutableStateOf<CameraScannedCode?>(null) }
-  var directoryForGallery by remember { mutableStateOf<File?>(null) }
+  var directoryForGallery by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
   val openToolboxSettings = LocalOpenToolboxSettings.current
 
   RegisterToolSettings(Tool.CAMERA) {

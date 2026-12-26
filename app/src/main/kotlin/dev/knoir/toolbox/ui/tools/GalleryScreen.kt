@@ -192,7 +192,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -295,6 +297,51 @@ internal data class GalleryItemActionDispatcher(
 )
 
 internal val LocalGalleryItemActions = compositionLocalOf { GalleryItemActionDispatcher() }
+
+private val GalleryAlbumStackSaver = listSaver<SnapshotStateList<GalleryAlbum>, String>(
+  save = { stack ->
+    val saved = ArrayList<String>()
+    for (album in stack) {
+      val dirs = album.directories.ifEmpty { listOf(album.directory) }
+      saved.add(dirs.size.toString())
+      saved.add(album.name)
+      saved.add(if (album.bypassNoMedia) "1" else "0")
+      for (dir in dirs) {
+        saved.add(dir.absolutePath)
+      }
+    }
+    saved
+  },
+  restore = { saved ->
+    val restored = mutableStateListOf<GalleryAlbum>()
+    var i = 0
+    while (i + 2 < saved.size) {
+      val dirCount = saved[i].toIntOrNull() ?: break
+      val name = saved[i + 1]
+      val bypassNoMedia = saved[i + 2] == "1"
+      i += 3
+      if (dirCount <= 0 || i + dirCount > saved.size) break
+      val dirs = (0 until dirCount).map { File(saved[i + it]) }
+      i += dirCount
+      val existingDirs = dirs.filter { it.exists() && it.isDirectory }.ifEmpty { dirs }
+      val rebuilt = if (existingDirs.size > 1) {
+        GalleryEngine.buildMergedAlbum(
+          directories = existingDirs,
+          deferAlbumArt = true,
+          bypassNoMedia = bypassNoMedia,
+        ).copy(name = name)
+      } else {
+        GalleryEngine.buildAlbum(
+          directory = existingDirs.first(),
+          deferAlbumArt = true,
+          bypassNoMedia = bypassNoMedia,
+        ).copy(name = name)
+      }
+      restored.add(rebuilt)
+    }
+    restored
+  },
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -649,11 +696,14 @@ fun GalleryScreen(
   }
 
   // Navigation stack for nested albums/folders and optional default root folder filter pill
-  var navigatedToRootFromInitial by remember(initialAlbumDirectory?.absolutePath) {
+  var navigatedToRootFromInitial by rememberSaveable(initialAlbumDirectory?.absolutePath) {
     mutableStateOf(false)
   }
   var selectedDefaultFolder by rememberSaveable { mutableStateOf<String?>(null) }
-  val albumStack = remember(initialAlbumDirectory?.absolutePath) {
+  val albumStack = rememberSaveable(
+    initialAlbumDirectory?.absolutePath,
+    saver = GalleryAlbumStackSaver,
+  ) {
     mutableStateListOf<GalleryAlbum>().apply {
       if (resolvedInitialAlbum != null) {
         add(resolvedInitialAlbum)
@@ -1248,19 +1298,23 @@ fun GalleryScreen(
 
   var isGalleryScrolling by remember { mutableStateOf(false) }
 
-  var selectedPhotoForViewer by remember(initialPhotoFile?.absolutePath) {
+  var selectedPhotoPathForViewer by rememberSaveable(initialPhotoFile?.absolutePath) {
     mutableStateOf(
-      initialPhotoFile?.takeIf { it.exists() && it.isFile }?.let { file ->
-        GalleryPhoto(
-          file = file,
-          name = file.name,
-          path = file.absolutePath,
-          sizeBytes = file.length(),
-          lastModifiedMs = file.lastModified(),
-          extension = file.extension.lowercase(Locale.ROOT),
-        )
-      }
+      initialPhotoFile?.takeIf { it.exists() && it.isFile }?.absolutePath
     )
+  }
+  val selectedPhotoForViewer: GalleryPhoto? = remember(selectedPhotoPathForViewer, refreshTrigger) {
+    val path = selectedPhotoPathForViewer ?: return@remember null
+    File(path).takeIf { it.exists() && it.isFile }?.let { file ->
+      GalleryPhoto(
+        file = file,
+        name = file.name,
+        path = file.absolutePath,
+        sizeBytes = file.length(),
+        lastModifiedMs = file.lastModified(),
+        extension = file.extension.lowercase(Locale.ROOT),
+      )
+    }
   }
   val isViewerPlayingVideo = selectedPhotoForViewer?.isVideo == true
 
@@ -1464,13 +1518,17 @@ fun GalleryScreen(
 
   val galleryScope = rememberCoroutineScope()
   var addAlbumDialogTarget by remember { mutableStateOf<AddAlbumTarget?>(null) }
-  var fileForImageEditor by remember { mutableStateOf<File?>(null) }
-  var fileForVideoEditor by remember { mutableStateOf<File?>(null) }
+  var fileForImageEditor by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
+  var fileForVideoEditor by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
   var inlineColorPickerHex by rememberSaveable { mutableStateOf<String?>(null) }
 
   fun openColorInColorsTool(hex: String) {
     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    selectedPhotoForViewer = null
+    selectedPhotoPathForViewer = null
     exitSelectionMode()
     if (onOpenColorPicker != null) {
       onOpenColorPicker(hex)
@@ -1499,7 +1557,7 @@ fun GalleryScreen(
   }
 
   fun openMediaInEditor(photo: GalleryPhoto) {
-    selectedPhotoForViewer = null
+    selectedPhotoPathForViewer = null
     exitSelectionMode()
     if (photo.isVideo) {
       fileForVideoEditor = photo.file
@@ -1609,7 +1667,7 @@ fun GalleryScreen(
         crossToolHostState.fileToDelete = album.directory
       },
       onViewPhoto = { photo ->
-        selectedPhotoForViewer = photo
+        selectedPhotoPathForViewer = photo.path
         onOpenImage?.invoke(photo.file)
       },
       onEditPhoto = { photo ->
@@ -2163,7 +2221,7 @@ fun GalleryScreen(
                   if (isSelectionMode) {
                     togglePhotoSelection(photo)
                   } else {
-                    selectedPhotoForViewer = photo
+                    selectedPhotoPathForViewer = photo.path
                     onOpenImage?.invoke(photo.file)
                   }
                 },
@@ -2246,7 +2304,7 @@ fun GalleryScreen(
                   if (isSelectionMode) {
                     togglePhotoSelection(photo)
                   } else {
-                    selectedPhotoForViewer = photo
+                    selectedPhotoPathForViewer = photo.path
                     onOpenImage?.invoke(photo.file)
                   }
                 },
@@ -2692,9 +2750,10 @@ fun GalleryScreen(
 
   // Full-screen photo preview dialog
   selectedPhotoForViewer?.let { photo ->
+    val resolvedPhoto = activePhotos.firstOrNull { it.path == photo.path } ?: photo
     GalleryPhotoViewerDialog(
       photos = activePhotos,
-      initialPhoto = photo,
+      initialPhoto = resolvedPhoto,
       photoIndexMap = photoIndexMap,
       onPhotoIndexed = { entry ->
         GalleryEngine.putCachedPhotoIndex(entry)
@@ -2704,7 +2763,10 @@ fun GalleryScreen(
           GalleryEngine.saveIndexCacheToDisk(indexCacheFile, updatedMap)
         }
       },
-      onDismiss = { selectedPhotoForViewer = null },
+      onCurrentPhotoChanged = { currentPhoto ->
+        selectedPhotoPathForViewer = currentPhoto.path
+      },
+      onDismiss = { selectedPhotoPathForViewer = null },
       onEdit = { editedPhoto ->
         openMediaInEditor(editedPhoto)
       },
@@ -2719,11 +2781,11 @@ fun GalleryScreen(
           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
           selectedPhotoPaths = selectedPhotoPaths - deletedPhoto.path
           refreshTrigger++
-          selectedPhotoForViewer = if (remainingPhotos.isEmpty()) {
+          selectedPhotoPathForViewer = if (remainingPhotos.isEmpty()) {
             null
           } else {
             val nextIndex = currentIndex.coerceIn(0, remainingPhotos.lastIndex)
-            remainingPhotos[nextIndex]
+            remainingPhotos[nextIndex].path
           }
           Toast.makeText(
             context,

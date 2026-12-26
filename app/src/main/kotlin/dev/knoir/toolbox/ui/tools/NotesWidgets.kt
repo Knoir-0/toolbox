@@ -482,7 +482,7 @@ object NotesWidgets {
   fun buildNoteItemTitle(note: NoteItem): String {
     if (note.title.isNotBlank()) return note.title.trim()
     if (note.isChecklist) {
-      val firstItem = note.uncheckedItems.firstOrNull() ?: note.checklistItems.firstOrNull()
+      val firstItem = note.uncheckedItems.firstOrNull()
       if (firstItem != null && firstItem.text.isNotBlank()) {
         return firstItem.text.trim()
       }
@@ -497,11 +497,11 @@ object NotesWidgets {
    */
   fun buildNoteItemBodyPreview(note: NoteItem): String {
     if (note.isChecklist) {
+      val unchecked = note.uncheckedItems
       val itemsToPreview = if (note.title.isNotBlank()) {
-        note.uncheckedItems.ifEmpty { note.checklistItems }
+        unchecked
       } else {
-        val all = note.uncheckedItems.ifEmpty { note.checklistItems }
-        if (all.size > 1) all.drop(1) else emptyList()
+        if (unchecked.size > 1) unchecked.drop(1) else emptyList()
       }
       if (itemsToPreview.isEmpty()) {
         val checkedCount = note.checkedItems.size
@@ -514,8 +514,7 @@ object NotesWidgets {
       }
       return itemsToPreview.take(4).joinToString("\n") { item ->
         val indent = "  ".repeat(item.indentLevel.coerceIn(0, MAX_CHECKLIST_INDENT_LEVEL))
-        val mark = if (item.isChecked) "✓" else "☐"
-        "$indent$mark ${item.text.trim()}"
+        "$indent☐ ${item.text.trim()}"
       }
     } else {
       val trimmedContent = note.content.trim()

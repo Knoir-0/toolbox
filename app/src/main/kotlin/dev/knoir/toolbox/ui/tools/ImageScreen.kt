@@ -227,13 +227,20 @@ fun ImageScreen(
     initialPhoto?.file ?: initialFile
   }
 
-  var currentFile by remember(startingFile?.absolutePath) {
+  var currentFile by rememberSaveable(
+    startingFile?.absolutePath,
+    stateSaver = NullableFileStateSaver,
+  ) {
     mutableStateOf(startingFile)
   }
   var refreshTrigger by remember { mutableIntStateOf(0) }
 
-  var fileForImageEditor by remember { mutableStateOf<File?>(null) }
-  var fileForVideoEditor by remember { mutableStateOf<File?>(null) }
+  var fileForImageEditor by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
+  var fileForVideoEditor by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
   var inlineColorPickerHex by rememberSaveable { mutableStateOf<String?>(null) }
 
   val indexCacheFile = remember(context, isInspection) {
@@ -422,6 +429,9 @@ fun ImageScreen(
             }
           }
         },
+        onCurrentPhotoChanged = { activePhoto ->
+          currentFile = activePhoto.file
+        },
         onDismiss = dismissViewer,
         onEdit = { photoToEdit ->
           if (photoToEdit.isVideo) {
@@ -601,6 +611,7 @@ internal fun GalleryPhotoViewerDialog(
   initialPhoto: GalleryPhoto,
   photoIndexMap: Map<String, GalleryPhotoIndexEntry> = emptyMap(),
   onPhotoIndexed: (GalleryPhotoIndexEntry) -> Unit = {},
+  onCurrentPhotoChanged: (GalleryPhoto) -> Unit = {},
   onDismiss: () -> Unit,
   onEdit: (GalleryPhoto) -> Unit = {},
   onShare: (GalleryPhoto) -> Unit,
@@ -695,6 +706,7 @@ internal fun GalleryPhotoViewerDialog(
       startSystemInset = startSystemInset,
       endSystemInset = endSystemInset,
       onPhotoIndexed = onPhotoIndexed,
+      onCurrentPhotoChanged = onCurrentPhotoChanged,
       onDismiss = onDismiss,
       onEdit = onEdit,
       onShare = onShare,
@@ -716,6 +728,7 @@ internal fun ImageViewerContent(
   endSystemInset: Dp = 0.dp,
   additionalCloseButtonTestTag: String? = null,
   onPhotoIndexed: (GalleryPhotoIndexEntry) -> Unit = {},
+  onCurrentPhotoChanged: (GalleryPhoto) -> Unit = {},
   onDismiss: () -> Unit,
   onEdit: (GalleryPhoto) -> Unit = {},
   onShare: (GalleryPhoto) -> Unit,
@@ -817,6 +830,10 @@ internal fun ImageViewerContent(
   var currentZoomScale by remember { mutableFloatStateOf(DEFAULT_PHOTO_ZOOM) }
 
   val currentPhoto = viewerPhotos.getOrElse(pagerState.currentPage) { initialPhoto }
+  val latestOnCurrentPhotoChanged by rememberUpdatedState(onCurrentPhotoChanged)
+  LaunchedEffect(currentPhoto.path) {
+    latestOnCurrentPhotoChanged(currentPhoto)
+  }
   val currentIndexEntry = photoIndexMap[currentPhoto.path]
 
   val videoDurationsByPath = remember { mutableStateMapOf<String, Long>() }

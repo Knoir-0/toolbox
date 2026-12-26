@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -1667,5 +1668,55 @@ class GalleryScreenTest {
     } finally {
       GalleryEngine.removeFolderSortGroupConfig(context, GALLERY_ROOT_FOLDER_KEY)
     }
+  }
+
+  @Test
+  fun photoViewer_survivesStateRestorationAndKeepsSwipedPhotoAndAlbum() {
+    val dcimDir = File(testRootDir, "DCIM").apply { mkdirs() }
+    val cameraDir = File(dcimDir, "Camera").apply { mkdirs() }
+    val baseTimeMs = 10_000_000L
+
+    GalleryEngine.writeSolidColorPng(
+      outputFile = File(cameraDir, "photo_1.png"),
+      lastModifiedMs = baseTimeMs + 1_000L,
+    )
+    GalleryEngine.writeSolidColorPng(
+      outputFile = File(cameraDir, "photo_2.png"),
+      lastModifiedMs = baseTimeMs + 2_000L,
+    )
+
+    val restorationTester = StateRestorationTester(composeTestRule)
+    restorationTester.setContent {
+      ToolboxTheme {
+        GalleryScreen(
+          rootDirectory = testRootDir,
+          initialGrantedFolders = GalleryDefaultFolder.entries.toSet(),
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Open Camera album, then open photo_2.png in the image viewer
+    composeTestRule.onNodeWithTag("album_tile_item_Camera").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("photo_tile_item_photo_2.png").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("gallery_photo_viewer_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("photo_viewer_current_title").assertTextEquals("photo_2.png")
+
+    // Switch to photo_1.png inside the viewer
+    composeTestRule.onNodeWithTag("photo_viewer_preview_thumb_photo_1.png").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("photo_viewer_current_title").assertTextEquals("photo_1.png")
+
+    // Emulate Activity recreation (e.g. device rotation)
+    restorationTester.emulateSavedInstanceStateRestore()
+    composeTestRule.waitForIdle()
+
+    // Viewer should remain open on photo_1.png rather than returning to the gallery
+    composeTestRule.onNodeWithTag("gallery_photo_viewer_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("photo_viewer_current_title").assertTextEquals("photo_1.png")
+    composeTestRule.onNodeWithTag("photo_viewer_preview_thumb_photo_2.png").assertIsDisplayed()
   }
 }

@@ -943,6 +943,44 @@ class NotesTest {
     assertEquals("☐ Run unit tests", NotesWidgets.buildNoteItemBodyPreview(unpinnedWorkChecklist))
     assertEquals("Finalize widget specifications", NotesWidgets.buildNoteItemBodyPreview(pinnedWorkNote))
 
+    // When all checklist items are checked (no unchecked items remain), show "+ # checked item(s)"
+    val allCheckedMulti = NoteItem(
+      id = "nw-all-checked-multi",
+      title = "Done List",
+      isChecklist = true,
+      checklistItems = listOf(
+        NoteChecklistItem(id = "ac1", text = "Milk", isChecked = true),
+        NoteChecklistItem(id = "ac2", text = "Eggs", isChecked = true),
+      ),
+    )
+    assertEquals("Done List", NotesWidgets.buildNoteItemTitle(allCheckedMulti))
+    assertEquals("+ 2 checked items", NotesWidgets.buildNoteItemBodyPreview(allCheckedMulti))
+    assertEquals("2/2", NotesWidgets.formatChecklistBadgeText(allCheckedMulti))
+
+    val allCheckedSingle = NoteItem(
+      id = "nw-all-checked-single",
+      title = "Quick Errand",
+      isChecklist = true,
+      checklistItems = listOf(
+        NoteChecklistItem(id = "ac3", text = "Mail package", isChecked = true),
+      ),
+    )
+    assertEquals("Quick Errand", NotesWidgets.buildNoteItemTitle(allCheckedSingle))
+    assertEquals("+ 1 checked item", NotesWidgets.buildNoteItemBodyPreview(allCheckedSingle))
+
+    val untitledAllChecked = NoteItem(
+      id = "nw-untitled-all-checked",
+      title = "",
+      isChecklist = true,
+      checklistItems = listOf(
+        NoteChecklistItem(id = "ac4", text = "Item A", isChecked = true),
+        NoteChecklistItem(id = "ac5", text = "Item B", isChecked = true),
+        NoteChecklistItem(id = "ac6", text = "Item C", isChecked = true),
+      ),
+    )
+    assertEquals("Checklist", NotesWidgets.buildNoteItemTitle(untitledAllChecked))
+    assertEquals("+ 3 checked items", NotesWidgets.buildNoteItemBodyPreview(untitledAllChecked))
+
     // 5. Plus (+) and Checklist FAB quick-capture requests carry the widget's filter context
     NotesEngine.consumePendingQuickCaptureRequest()
     NotesEngine.requestQuickCapture(

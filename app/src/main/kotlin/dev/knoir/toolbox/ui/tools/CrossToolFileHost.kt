@@ -6,6 +6,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -186,9 +189,57 @@ class CrossToolFileHostState {
   }
 }
 
+internal val NullableFileStateSaver: Saver<File?, String> = Saver(
+  save = { it?.absolutePath.orEmpty() },
+  restore = { it.takeIf(String::isNotEmpty)?.let(::File) },
+)
+
+private val CrossToolFileHostStateSaver: Saver<CrossToolFileHostState, Any> = listSaver(
+  save = { state ->
+    when (val sub = state.activeSubScreen) {
+      null -> emptyList()
+      is CrossToolSubScreen.Converter -> listOf("converter", sub.file.absolutePath)
+      is CrossToolSubScreen.Image -> listOf("image", sub.file.absolutePath)
+      is CrossToolSubScreen.ImageEditor -> listOf("image_editor", sub.file.absolutePath)
+      is CrossToolSubScreen.VideoEditor -> listOf("video_editor", sub.file.absolutePath)
+      is CrossToolSubScreen.AudioEditor -> listOf("audio_editor", sub.file.absolutePath)
+      is CrossToolSubScreen.Archive -> listOf("archive", sub.file.absolutePath)
+      is CrossToolSubScreen.ArchiveCompress -> listOf("archive_compress") + sub.files.map { it.absolutePath }
+      is CrossToolSubScreen.PdfViewer -> listOf("pdf_viewer", sub.file.absolutePath)
+      is CrossToolSubScreen.MusicPlayer -> listOf("music_player", sub.file.absolutePath)
+      is CrossToolSubScreen.Gallery -> listOf("gallery", sub.file.absolutePath)
+      is CrossToolSubScreen.ColorPicker -> listOf("color_picker", sub.hex)
+      is CrossToolSubScreen.Files -> listOf("files", sub.directory.absolutePath)
+      is CrossToolSubScreen.TextEdit -> listOf("text_edit", sub.file.absolutePath)
+    }
+  },
+  restore = { saved ->
+    CrossToolFileHostState().apply {
+      val type = saved.firstOrNull()
+      val arg = saved.getOrNull(1)
+      activeSubScreen = when (type) {
+        "converter" -> arg?.let { CrossToolSubScreen.Converter(File(it)) }
+        "image" -> arg?.let { CrossToolSubScreen.Image(File(it)) }
+        "image_editor" -> arg?.let { CrossToolSubScreen.ImageEditor(File(it)) }
+        "video_editor" -> arg?.let { CrossToolSubScreen.VideoEditor(File(it)) }
+        "audio_editor" -> arg?.let { CrossToolSubScreen.AudioEditor(File(it)) }
+        "archive" -> arg?.let { CrossToolSubScreen.Archive(File(it)) }
+        "archive_compress" -> saved.drop(1).map(::File).takeIf { it.isNotEmpty() }?.let(CrossToolSubScreen::ArchiveCompress)
+        "pdf_viewer" -> arg?.let { CrossToolSubScreen.PdfViewer(File(it)) }
+        "music_player" -> arg?.let { CrossToolSubScreen.MusicPlayer(File(it)) }
+        "gallery" -> arg?.let { CrossToolSubScreen.Gallery(File(it)) }
+        "color_picker" -> arg?.let(CrossToolSubScreen::ColorPicker)
+        "files" -> arg?.let { CrossToolSubScreen.Files(File(it)) }
+        "text_edit" -> arg?.let { CrossToolSubScreen.TextEdit(File(it)) }
+        else -> null
+      }
+    }
+  },
+)
+
 @Composable
 fun rememberCrossToolFileHostState(): CrossToolFileHostState {
-  return remember { CrossToolFileHostState() }
+  return rememberSaveable(saver = CrossToolFileHostStateSaver) { CrossToolFileHostState() }
 }
 
 @Composable

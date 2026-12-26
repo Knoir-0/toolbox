@@ -529,16 +529,24 @@ fun FilesScreen(
   var fileForTextEdit by remember { mutableStateOf<FileItem?>(null) }
   var activeAudioPlaybackItem by remember { mutableStateOf<AudioRecordingItem?>(null) }
   var activeVideoPlaybackFile by remember { mutableStateOf<File?>(null) }
-  var fileForImage by remember { mutableStateOf<File?>(null) }
+  var fileForImage by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
   var fileForConverter by remember { mutableStateOf<File?>(null) }
-  var fileForImageEditor by remember { mutableStateOf<File?>(null) }
-  var fileForVideoEditor by remember { mutableStateOf<File?>(null) }
+  var fileForImageEditor by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
+  var fileForVideoEditor by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
   var fileForAudioEditor by remember { mutableStateOf<File?>(null) }
   var fileForArchive by remember { mutableStateOf<File?>(null) }
   var filesForArchiveCompression by remember { mutableStateOf<List<File>?>(null) }
   var fileForPdfViewer by remember { mutableStateOf<File?>(null) }
   var fileForMusicPlayer by remember { mutableStateOf<File?>(null) }
-  var fileForGallery by remember { mutableStateOf<File?>(null) }
+  var fileForGallery by rememberSaveable(stateSaver = NullableFileStateSaver) {
+    mutableStateOf<File?>(null)
+  }
   var colorHexForColorPicker by remember { mutableStateOf<String?>(null) }
   var showSortMenu by remember { mutableStateOf(false) }
   var volumeToUnmount by remember { mutableStateOf<StorageVolumeInfo?>(null) }
