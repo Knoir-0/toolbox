@@ -1314,9 +1314,12 @@ fun MusicPlayerScreen(
   }
 
   val detailTrack = trackForDetailsDialog ?: if (showTrackInfoDialog) currentTrack else null
+  val canReturnToHome = isMusicFolderGranted &&
+    onNavigateBack == null &&
+    (selectedCustomFolderPath != null || selectedTab != MusicLibraryTab.HOME)
 
   BackHandler(
-    enabled = detailTrack != null || showAddMusicAppDialog || isPlayerExpanded || showQueueSheet || showSavePlaylistDialog || isSelectionMode || isSearchActive || hasDrillDown || onNavigateBack != null
+    enabled = detailTrack != null || showAddMusicAppDialog || isPlayerExpanded || showQueueSheet || showSavePlaylistDialog || isSelectionMode || isSearchActive || hasDrillDown || canReturnToHome || onNavigateBack != null
   ) {
     when {
       detailTrack != null -> {
@@ -1341,6 +1344,10 @@ fun MusicPlayerScreen(
       hasDrillDown -> {
         clearSelection()
         clearDrillDown()
+      }
+      canReturnToHome -> {
+        clearSelection()
+        updateTab(MusicLibraryTab.HOME)
       }
       onNavigateBack != null -> onNavigateBack()
     }

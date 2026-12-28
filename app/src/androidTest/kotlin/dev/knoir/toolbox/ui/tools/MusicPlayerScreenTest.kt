@@ -2344,4 +2344,79 @@ class MusicPlayerScreenTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("music_player_expanded").assertDoesNotExist()
   }
+
+  @Test
+  fun testBackPressFromNonHomeViewReturnsToHome() {
+    composeTestRule.setContent {
+      ToolboxTheme {
+        MusicPlayerScreen(
+          initialTracks = MusicPlayerEngine.DEFAULT_SAMPLE_TRACKS,
+          initialTab = MusicLibraryTab.SONGS,
+          initialGrantedFolderPaths = setOf(MusicPlayerEngine.DEFAULT_MUSIC_SCOPED_FOLDER.folderPath),
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    val session = MusicPlayerEngine.getActivePlaybackSession()
+    assertNotNull(session)
+    assertEquals(MusicLibraryTab.SONGS, session!!.selectedTab)
+    composeTestRule.onNodeWithTag("music_tab_SONGS").assertIsSelected()
+
+    // Pressing back from Songs returns to Home
+    composeTestRule.runOnUiThread {
+      composeTestRule.activity.onBackPressedDispatcher.onBackPressed()
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(MusicLibraryTab.HOME, session.selectedTab)
+    composeTestRule.onNodeWithTag("music_tab_HOME").assertIsSelected()
+
+    // Switch to Albums and open an album drill-down
+    composeTestRule.onNodeWithTag("music_tab_ALBUMS").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(MusicLibraryTab.ALBUMS, session.selectedTab)
+
+    val firstAlbum = MusicPlayerEngine.buildAlbums(session.allTracks).first()
+    composeTestRule.runOnUiThread {
+      session.selectedAlbumKey = "${firstAlbum.name}|${firstAlbum.artist}"
+    }
+    composeTestRule.waitForIdle()
+
+    // First back exits the album drill-down back to Albums
+    composeTestRule.runOnUiThread {
+      composeTestRule.activity.onBackPressedDispatcher.onBackPressed()
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(null, session.selectedAlbumKey)
+    assertEquals(MusicLibraryTab.ALBUMS, session.selectedTab)
+
+    // Second back returns from Albums to Home
+    composeTestRule.runOnUiThread {
+      composeTestRule.activity.onBackPressedDispatcher.onBackPressed()
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(MusicLibraryTab.HOME, session.selectedTab)
+    composeTestRule.onNodeWithTag("music_tab_HOME").assertIsSelected()
+
+    // Pressing back from a custom folder view also returns to Home
+    val customFolder = MusicFolder(
+      folderName = "Podcasts",
+      displayPath = "/Podcasts",
+      customAbsolutePath = "/storage/emulated/0/Podcasts",
+    )
+    composeTestRule.runOnUiThread {
+      session.addCustomFolder(customFolder)
+      session.selectCustomFolder(customFolder)
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(customFolder.folderPath, session.selectedCustomFolderPath)
+
+    composeTestRule.runOnUiThread {
+      composeTestRule.activity.onBackPressedDispatcher.onBackPressed()
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(null, session.selectedCustomFolderPath)
+    assertEquals(MusicLibraryTab.HOME, session.selectedTab)
+    composeTestRule.onNodeWithTag("music_tab_HOME").assertIsSelected()
+  }
 }
