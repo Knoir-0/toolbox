@@ -973,6 +973,7 @@ object GuitarTunerWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_tuner_compact_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Leading tool icon badge
     views.setImageViewResource(R.id.widget_tuner_compact_badge_bg, state.iconButtonBackgroundRes)
@@ -1128,6 +1129,7 @@ object GuitarTunerWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_tuner_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // 2. Top Header Row: Full-Width [<] [       Tuning Pill       ] [>]
     views.setImageViewResource(R.id.widget_tuner_prev_bg, state.iconButtonBackgroundRes)

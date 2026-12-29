@@ -733,21 +733,31 @@ object ElementsWidgets {
         style = Paint.Style.FILL
         color = colors.containerArgb
       }
-      canvas.drawRoundRect(RectF(0f, 0f, s, s), radius, radius, fillPaint)
-
       val strokeWidth = max(2f, s * 0.028f)
       val inset = strokeWidth * 0.6f
       val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         this.strokeWidth = strokeWidth
+        strokeJoin = Paint.Join.MITER
         color = colors.borderArgb
       }
-      canvas.drawRoundRect(
-        RectF(inset, inset, s - inset, s - inset),
-        max(0f, radius - inset * 0.5f),
-        max(0f, radius - inset * 0.5f),
-        borderPaint,
-      )
+      if (state.palette.hexagonIconButtons) {
+        val chamfer = ToolboxWidgetKit.computeOctagonChamferPx(s, s, radius)
+        val insetChamfer = (chamfer - inset * 0.58578644f).coerceIn(0f, (s - inset * 2f) * 0.5f)
+        canvas.drawPath(ToolboxWidgetKit.buildOctagonRectPath(0f, 0f, s, s, chamfer), fillPaint)
+        canvas.drawPath(
+          ToolboxWidgetKit.buildOctagonRectPath(inset, inset, s - inset, s - inset, insetChamfer),
+          borderPaint,
+        )
+      } else {
+        canvas.drawRoundRect(RectF(0f, 0f, s, s), radius, radius, fillPaint)
+        canvas.drawRoundRect(
+          RectF(inset, inset, s - inset, s - inset),
+          max(0f, radius - inset * 0.5f),
+          max(0f, radius - inset * 0.5f),
+          borderPaint,
+        )
+      }
 
       val pad = s * 0.11f
       // Top-left: Atomic Number (#Z)
@@ -1032,25 +1042,35 @@ object ElementsWidgets {
       val s = safeSize.toFloat()
       val cardRadius = min(cornerRadiusPx, s * 0.35f)
 
-      // 1. Card background & border
+      // 1. Card background & border (chamfered octagon when Hexagonify is enabled)
       val cardFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = palette.itemCardArgb
       }
-      canvas.drawRoundRect(RectF(0f, 0f, s, s), cardRadius, cardRadius, cardFillPaint)
-
       val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = max(1f, s * 0.012f)
+        strokeJoin = Paint.Join.MITER
         color = palette.borderArgb
       }
       val bInset = cardBorderPaint.strokeWidth * 0.6f
-      canvas.drawRoundRect(
-        RectF(bInset, bInset, s - bInset, s - bInset),
-        max(0f, cardRadius - bInset),
-        max(0f, cardRadius - bInset),
-        cardBorderPaint,
-      )
+      if (palette.hexagonIconButtons) {
+        val chamfer = ToolboxWidgetKit.computeOctagonChamferPx(s, s, cardRadius)
+        val insetChamfer = (chamfer - bInset * 0.58578644f).coerceIn(0f, (s - bInset * 2f) * 0.5f)
+        canvas.drawPath(ToolboxWidgetKit.buildOctagonRectPath(0f, 0f, s, s, chamfer), cardFillPaint)
+        canvas.drawPath(
+          ToolboxWidgetKit.buildOctagonRectPath(bInset, bInset, s - bInset, s - bInset, insetChamfer),
+          cardBorderPaint,
+        )
+      } else {
+        canvas.drawRoundRect(RectF(0f, 0f, s, s), cardRadius, cardRadius, cardFillPaint)
+        canvas.drawRoundRect(
+          RectF(bInset, bInset, s - bInset, s - bInset),
+          max(0f, cardRadius - bInset),
+          max(0f, cardRadius - bInset),
+          cardBorderPaint,
+        )
+      }
 
       val cx = s * 0.5f
       val cy = s * 0.5f
@@ -1226,6 +1246,7 @@ object ElementsWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_elements_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // 2. Toggle between Main View (Periodic Table) and Element Information View
     val isTableView = state.viewMode == ElementsWidgetViewMode.TABLE
@@ -1336,8 +1357,14 @@ object ElementsWidgets {
       R.id.widget_elements_visual_section,
       if (showVisualSection) View.VISIBLE else View.GONE,
     )
-    views.setInt(R.id.widget_elements_description_card_bg, "setColorFilter", palette.itemCardArgb)
-    views.setInt(R.id.widget_elements_description_card_border, "setColorFilter", palette.borderArgb)
+    ToolboxWidgetKit.applyWidgetInnerCardBackground(
+      views = views,
+      fillViewId = R.id.widget_elements_description_card_bg,
+      borderViewId = R.id.widget_elements_description_card_border,
+      hexagonIconButtons = palette.hexagonIconButtons,
+      fillArgb = palette.itemCardArgb,
+      borderArgb = palette.borderArgb,
+    )
     views.setTextViewText(R.id.widget_elements_description_text, state.descriptionText)
     views.setTextColor(R.id.widget_elements_description_text, palette.onSurfaceArgb)
     views.setTextViewText(R.id.widget_elements_info_meta_text, state.infoDetailsText)

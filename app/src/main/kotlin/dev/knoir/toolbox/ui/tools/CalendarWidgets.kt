@@ -656,23 +656,42 @@ object CalendarWidgets {
       val w = safeW.toFloat()
       val h = safeH.toFloat()
 
-      // 1. Inner 14.dp Card Fill & Border
+      // 1. Inner 14.dp Card Fill & Border (chamfered octagon when Hexagonify is enabled)
       val cardRadius = min(cornerRadiusPx, min(w, h) * 0.5f)
       val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = palette.itemCardArgb
       }
-      canvas.drawRoundRect(RectF(0f, 0f, w, h), cardRadius, cardRadius, fillPaint)
-
-      if (borderWidthPx > 0f) {
-        val inset = max(borderWidthPx, 1f)
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          style = Paint.Style.STROKE
-          strokeWidth = borderWidthPx
-          color = palette.borderArgb
+      if (palette.hexagonIconButtons) {
+        val chamfer = ToolboxWidgetKit.computeOctagonChamferPx(w, h, cardRadius)
+        canvas.drawPath(ToolboxWidgetKit.buildOctagonRectPath(0f, 0f, w, h, chamfer), fillPaint)
+        if (borderWidthPx > 0f) {
+          val inset = max(borderWidthPx, 1f)
+          val insetChamfer = (chamfer - inset * 0.58578644f).coerceIn(0f, min(w - inset * 2f, h - inset * 2f) * 0.5f)
+          val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = borderWidthPx
+            strokeJoin = Paint.Join.MITER
+            color = palette.borderArgb
+          }
+          canvas.drawPath(
+            ToolboxWidgetKit.buildOctagonRectPath(inset, inset, w - inset, h - inset, insetChamfer),
+            borderPaint,
+          )
         }
-        val r = max(0f, cardRadius - inset * 0.5f)
-        canvas.drawRoundRect(RectF(inset, inset, w - inset, h - inset), r, r, borderPaint)
+      } else {
+        canvas.drawRoundRect(RectF(0f, 0f, w, h), cardRadius, cardRadius, fillPaint)
+
+        if (borderWidthPx > 0f) {
+          val inset = max(borderWidthPx, 1f)
+          val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = borderWidthPx
+            color = palette.borderArgb
+          }
+          val r = max(0f, cardRadius - inset * 0.5f)
+          canvas.drawRoundRect(RectF(inset, inset, w - inset, h - inset), r, r, borderPaint)
+        }
       }
 
       val padX = max(8f, w * 0.025f)
@@ -889,7 +908,6 @@ object CalendarWidgets {
 
     // 2. Right Event Card (or Empty Today Card)
     val occurrence = item.occurrence
-    views.setInt(R.id.widget_calendar_schedule_card_bg, "setColorFilter", palette.itemCardArgb)
 
     if (occurrence == null) {
       val defaultBorderArgb = MusicPlayerWidgets.colorToArgb(
@@ -899,7 +917,14 @@ object CalendarWidgets {
           0.5f,
         )
       )
-      views.setInt(R.id.widget_calendar_schedule_card_border, "setColorFilter", defaultBorderArgb)
+      ToolboxWidgetKit.applyWidgetInnerCardBackground(
+        views = views,
+        fillViewId = R.id.widget_calendar_schedule_card_bg,
+        borderViewId = R.id.widget_calendar_schedule_card_border,
+        hexagonIconButtons = palette.hexagonIconButtons,
+        fillArgb = palette.itemCardArgb,
+        borderArgb = defaultBorderArgb,
+      )
       views.setViewVisibility(R.id.widget_calendar_schedule_event_badge, View.GONE)
       views.setViewVisibility(R.id.widget_calendar_schedule_event_meta, View.GONE)
       views.setViewVisibility(R.id.widget_calendar_schedule_event_desc, View.GONE)
@@ -929,7 +954,14 @@ object CalendarWidgets {
         0.45f,
       )
     )
-    views.setInt(R.id.widget_calendar_schedule_card_border, "setColorFilter", cardBorderArgb)
+    ToolboxWidgetKit.applyWidgetInnerCardBackground(
+      views = views,
+      fillViewId = R.id.widget_calendar_schedule_card_bg,
+      borderViewId = R.id.widget_calendar_schedule_card_border,
+      hexagonIconButtons = palette.hexagonIconButtons,
+      fillArgb = palette.itemCardArgb,
+      borderArgb = cardBorderArgb,
+    )
 
     // Event Color & Source Badge (follows theme color for To Do tasks)
     val badgeBgArgb = if (event.isTodoTask) {
@@ -1108,6 +1140,7 @@ object CalendarWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_calendar_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Header date badge (circle or vertical-sided hexagon when Hexagonify is enabled)
     views.setImageViewResource(R.id.widget_calendar_date_badge_bg, state.iconButtonBackgroundRes)
@@ -1241,6 +1274,7 @@ object CalendarWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_calendar_month_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Header date badge (shows Today's date number; primary when viewing current month)
     views.setImageViewResource(R.id.widget_calendar_month_date_badge_bg, state.iconButtonBackgroundRes)

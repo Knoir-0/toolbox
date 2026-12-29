@@ -820,6 +820,7 @@ object DiceRollerWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_dice_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // 2. Top-Start Notation Pill (e.g. "1d20", "1d20 (Adv)", "1d20 (Dis)")
     renderPillBitmap(

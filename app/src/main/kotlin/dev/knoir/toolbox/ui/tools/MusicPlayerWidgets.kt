@@ -897,6 +897,7 @@ object MusicPlayerWidgets {
     isDisabled: Boolean = false,
     isDarkTheme: Boolean = true,
     artWidthPx: Float? = null,
+    octagonShape: Boolean = NavigationPreferencesBridge.hexagonIconButtons,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(120, 1600)
     val safeH = heightPx.coerceIn(48, 1600)
@@ -920,6 +921,17 @@ object MusicPlayerWidgets {
 
       val fillRect = RectF(0f, 0f, w, h)
       val fillCornerRadius = min(cornerRadiusPx, min(fillRect.width(), fillRect.height()) * 0.5f)
+      val fillOctagonPath = if (octagonShape) {
+        ToolboxWidgetKit.buildOctagonRectPath(
+          left = 0f,
+          top = 0f,
+          right = w,
+          bottom = h,
+          chamferPx = ToolboxWidgetKit.computeOctagonChamferPx(w, h, fillCornerRadius),
+        )
+      } else {
+        null
+      }
 
       val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -933,7 +945,11 @@ object MusicPlayerWidgets {
           Shader.TileMode.CLAMP,
         )
       }
-      canvas.drawRoundRect(fillRect, fillCornerRadius, fillCornerRadius, fillPaint)
+      if (fillOctagonPath != null) {
+        canvas.drawPath(fillOctagonPath, fillPaint)
+      } else {
+        canvas.drawRoundRect(fillRect, fillCornerRadius, fillCornerRadius, fillPaint)
+      }
 
       drawWidgetBackgroundTextureOverlay(
         bitmap = bitmap,
@@ -944,19 +960,10 @@ object MusicPlayerWidgets {
         secondaryColor = palette.secondaryColor,
         onSurfaceColor = if (isDisabled && !isDarkTheme) Color.Black else Color.White,
         isDarkTheme = if (isDisabled) isDarkTheme else true,
+        octagonShape = octagonShape,
       )
 
       if (borderWidthPx > 0f) {
-        val strokeInset = max(borderWidthPx * 1.25f, 1.5f)
-        val borderRect = RectF(strokeInset, strokeInset, w - strokeInset, h - strokeInset)
-        // Use a slightly larger corner radius (+borderWidthPx) so that even if fitXY stretches the
-        // bitmap non-uniformly when the launcher's actual padded cell dimensions differ slightly
-        // from AppWidgetManager.getAppWidgetOptions(), the border's corner arc never crosses outside
-        // the root @android:id/background view's 16dp clipToOutline curve.
-        val borderCornerRadius = max(
-          0f,
-          min(cornerRadiusPx + borderWidthPx, min(borderRect.width(), borderRect.height()) * 0.5f),
-        )
         val solidAlpha = if (isDisabled) 0.28f else 0.42f
         val midAlpha = if (isDisabled) 0.12f else 0.18f
         val borderColorSolid = colorToArgb(palette.accentColor, alphaOverride = solidAlpha)
@@ -970,32 +977,48 @@ object MusicPlayerWidgets {
         val midFadeStop = (artEdgeStop + 0.08f).coerceAtMost(0.75f)
         val fullFadeStop = (artEdgeStop + 0.20f).coerceAtMost(0.92f)
 
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          style = Paint.Style.STROKE
-          strokeWidth = borderWidthPx
-          shader = LinearGradient(
+        val borderShader = LinearGradient(
+          0f,
+          0f,
+          w,
+          0f,
+          intArrayOf(
+            borderColorTransparent,
+            borderColorTransparent,
+            borderColorMid,
+            borderColorSolid,
+            borderColorSolid,
+          ),
+          floatArrayOf(
             0f,
-            0f,
-            w,
-            0f,
-            intArrayOf(
-              borderColorTransparent,
-              borderColorTransparent,
-              borderColorMid,
-              borderColorSolid,
-              borderColorSolid,
-            ),
-            floatArrayOf(
-              0f,
-              artEdgeStop,
-              midFadeStop,
-              fullFadeStop,
-              1f,
-            ),
-            Shader.TileMode.CLAMP,
+            artEdgeStop,
+            midFadeStop,
+            fullFadeStop,
+            1f,
+          ),
+          Shader.TileMode.CLAMP,
+        )
+        if (octagonShape) {
+          ToolboxWidgetKit.drawInsetOctagonBorder(
+            canvas = canvas,
+            width = w,
+            height = h,
+            cornerRadiusPx = cornerRadiusPx,
+            borderWidthPx = borderWidthPx,
+            borderArgb = borderColorSolid,
+            borderShader = borderShader,
+          )
+        } else {
+          ToolboxWidgetKit.drawInsetRoundedBorder(
+            canvas = canvas,
+            width = w,
+            height = h,
+            cornerRadiusPx = cornerRadiusPx,
+            borderWidthPx = borderWidthPx,
+            borderArgb = borderColorSolid,
+            borderShader = borderShader,
           )
         }
-        canvas.drawRoundRect(borderRect, borderCornerRadius, borderCornerRadius, borderPaint)
       }
 
       bitmap
@@ -1022,6 +1045,7 @@ object MusicPlayerWidgets {
     backgroundTexture: BackgroundTexture = NavigationPreferencesBridge.backgroundTexture,
     isDisabled: Boolean = false,
     isDarkTheme: Boolean = true,
+    octagonShape: Boolean = NavigationPreferencesBridge.hexagonIconButtons,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(120, 1600)
     val safeH = heightPx.coerceIn(120, 1600)
@@ -1045,6 +1069,17 @@ object MusicPlayerWidgets {
 
       val fillRect = RectF(0f, 0f, w, h)
       val fillCornerRadius = min(cornerRadiusPx, min(fillRect.width(), fillRect.height()) * 0.5f)
+      val fillOctagonPath = if (octagonShape) {
+        ToolboxWidgetKit.buildOctagonRectPath(
+          left = 0f,
+          top = 0f,
+          right = w,
+          bottom = h,
+          chamferPx = ToolboxWidgetKit.computeOctagonChamferPx(w, h, fillCornerRadius),
+        )
+      } else {
+        null
+      }
 
       val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -1058,7 +1093,11 @@ object MusicPlayerWidgets {
           Shader.TileMode.CLAMP,
         )
       }
-      canvas.drawRoundRect(fillRect, fillCornerRadius, fillCornerRadius, fillPaint)
+      if (fillOctagonPath != null) {
+        canvas.drawPath(fillOctagonPath, fillPaint)
+      } else {
+        canvas.drawRoundRect(fillRect, fillCornerRadius, fillCornerRadius, fillPaint)
+      }
 
       drawWidgetBackgroundTextureOverlay(
         bitmap = bitmap,
@@ -1069,22 +1108,30 @@ object MusicPlayerWidgets {
         secondaryColor = palette.secondaryColor,
         onSurfaceColor = if (isDisabled && !isDarkTheme) Color.Black else Color.White,
         isDarkTheme = if (isDisabled) isDarkTheme else true,
+        octagonShape = octagonShape,
       )
 
       if (borderWidthPx > 0f) {
-        val strokeInset = max(borderWidthPx * 1.25f, 1.5f)
-        val borderRect = RectF(strokeInset, strokeInset, w - strokeInset, h - strokeInset)
-        val borderCornerRadius = max(
-          0f,
-          min(cornerRadiusPx + borderWidthPx, min(borderRect.width(), borderRect.height()) * 0.5f),
-        )
         val borderColor = colorToArgb(palette.accentColor, alphaOverride = if (isDisabled) 0.28f else 0.42f)
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          style = Paint.Style.STROKE
-          strokeWidth = borderWidthPx
-          color = borderColor
+        if (octagonShape) {
+          ToolboxWidgetKit.drawInsetOctagonBorder(
+            canvas = canvas,
+            width = w,
+            height = h,
+            cornerRadiusPx = cornerRadiusPx,
+            borderWidthPx = borderWidthPx,
+            borderArgb = borderColor,
+          )
+        } else {
+          ToolboxWidgetKit.drawInsetRoundedBorder(
+            canvas = canvas,
+            width = w,
+            height = h,
+            cornerRadiusPx = cornerRadiusPx,
+            borderWidthPx = borderWidthPx,
+            borderArgb = borderColor,
+          )
         }
-        canvas.drawRoundRect(borderRect, borderCornerRadius, borderCornerRadius, borderPaint)
       }
 
       bitmap
@@ -1094,8 +1141,9 @@ object MusicPlayerWidgets {
   }
 
   /**
-   * Renders a center-cropped, evenly rounded-corner album art [Bitmap] (with optional subtle white border)
-   * suitable for `RemoteViews.setImageViewBitmap` on all Android versions.
+   * Renders a center-cropped, evenly rounded-corner (or chamfered octagon when [octagonShape] is
+   * `true`) album art [Bitmap] (with optional subtle border) suitable for
+   * `RemoteViews.setImageViewBitmap` on all Android versions.
    */
   fun renderRoundedAlbumArtBitmap(
     sourceBitmap: Bitmap?,
@@ -1106,6 +1154,7 @@ object MusicPlayerWidgets {
     borderWidthPx: Float = 0f,
     isDisabled: Boolean = false,
     isDarkTheme: Boolean = true,
+    octagonShape: Boolean = NavigationPreferencesBridge.hexagonIconButtons,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(48, 1024)
     val safeH = heightPx.coerceIn(48, 1024)
@@ -1117,6 +1166,17 @@ object MusicPlayerWidgets {
       val halfStroke = borderWidthPx * 0.5f
       val rect = RectF(halfStroke, halfStroke, w - halfStroke, h - halfStroke)
       val evenCornerRadius = min(cornerRadiusPx, min(rect.width(), rect.height()) * 0.5f)
+      val artOctagonPath = if (octagonShape) {
+        ToolboxWidgetKit.buildOctagonRectPath(
+          left = rect.left,
+          top = rect.top,
+          right = rect.right,
+          bottom = rect.bottom,
+          chamferPx = ToolboxWidgetKit.computeOctagonChamferPx(rect.width(), rect.height(), evenCornerRadius),
+        )
+      } else {
+        null
+      }
 
       val validSource = sourceBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
       if (validSource != null && !isDisabled) {
@@ -1133,7 +1193,11 @@ object MusicPlayerWidgets {
           style = Paint.Style.FILL
           this.shader = shader
         }
-        canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, artPaint)
+        if (artOctagonPath != null) {
+          canvas.drawPath(artOctagonPath, artPaint)
+        } else {
+          canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, artPaint)
+        }
       } else if (isDisabled) {
         val startTile = if (isDarkTheme) {
           lerp(palette.dominantColor, Color.White, 0.05f)
@@ -1157,7 +1221,11 @@ object MusicPlayerWidgets {
             Shader.TileMode.CLAMP,
           )
         }
-        canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, bgPaint)
+        if (artOctagonPath != null) {
+          canvas.drawPath(artOctagonPath, bgPaint)
+        } else {
+          canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, bgPaint)
+        }
 
         // Centered muted musical note glyph (24x24 Material MusicNote viewport)
         val glyphSize = min(rect.width(), rect.height()) * 0.36f
@@ -1200,20 +1268,29 @@ object MusicPlayerWidgets {
             Shader.TileMode.CLAMP,
           )
         }
-        canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, bgPaint)
+        if (artOctagonPath != null) {
+          canvas.drawPath(artOctagonPath, bgPaint)
+        } else {
+          canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, bgPaint)
+        }
       }
 
       if (borderWidthPx > 0f) {
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
           style = Paint.Style.STROKE
           strokeWidth = borderWidthPx
+          strokeJoin = Paint.Join.MITER
           color = if (isDisabled) {
             colorToArgb(palette.accentColor, alphaOverride = 0.24f)
           } else {
             0x40FFFFFF // Color.White.copy(alpha = 0.25f)
           }
         }
-        canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, borderPaint)
+        if (artOctagonPath != null) {
+          canvas.drawPath(artOctagonPath, borderPaint)
+        } else {
+          canvas.drawRoundRect(rect, evenCornerRadius, evenCornerRadius, borderPaint)
+        }
       }
 
       output
@@ -1312,6 +1389,11 @@ object MusicPlayerWidgets {
     val barCornerRadiusPx = MINI_BAR_CORNER_RADIUS_DP * density * scaleFactor
 
     val isDisabled = !state.hasActiveMedia
+    ToolboxWidgetKit.applyWidgetRootBackground(
+      views = views,
+      hexagonIconButtons = state.hexagonIconButtons,
+      roundedFallbackBackgroundRes = R.drawable.bg_music_widget_mini_bar,
+    )
     renderMiniBarBackgroundBitmap(
       palette = state.palette,
       widthPx = bgWidthPx,
@@ -1321,12 +1403,13 @@ object MusicPlayerWidgets {
       backgroundTexture = state.backgroundTexture,
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
+      octagonShape = state.hexagonIconButtons,
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_mini_background, bgBmp)
     }
 
     // Album art takes the full height of the bar (1:1 square of bgHeightPx x bgHeightPx)
-    // and its corners are rounded with the exact same radius as the bar corners.
+    // and its corners are rounded (or chamfered when Hexagonify is on) with the exact same radius as the bar corners.
     val thumbSizePx = bgHeightPx
     renderRoundedAlbumArtBitmap(
       sourceBitmap = state.artworkBitmap,
@@ -1337,6 +1420,7 @@ object MusicPlayerWidgets {
       borderWidthPx = 0f,
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
+      octagonShape = state.hexagonIconButtons,
     )?.let { artBmp ->
       views.setImageViewBitmap(R.id.widget_mini_album_art, artBmp)
     }
@@ -1516,6 +1600,11 @@ object MusicPlayerWidgets {
     val cornerRadiusPx = MEDIUM_WIDGET_CORNER_RADIUS_DP * density * scaleFactor
 
     val isDisabled = !state.hasActiveMedia
+    ToolboxWidgetKit.applyWidgetRootBackground(
+      views = views,
+      hexagonIconButtons = state.hexagonIconButtons,
+      roundedFallbackBackgroundRes = R.drawable.bg_music_widget_medium,
+    )
     renderMiniBarBackgroundBitmap(
       palette = state.palette,
       widthPx = bgWidthPx,
@@ -1526,12 +1615,13 @@ object MusicPlayerWidgets {
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
       artWidthPx = thumbWidthPx.toFloat(),
+      octagonShape = state.hexagonIconButtons,
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_medium_background, bgBmp)
     }
 
     // Album art spans the full height of the medium card (1:1 square when width permits, center-cropped
-    // when tall & narrow) with corners rounded using the exact same radius as the widget corners.
+    // when tall & narrow) with corners matching the widget corners (rounded or chamfered octagon).
     renderRoundedAlbumArtBitmap(
       sourceBitmap = state.artworkBitmap,
       palette = state.palette,
@@ -1541,6 +1631,7 @@ object MusicPlayerWidgets {
       borderWidthPx = 0f,
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
+      octagonShape = state.hexagonIconButtons,
     )?.let { artBmp ->
       views.setImageViewBitmap(R.id.widget_medium_album_art, artBmp)
     }
@@ -1756,6 +1847,11 @@ object MusicPlayerWidgets {
     val bgHeightPx = (rawHeightPx * scaleFactor).roundToInt().coerceAtLeast(140)
 
     val isDisabled = !state.hasActiveMedia
+    ToolboxWidgetKit.applyWidgetRootBackground(
+      views = views,
+      hexagonIconButtons = state.hexagonIconButtons,
+      roundedFallbackBackgroundRes = R.drawable.bg_music_widget_split_deck,
+    )
     renderAlbumArtWidgetBackgroundBitmap(
       palette = state.palette,
       widthPx = bgWidthPx,
@@ -1765,6 +1861,7 @@ object MusicPlayerWidgets {
       backgroundTexture = state.backgroundTexture,
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
+      octagonShape = state.hexagonIconButtons,
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_split_background, bgBmp)
     }
@@ -1780,6 +1877,7 @@ object MusicPlayerWidgets {
       borderWidthPx = max(1f, 1f * density),
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
+      octagonShape = state.hexagonIconButtons,
     )?.let { artBmp ->
       try {
         artBmp.density = context.resources.displayMetrics.densityDpi
@@ -1980,6 +2078,11 @@ object MusicPlayerWidgets {
     val bgHeightPx = (rawHeightPx * scaleFactor).roundToInt().coerceAtLeast(120)
 
     val isDisabled = !state.hasActiveMedia
+    ToolboxWidgetKit.applyWidgetRootBackground(
+      views = views,
+      hexagonIconButtons = state.hexagonIconButtons,
+      roundedFallbackBackgroundRes = R.drawable.bg_music_widget_album_art,
+    )
     renderAlbumArtWidgetBackgroundBitmap(
       palette = state.palette,
       widthPx = bgWidthPx,
@@ -1989,6 +2092,7 @@ object MusicPlayerWidgets {
       backgroundTexture = state.backgroundTexture,
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
+      octagonShape = state.hexagonIconButtons,
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_album_background, bgBmp)
     }
@@ -2007,6 +2111,7 @@ object MusicPlayerWidgets {
       borderWidthPx = max(1.5f, 1.5f * artPxPerDp),
       isDisabled = isDisabled,
       isDarkTheme = state.isDarkTheme,
+      octagonShape = state.hexagonIconButtons,
     )?.let { artBmp ->
       views.setImageViewBitmap(R.id.widget_album_art, artBmp)
     }

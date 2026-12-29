@@ -15,6 +15,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
+import android.widget.RemoteViews
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
@@ -471,6 +472,144 @@ object ToolboxWidgetKit {
   }
 
   /**
+   * Maximum chamfer fraction of `min(width, height)` matching [dev.knoir.toolbox.ui.theme.OctagonCardShape]
+   * (`(2 - sqrt(2)) / 2 ≈ 0.29289322`, the exact regular-octagon ratio on squares).
+   */
+  const val OCTAGON_MAX_CHAMFER_RATIO = 0.29289322f
+
+  /**
+   * Computes the 45° corner chamfer length in pixels for an octagonified rectangular card or widget,
+   * capped at [OCTAGON_MAX_CHAMFER_RATIO] of `min(width, height)`.
+   */
+  fun computeOctagonChamferPx(
+    width: Float,
+    height: Float,
+    cornerRadiusPx: Float,
+  ): Float = min(cornerRadiusPx.coerceAtLeast(0f), min(width, height) * OCTAGON_MAX_CHAMFER_RATIO)
+
+  /**
+   * Builds an 8-sided chamfered octagon [Path] inside `[left, top, right, bottom]` with 45° corner
+   * chamfers of length [chamferPx].
+   */
+  fun buildOctagonRectPath(
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    chamferPx: Float,
+  ): Path {
+    val w = (right - left).coerceAtLeast(0f)
+    val h = (bottom - top).coerceAtLeast(0f)
+    val c = chamferPx.coerceIn(0f, min(w, h) * 0.5f)
+    return Path().apply {
+      moveTo(left + c, top)
+      lineTo(right - c, top)
+      lineTo(right, top + c)
+      lineTo(right, bottom - c)
+      lineTo(right - c, bottom)
+      lineTo(left + c, bottom)
+      lineTo(left, bottom - c)
+      lineTo(left, top + c)
+      close()
+    }
+  }
+
+  /**
+   * Swaps the root `@android:id/background` view's background drawable between a transparent
+   * `16.dp` outline drawable (when [hexagonIconButtons] is `true`, so no rounded corners peek
+   * behind the octagonified bitmap while still opting out of Android 12+ `28.dp` launcher corner
+   * enforcement) and [roundedFallbackBackgroundRes] (when `false`).
+   */
+  fun applyWidgetRootBackground(
+    views: RemoteViews,
+    hexagonIconButtons: Boolean,
+    roundedFallbackBackgroundRes: Int = R.drawable.bg_todo_widget_card,
+  ) {
+    views.setInt(
+      android.R.id.background,
+      "setBackgroundResource",
+      if (hexagonIconButtons) {
+        R.drawable.bg_widget_card_outline_transparent
+      } else {
+        roundedFallbackBackgroundRes
+      },
+    )
+  }
+
+  /**
+   * Applies either rounded-rect (`14.dp`) or 9-patch chamfered octagon fill & border drawables
+   * tinted with [fillArgb] and [borderArgb] to an inner widget item card's fill/border `ImageView`s.
+   */
+  fun applyWidgetInnerCardBackground(
+    views: RemoteViews,
+    fillViewId: Int,
+    borderViewId: Int,
+    hexagonIconButtons: Boolean,
+    fillArgb: Int,
+    borderArgb: Int,
+  ) {
+    views.setImageViewResource(
+      fillViewId,
+      if (hexagonIconButtons) {
+        R.drawable.bg_notes_widget_item_octagon_fill
+      } else {
+        R.drawable.bg_notes_widget_item_fill
+      },
+    )
+    views.setInt(fillViewId, "setColorFilter", fillArgb)
+    views.setImageViewResource(
+      borderViewId,
+      if (hexagonIconButtons) {
+        R.drawable.bg_notes_widget_item_octagon_border
+      } else {
+        R.drawable.bg_notes_widget_item_border
+      },
+    )
+    views.setInt(borderViewId, "setColorFilter", borderArgb)
+  }
+
+  /**
+   * Draws a crisp inset `1.dp` border stroke around an 8-sided chamfered octagon widget card so
+   * the diagonal edges remain parallel to the outer octagon and strictly inside the bitmap bounds.
+   */
+  fun drawInsetOctagonBorder(
+    canvas: Canvas,
+    width: Float,
+    height: Float,
+    cornerRadiusPx: Float,
+    borderWidthPx: Float,
+    borderArgb: Int,
+    borderShader: Shader? = null,
+  ) {
+    if (borderWidthPx <= 0f) return
+    val strokeInset = max(borderWidthPx * 1.25f, 1.5f)
+    val innerW = (width - strokeInset * 2f).coerceAtLeast(0f)
+    val innerH = (height - strokeInset * 2f).coerceAtLeast(0f)
+    if (innerW <= 0f || innerH <= 0f) return
+    val outerChamfer = computeOctagonChamferPx(width, height, cornerRadiusPx)
+    // Shift diagonal inward by strokeInset: parallel chamfer length = c - strokeInset * (2 - sqrt(2))
+    val insetChamfer = (outerChamfer - strokeInset * 0.58578644f).coerceIn(0f, min(innerW, innerH) * 0.5f)
+    val borderPath = buildOctagonRectPath(
+      left = strokeInset,
+      top = strokeInset,
+      right = width - strokeInset,
+      bottom = height - strokeInset,
+      chamferPx = insetChamfer,
+    )
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = borderWidthPx
+      strokeJoin = Paint.Join.MITER
+      if (borderShader != null) {
+        shader = borderShader
+      } else {
+        color = borderArgb
+      }
+    }
+    canvas.drawPath(borderPath, borderPaint)
+  }
+
+  /**
    * Draws the standard non-clipped `1.dp` inset border stroke (`DESIGN_LANGUAGE.md` Section 5.8)
    * using `strokeInset = max(borderWidthPx * 1.25f, 1.5f)` and `cornerRadiusPx + borderWidthPx`.
    */
@@ -503,8 +642,9 @@ object ToolboxWidgetKit {
   }
 
   /**
-   * Renders a `16.dp` rounded widget card background [Bitmap] with optional radial glow, procedural
-   * [BackgroundTexture] overlay, and non-clipped inset `1.dp` border (`DESIGN_LANGUAGE.md` Section 5.8).
+   * Renders a `16.dp` rounded (or 8-sided chamfered octagon when [octagonShape] is `true`) widget
+   * card background [Bitmap] with optional radial glow, procedural [BackgroundTexture] overlay,
+   * and non-clipped inset `1.dp` border (`DESIGN_LANGUAGE.md` Section 5.8).
    */
   fun renderWidgetCardBackgroundBitmap(
     palette: ToolboxWidgetPalette,
@@ -522,6 +662,7 @@ object ToolboxWidgetKit {
     radialGlowAlpha: Float = 0f,
     radialGlowCenterYFraction: Float = 0.46f,
     radialGlowRadiusFraction: Float = 0.58f,
+    octagonShape: Boolean = palette.hexagonIconButtons,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(minWidthPx, maxWidthPx)
     val safeH = heightPx.coerceIn(minHeightPx, maxHeightPx)
@@ -532,12 +673,21 @@ object ToolboxWidgetKit {
       val h = safeH.toFloat()
       val fillRect = RectF(0f, 0f, w, h)
       val fillRadius = min(cornerRadiusPx, min(fillRect.width(), fillRect.height()) * 0.5f)
+      val fillOctagonPath = if (octagonShape) {
+        buildOctagonRectPath(0f, 0f, w, h, computeOctagonChamferPx(w, h, fillRadius))
+      } else {
+        null
+      }
 
       val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = baseFillArgb
       }
-      canvas.drawRoundRect(fillRect, fillRadius, fillRadius, fillPaint)
+      if (fillOctagonPath != null) {
+        canvas.drawPath(fillOctagonPath, fillPaint)
+      } else {
+        canvas.drawRoundRect(fillRect, fillRadius, fillRadius, fillPaint)
+      }
 
       if (radialGlowArgb != null && radialGlowAlpha > 0f) {
         val glowRadius = max(w, h) * radialGlowRadiusFraction
@@ -555,7 +705,11 @@ object ToolboxWidgetKit {
             Shader.TileMode.CLAMP,
           )
         }
-        canvas.drawRoundRect(fillRect, fillRadius, fillRadius, glowPaint)
+        if (fillOctagonPath != null) {
+          canvas.drawPath(fillOctagonPath, glowPaint)
+        } else {
+          canvas.drawRoundRect(fillRect, fillRadius, fillRadius, glowPaint)
+        }
       }
 
       drawWidgetBackgroundTextureOverlay(
@@ -567,16 +721,28 @@ object ToolboxWidgetKit {
         secondaryColor = Color(palette.secondaryArgb),
         onSurfaceColor = Color(palette.onSurfaceArgb),
         isDarkTheme = palette.isDarkTheme,
+        octagonShape = octagonShape,
       )
 
-      drawInsetRoundedBorder(
-        canvas = canvas,
-        width = w,
-        height = h,
-        cornerRadiusPx = cornerRadiusPx,
-        borderWidthPx = borderWidthPx,
-        borderArgb = borderArgb,
-      )
+      if (octagonShape) {
+        drawInsetOctagonBorder(
+          canvas = canvas,
+          width = w,
+          height = h,
+          cornerRadiusPx = cornerRadiusPx,
+          borderWidthPx = borderWidthPx,
+          borderArgb = borderArgb,
+        )
+      } else {
+        drawInsetRoundedBorder(
+          canvas = canvas,
+          width = w,
+          height = h,
+          cornerRadiusPx = cornerRadiusPx,
+          borderWidthPx = borderWidthPx,
+          borderArgb = borderArgb,
+        )
+      }
       bitmap
     } catch (_: Throwable) {
       null

@@ -1376,6 +1376,7 @@ object BackgroundTextureWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_background_texture_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Style fallback / empty preview views with active palette colors
     renderHexagonifyShapeBitmap(

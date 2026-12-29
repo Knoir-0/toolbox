@@ -829,8 +829,14 @@ object TodoListWidgets {
         0.5f,
       )
     )
-    views.setInt(R.id.widget_todo_item_bg, "setColorFilter", palette.itemCardArgb)
-    views.setInt(R.id.widget_todo_item_border, "setColorFilter", cardBorderArgb)
+    ToolboxWidgetKit.applyWidgetInnerCardBackground(
+      views = views,
+      fillViewId = R.id.widget_todo_item_bg,
+      borderViewId = R.id.widget_todo_item_border,
+      hexagonIconButtons = palette.hexagonIconButtons,
+      fillArgb = palette.itemCardArgb,
+      borderArgb = cardBorderArgb,
+    )
 
     views.setTextViewText(R.id.widget_todo_item_title, task.title)
     views.setTextColor(R.id.widget_todo_item_title, palette.onSurfaceArgb)
@@ -934,6 +940,7 @@ object TodoListWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_todo_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Header styling
     views.setImageViewResource(R.id.widget_todo_header_badge_bg, palette.iconButtonBackgroundRes)

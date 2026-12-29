@@ -4606,4 +4606,41 @@ class MusicPlayerEngineTest {
       MusicPlayerEngine.resetPlaybackSession()
     }
   }
+
+  @Test
+  fun rescanLibraryPicksUpAddedAndRemovedAudioFiles() {
+    val tempDir = Files.createTempDirectory("toolbox_music_rescan_test").toFile()
+    val firstFile = File(tempDir, "01_first_track.mp3").apply { writeBytes(byteArrayOf(0x49, 0x44, 0x33)) }
+    val session = MusicPlaybackSession(
+      context = null,
+      initialDirectory = tempDir,
+      initialGrantedFolderPaths = setOf(MusicPlayerEngine.DEFAULT_MUSIC_SCOPED_FOLDER.folderPath),
+    )
+    try {
+      assertEquals(0, session.libraryRescanGeneration)
+      assertFalse(session.isRescanningLibrary)
+      assertEquals(1, session.allTracks.size)
+      assertTrue(session.allTracks.any { it.file?.name == firstFile.name })
+
+      // Add a new audio file and rescan
+      val secondFile = File(tempDir, "02_second_track.mp3").apply { writeBytes(byteArrayOf(0x49, 0x44, 0x33, 0x01)) }
+      session.rescanLibrary()
+      assertEquals(1, session.libraryRescanGeneration)
+      assertFalse(session.isRescanningLibrary)
+      assertEquals(2, session.allTracks.size)
+      assertTrue(session.allTracks.any { it.file?.name == secondFile.name })
+
+      // Remove the first audio file and rescan
+      assertTrue(firstFile.delete())
+      session.rescanLibrary()
+      assertEquals(2, session.libraryRescanGeneration)
+      assertFalse(session.isRescanningLibrary)
+      assertEquals(1, session.allTracks.size)
+      assertEquals(secondFile.name, session.allTracks.single().file?.name)
+    } finally {
+      session.release()
+      MusicPlayerEngine.resetPlaybackSession()
+      tempDir.deleteRecursively()
+    }
+  }
 }

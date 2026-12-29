@@ -1237,6 +1237,7 @@ internal fun EmptyMusicState(message: String) {
   Box(
     modifier = Modifier
       .fillMaxSize()
+      .verticalScroll(rememberScrollState())
       .padding(24.dp),
     contentAlignment = Alignment.Center,
   ) {

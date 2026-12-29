@@ -90,7 +90,7 @@ class BackgroundTaskHandle internal constructor(
 
 /**
  * Coordinates all heavy, long-running background processes across Toolbox (Gallery smart indexing,
- * Music library & lyrics indexing, Whisper transcription, File Converter, Video/Audio export, and
+ * Music library indexing, Whisper transcription, File Converter, Video/Audio export, and
  * Archive compression/extraction).
  *
  * When notification permission is granted, keeps [BackgroundProcessForegroundService] active with
@@ -544,7 +544,7 @@ object BackgroundProcessManager {
 /**
  * Foreground service (`foregroundServiceType="dataSync"`) that keeps Toolbox's process alive in
  * the background with an ongoing progress notification while heavy tasks (gallery indexing, music
- * library/lyrics indexing, file conversions, media exports, archive operations) are running.
+ * library indexing, file conversions, media exports, archive operations) are running.
  */
 class BackgroundProcessForegroundService : Service() {
 

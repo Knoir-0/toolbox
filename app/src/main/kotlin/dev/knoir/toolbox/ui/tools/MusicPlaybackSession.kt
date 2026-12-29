@@ -2044,6 +2044,14 @@ class MusicPlaybackSession(
   var isLoadingLibrary by mutableStateOf(false)
     internal set
 
+  var isRescanningLibrary by mutableStateOf(false)
+    internal set
+
+  var libraryRescanGeneration by mutableIntStateOf(0)
+    internal set
+
+  private var activeLibraryScanToken: Int = 0
+
   // Existing Sidecar Lyrics Cache & On-Demand Whisper Generation State
   var trackLyricsMap by mutableStateOf<Map<String, MusicLyricsDocument>>(emptyMap())
     internal set
@@ -2105,24 +2113,9 @@ class MusicPlaybackSession(
     isIndexingLyrics = true
     lyricsIndexJob = scope.launch {
       try {
-        val indexed = if (appContext != null && localTracks.size >= 15) {
-          BackgroundProcessManager.runTask(
-            context = appContext,
-            taskId = "music_lyrics_indexing",
-            tool = Tool.MUSIC,
-            title = "Indexing song lyrics",
-            detail = "Scanning ${localTracks.size} tracks...",
-            onCancel = { lyricsIndexJob?.cancel() },
-          ) {
-            MusicPlayerEngine.indexTrackLyricsInBackground(
-              tracks = localTracks,
-            )
-          }
-        } else {
-          MusicPlayerEngine.indexTrackLyricsInBackground(
-            tracks = localTracks,
-          )
-        }
+        val indexed = MusicPlayerEngine.indexTrackLyricsInBackground(
+          tracks = localTracks,
+        )
         if (!isReleased) {
           Snapshot.withMutableSnapshot {
             if (indexed.isNotEmpty() || trackLyricsMap.isNotEmpty()) {
@@ -2281,7 +2274,20 @@ class MusicPlaybackSession(
     }
   }
 
-  private fun reloadLibraryTracksForGrantedFolders() {
+  /**
+   * Triggers a library rescan of granted music folders and custom folders to pick up
+   * newly added, modified, or removed audio files.
+   */
+  fun rescanLibrary() {
+    if (isInspection || !isMusicFolderGranted) return
+    libraryRescanGeneration += 1
+    if (appContext != null) {
+      hasFullFilesPermission = MusicPlayerEngine.hasFullFilesPermission(appContext)
+    }
+    reloadLibraryTracksForGrantedFolders(isUserRescan = true)
+  }
+
+  private fun reloadLibraryTracksForGrantedFolders(isUserRescan: Boolean = false) {
     if (!isMusicFolderGranted) return
     val includeSamples = prefs?.getBoolean(PREF_KEY_MUSIC_INCLUDE_SAMPLES, false) ?: false
     val additionalDirs = resolveAdditionalCustomFolderDirectories()
@@ -2313,7 +2319,7 @@ class MusicPlaybackSession(
       applyLoadedLibraryTracks(loaded)
       startBackgroundLyricsIndexing(loaded)
     } else {
-      startAsyncLibraryLoadAndArtworkPrefetch()
+      startAsyncLibraryLoadAndArtworkPrefetch(isUserRescan = isUserRescan)
     }
   }
 
@@ -2458,10 +2464,14 @@ class MusicPlaybackSession(
     }
   }
 
-  private fun startAsyncLibraryLoadAndArtworkPrefetch() {
+  private fun startAsyncLibraryLoadAndArtworkPrefetch(isUserRescan: Boolean = false) {
     if (isInspection || appContext == null || !isMusicFolderGranted) return
     val fullFilesGranted = MusicPlayerEngine.hasFullFilesPermission(appContext)
     hasFullFilesPermission = fullFilesGranted
+    val scanToken = ++activeLibraryScanToken
+    if (isUserRescan) {
+      isRescanningLibrary = true
+    }
     libraryLoadJob?.cancel()
     libraryLoadJob = scope.launch {
       BackgroundProcessManager.runTask(
@@ -2515,7 +2525,12 @@ class MusicPlaybackSession(
             applyLoadedLibraryTracks(loaded, fullComputed)
           } finally {
             isLoadingLibrary = false
+            if (activeLibraryScanToken == scanToken) {
+              isRescanningLibrary = false
+            }
           }
+        } else if (activeLibraryScanToken == scanToken) {
+          isRescanningLibrary = false
         }
         val tracksToPrefetch = allTracks
         if (tracksToPrefetch.isNotEmpty()) {

@@ -202,6 +202,7 @@ object CameraWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_camera_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     val pillWidthPx = ((bgWidthPx - (20f * density * scaleFactor)) / 4f).roundToInt().coerceAtLeast(64)
     val pillHeightPx = (bgHeightPx - (12f * density * scaleFactor)).roundToInt().coerceAtLeast(52)

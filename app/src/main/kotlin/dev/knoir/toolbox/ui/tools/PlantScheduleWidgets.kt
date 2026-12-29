@@ -300,6 +300,7 @@ object PlantScheduleWidgets {
     heightPx: Int = 200,
     cornerRadiusPx: Float = 24f,
     borderWidthPx: Float = 2f,
+    octagonShape: Boolean = false,
   ): Bitmap? {
     val safeW = widthPx.coerceIn(80, 900)
     val safeH = heightPx.coerceIn(60, 900)
@@ -315,17 +316,36 @@ object PlantScheduleWidgets {
         style = Paint.Style.FILL
         color = fillArgb
       }
-      canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
-
-      if (borderWidthPx > 0f) {
-        val inset = max(borderWidthPx, 1f)
-        val borderRect = RectF(inset, inset, w - inset, h - inset)
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          style = Paint.Style.STROKE
-          strokeWidth = borderWidthPx
-          color = borderArgb
+      if (octagonShape) {
+        val chamfer = ToolboxWidgetKit.computeOctagonChamferPx(w, h, radius)
+        canvas.drawPath(ToolboxWidgetKit.buildOctagonRectPath(0f, 0f, w, h, chamfer), fillPaint)
+        if (borderWidthPx > 0f) {
+          val inset = max(borderWidthPx, 1f)
+          val insetChamfer = (chamfer - inset * 0.58578644f).coerceIn(0f, min(w - inset * 2f, h - inset * 2f) * 0.5f)
+          val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = borderWidthPx
+            strokeJoin = Paint.Join.MITER
+            color = borderArgb
+          }
+          canvas.drawPath(
+            ToolboxWidgetKit.buildOctagonRectPath(inset, inset, w - inset, h - inset, insetChamfer),
+            borderPaint,
+          )
         }
-        canvas.drawRoundRect(borderRect, max(0f, radius - inset * 0.5f), max(0f, radius - inset * 0.5f), borderPaint)
+      } else {
+        canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
+
+        if (borderWidthPx > 0f) {
+          val inset = max(borderWidthPx, 1f)
+          val borderRect = RectF(inset, inset, w - inset, h - inset)
+          val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = borderWidthPx
+            color = borderArgb
+          }
+          canvas.drawRoundRect(borderRect, max(0f, radius - inset * 0.5f), max(0f, radius - inset * 0.5f), borderPaint)
+        }
       }
       bitmap
     } catch (_: Throwable) {
@@ -549,6 +569,7 @@ object PlantScheduleWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_plant_schedule_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Header badge & title
     views.setImageViewResource(R.id.widget_plant_schedule_header_badge_bg, state.iconButtonBackgroundRes)
@@ -581,6 +602,7 @@ object PlantScheduleWidgets {
       heightPx = colHeightPx,
       cornerRadiusPx = colCornerPx,
       borderWidthPx = colBorderPx,
+      octagonShape = palette.hexagonIconButtons,
     )?.let { bmp ->
       views.setImageViewBitmap(R.id.widget_plant_schedule_planting_bg, bmp)
     }
@@ -594,6 +616,7 @@ object PlantScheduleWidgets {
       heightPx = colHeightPx,
       cornerRadiusPx = colCornerPx,
       borderWidthPx = colBorderPx,
+      octagonShape = palette.hexagonIconButtons,
     )?.let { bmp ->
       views.setImageViewBitmap(R.id.widget_plant_schedule_harvest_bg, bmp)
     }

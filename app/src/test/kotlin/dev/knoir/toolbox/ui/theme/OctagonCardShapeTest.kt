@@ -80,4 +80,23 @@ class OctagonCardShapeTest {
       resolveCardShape(androidx.compose.foundation.shape.CircleShape, hexagonEnabled = true),
     )
   }
+
+  @Test
+  fun widgetOctagonChamfer_matchesRegularOctagonCapAndRequestedRadius() {
+    assertEquals(
+      32f,
+      dev.knoir.toolbox.ui.tools.ToolboxWidgetKit.computeOctagonChamferPx(400f, 200f, 32f),
+      0.01f,
+    )
+    assertEquals(
+      100f * dev.knoir.toolbox.ui.tools.ToolboxWidgetKit.OCTAGON_MAX_CHAMFER_RATIO,
+      dev.knoir.toolbox.ui.tools.ToolboxWidgetKit.computeOctagonChamferPx(400f, 100f, 48f),
+      0.01f,
+    )
+    assertEquals(
+      0f,
+      dev.knoir.toolbox.ui.tools.ToolboxWidgetKit.computeOctagonChamferPx(400f, 100f, -10f),
+      0.01f,
+    )
+  }
 }

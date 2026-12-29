@@ -142,6 +142,16 @@ class MusicPlayerScreenTest {
     composeTestRule.onNodeWithText("Aurora Synth").assertIsDisplayed()
     composeTestRule.onNodeWithTag("artist_more_Aurora Synth").assertIsDisplayed()
 
+    // Pull down to refresh on non-Home tab (Artists) -> triggers library rescan without refreshing Home mixes
+    val homeGenBeforeArtistsPull = session.homeRefreshGeneration
+    val rescanGenBeforeArtistsPull = session.libraryRescanGeneration
+    composeTestRule.onNodeWithTag("artists_pull_to_refresh").performTouchInput {
+      swipeDown(startY = top + 60f, endY = bottom - 60f)
+    }
+    composeTestRule.waitForIdle()
+    assertTrue(session.libraryRescanGeneration > rescanGenBeforeArtistsPull)
+    assertEquals(homeGenBeforeArtistsPull, session.homeRefreshGeneration)
+
     // Cycle toolbar view button: List -> 2-column Card
     composeTestRule.onNodeWithTag("music_view_mode_toggle").performClick()
     composeTestRule.waitForIdle()

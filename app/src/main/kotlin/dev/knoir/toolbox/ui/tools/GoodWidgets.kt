@@ -203,6 +203,7 @@ object GoodWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_good_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Left: Good positive message
     views.setTextViewText(R.id.widget_good_message_text, state.currentMessage)

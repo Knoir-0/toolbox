@@ -251,6 +251,7 @@ object StarsWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_stars_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Left sign glyph badge (circle or hexagon when Hexagonify is enabled)
     views.setImageViewResource(R.id.widget_stars_sign_badge_bg, state.iconButtonBackgroundRes)

@@ -360,8 +360,14 @@ object RecipeBookWidgets {
                 0.5f
             )
         )
-        views.setInt(R.id.widget_recipe_item_bg, "setColorFilter", palette.itemCardArgb)
-        views.setInt(R.id.widget_recipe_item_border, "setColorFilter", cardBorderArgb)
+        ToolboxWidgetKit.applyWidgetInnerCardBackground(
+            views = views,
+            fillViewId = R.id.widget_recipe_item_bg,
+            borderViewId = R.id.widget_recipe_item_border,
+            hexagonIconButtons = palette.hexagonIconButtons,
+            fillArgb = palette.itemCardArgb,
+            borderArgb = cardBorderArgb
+        )
 
         // Category icon badge (primaryContainer when favorited, secondaryContainer when from recipe book)
         views.setImageViewResource(R.id.widget_recipe_item_badge_bg, palette.iconButtonBackgroundRes)
@@ -568,6 +574,7 @@ object RecipeBookWidgets {
         )?.let { bgBmp ->
             views.setImageViewBitmap(R.id.widget_recipe_suggestions_background, bgBmp)
         }
+        ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
         // Header badge, meal icon, title & subtitle
         views.setImageViewResource(

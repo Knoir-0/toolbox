@@ -819,8 +819,14 @@ object NotesWidgets {
   ) {
     val cardFillArgb = resolveNoteCardArgb(note.color, palette)
     val cardBorderArgb = resolveNoteCardBorderArgb(note.color, palette)
-    views.setInt(bgId, "setColorFilter", cardFillArgb)
-    views.setInt(borderId, "setColorFilter", cardBorderArgb)
+    ToolboxWidgetKit.applyWidgetInnerCardBackground(
+      views = views,
+      fillViewId = bgId,
+      borderViewId = borderId,
+      hexagonIconButtons = palette.hexagonIconButtons,
+      fillArgb = cardFillArgb,
+      borderArgb = cardBorderArgb,
+    )
 
     val title = buildNoteItemTitle(note)
     views.setTextViewText(titleId, title)
@@ -912,6 +918,7 @@ object NotesWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_notes_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     val headerIconRes = when (config.effectiveFilterMode) {
       NotesWidgetFilterMode.ALL -> R.drawable.ic_notes_widget_note

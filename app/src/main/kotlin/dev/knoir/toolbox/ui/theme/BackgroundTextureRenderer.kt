@@ -1391,6 +1391,7 @@ fun drawWidgetBackgroundTextureOverlay(
   secondaryColor: Color,
   onSurfaceColor: Color,
   isDarkTheme: Boolean = true,
+  octagonShape: Boolean = false,
 ) {
   if (texture == BackgroundTexture.NONE) return
   val w = bitmap.width.toFloat()
@@ -1406,16 +1407,21 @@ fun drawWidgetBackgroundTextureOverlay(
       canvas = composeCanvas,
       size = Size(w, h),
     ) {
-      val clipPath = Path().apply {
-        addRoundRect(
-          RoundRect(
-            left = 0f,
-            top = 0f,
-            right = w,
-            bottom = h,
-            cornerRadius = CornerRadius(safeRadius, safeRadius),
+      val clipPath = if (octagonShape) {
+        val chamfer = min(safeRadius, min(w, h) * 0.29289322f)
+        createOctagonCardPath(Size(w, h), chamfer)
+      } else {
+        Path().apply {
+          addRoundRect(
+            RoundRect(
+              left = 0f,
+              top = 0f,
+              right = w,
+              bottom = h,
+              cornerRadius = CornerRadius(safeRadius, safeRadius),
+            )
           )
-        )
+        }
       }
       clipPath(clipPath) {
         drawBackgroundTexture(

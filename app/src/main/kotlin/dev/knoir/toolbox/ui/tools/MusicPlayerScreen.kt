@@ -52,6 +52,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -1841,6 +1842,11 @@ fun MusicPlayerScreen(
         if (customIdx >= 0) tabOrder.size + customIdx else tabOrder.indexOf(selectedTab)
       }
 
+      val triggerLibraryRescan: () -> Unit = {
+        session.rescanLibrary()
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      }
+
       // 3. Main Content Area (Scoped Storage Locked/Permission View, Drill-down, or Horizontally Paginated Library Tabs & Custom Folders)
       Box(
         modifier = Modifier
@@ -1881,120 +1887,144 @@ fun MusicPlayerScreen(
           }
 
           activeAlbum != null -> {
-            AlbumDetailContent(
-              album = activeAlbum,
-              viewMode = viewMode,
-              cardsPerRow = cardsPerRow,
-              currentTrackId = currentTrack?.id,
-              isPlaying = isPlaying,
-              favoriteIds = favoriteIds,
-              isAlbumFavorite = MusicPlayerEngine.isAlbumFavorite(activeAlbum, favoriteAlbums),
-              sectionFocusVersion = sectionFocusVersion,
-              onPlayAlbum = { shuffle ->
-                if (activeAlbum.tracks.isNotEmpty()) {
-                  if (shuffle) {
-                    playShuffledContext(activeAlbum.tracks)
-                  } else {
-                    playTrackInContext(activeAlbum.tracks.first(), activeAlbum.tracks)
+            MusicLibraryRescanPullToRefreshBox(
+              isRefreshing = session.isRescanningLibrary,
+              onRescan = triggerLibraryRescan,
+              testTag = "album_detail_pull_to_refresh",
+            ) {
+              AlbumDetailContent(
+                album = activeAlbum,
+                viewMode = viewMode,
+                cardsPerRow = cardsPerRow,
+                currentTrackId = currentTrack?.id,
+                isPlaying = isPlaying,
+                favoriteIds = favoriteIds,
+                isAlbumFavorite = MusicPlayerEngine.isAlbumFavorite(activeAlbum, favoriteAlbums),
+                sectionFocusVersion = sectionFocusVersion,
+                onPlayAlbum = { shuffle ->
+                  if (activeAlbum.tracks.isNotEmpty()) {
+                    if (shuffle) {
+                      playShuffledContext(activeAlbum.tracks)
+                    } else {
+                      playTrackInContext(activeAlbum.tracks.first(), activeAlbum.tracks)
+                    }
                   }
-                }
-              },
-              onSelectTrack = { track ->
-                playTrackInContext(track, activeAlbum.tracks)
-              },
-              onToggleFavorite = { toggleFavorite(it.id) },
-              onToggleFavoriteAlbum = { toggleFavoriteAlbum(activeAlbum) },
-            )
+                },
+                onSelectTrack = { track ->
+                  playTrackInContext(track, activeAlbum.tracks)
+                },
+                onToggleFavorite = { toggleFavorite(it.id) },
+                onToggleFavoriteAlbum = { toggleFavoriteAlbum(activeAlbum) },
+              )
+            }
           }
 
           activeArtist != null -> {
-            ArtistDetailContent(
-              artist = activeArtist,
-              viewMode = viewMode,
-              cardsPerRow = cardsPerRow,
-              currentTrack = currentTrack,
-              currentTrackId = currentTrack?.id,
-              isPlaying = isPlaying,
-              favoriteIds = favoriteIds,
-              isArtistFavorite = MusicPlayerEngine.isArtistFavorite(activeArtist, favoriteArtists),
-              sectionFocusVersion = sectionFocusVersion,
-              onPlayArtist = { shuffle ->
-                if (activeArtist.tracks.isNotEmpty()) {
-                  if (shuffle) {
-                    playShuffledContext(activeArtist.tracks)
-                  } else {
-                    playTrackInContext(activeArtist.tracks.first(), activeArtist.tracks)
+            MusicLibraryRescanPullToRefreshBox(
+              isRefreshing = session.isRescanningLibrary,
+              onRescan = triggerLibraryRescan,
+              testTag = "artist_detail_pull_to_refresh",
+            ) {
+              ArtistDetailContent(
+                artist = activeArtist,
+                viewMode = viewMode,
+                cardsPerRow = cardsPerRow,
+                currentTrack = currentTrack,
+                currentTrackId = currentTrack?.id,
+                isPlaying = isPlaying,
+                favoriteIds = favoriteIds,
+                isArtistFavorite = MusicPlayerEngine.isArtistFavorite(activeArtist, favoriteArtists),
+                sectionFocusVersion = sectionFocusVersion,
+                onPlayArtist = { shuffle ->
+                  if (activeArtist.tracks.isNotEmpty()) {
+                    if (shuffle) {
+                      playShuffledContext(activeArtist.tracks)
+                    } else {
+                      playTrackInContext(activeArtist.tracks.first(), activeArtist.tracks)
+                    }
                   }
-                }
-              },
-              onOpenAlbum = { album ->
-                selectedAlbumKey = "${album.name}|${album.artist}"
-                sectionFocusVersion++
-              },
-              onSelectTrack = { track ->
-                playTrackInContext(track, activeArtist.tracks)
-              },
-              onToggleFavorite = { toggleFavorite(it.id) },
-              onToggleFavoriteArtist = { toggleFavoriteArtist(activeArtist.name) },
-            )
+                },
+                onOpenAlbum = { album ->
+                  selectedAlbumKey = "${album.name}|${album.artist}"
+                  sectionFocusVersion++
+                },
+                onSelectTrack = { track ->
+                  playTrackInContext(track, activeArtist.tracks)
+                },
+                onToggleFavorite = { toggleFavorite(it.id) },
+                onToggleFavoriteArtist = { toggleFavoriteArtist(activeArtist.name) },
+              )
+            }
           }
 
           activeGenre != null -> {
-            GenreDetailContent(
-              genre = activeGenre,
-              viewMode = viewMode,
-              cardsPerRow = cardsPerRow,
-              currentTrackId = currentTrack?.id,
-              isPlaying = isPlaying,
-              favoriteIds = favoriteIds,
-              isGenreFavorite = MusicPlayerEngine.isGenreFavorite(activeGenre, favoriteGenres),
-              sectionFocusVersion = sectionFocusVersion,
-              onPlayGenre = { shuffle ->
-                if (activeGenre.tracks.isNotEmpty()) {
-                  if (shuffle) {
-                    playShuffledContext(activeGenre.tracks)
-                  } else {
-                    playTrackInContext(activeGenre.tracks.first(), activeGenre.tracks)
+            MusicLibraryRescanPullToRefreshBox(
+              isRefreshing = session.isRescanningLibrary,
+              onRescan = triggerLibraryRescan,
+              testTag = "genre_detail_pull_to_refresh",
+            ) {
+              GenreDetailContent(
+                genre = activeGenre,
+                viewMode = viewMode,
+                cardsPerRow = cardsPerRow,
+                currentTrackId = currentTrack?.id,
+                isPlaying = isPlaying,
+                favoriteIds = favoriteIds,
+                isGenreFavorite = MusicPlayerEngine.isGenreFavorite(activeGenre, favoriteGenres),
+                sectionFocusVersion = sectionFocusVersion,
+                onPlayGenre = { shuffle ->
+                  if (activeGenre.tracks.isNotEmpty()) {
+                    if (shuffle) {
+                      playShuffledContext(activeGenre.tracks)
+                    } else {
+                      playTrackInContext(activeGenre.tracks.first(), activeGenre.tracks)
+                    }
                   }
-                }
-              },
-              onSelectTrack = { track ->
-                playTrackInContext(track, activeGenre.tracks)
-              },
-              onToggleFavorite = { toggleFavorite(it.id) },
-              onToggleFavoriteGenre = { toggleFavoriteGenre(activeGenre.name) },
-            )
+                },
+                onSelectTrack = { track ->
+                  playTrackInContext(track, activeGenre.tracks)
+                },
+                onToggleFavorite = { toggleFavorite(it.id) },
+                onToggleFavoriteGenre = { toggleFavoriteGenre(activeGenre.name) },
+              )
+            }
           }
 
           activePlaylist != null -> {
-            PlaylistDetailContent(
-              playlist = activePlaylist,
-              viewMode = viewMode,
-              cardsPerRow = cardsPerRow,
-              currentTrackId = currentTrack?.id,
-              isPlaying = isPlaying,
-              favoriteIds = favoriteIds,
-              playStats = viewPlayStats,
-              sectionFocusVersion = sectionFocusVersion,
-              onPlayPlaylist = { shuffle ->
-                if (activePlaylist.tracks.isNotEmpty()) {
-                  if (shuffle) {
-                    playShuffledContext(activePlaylist.tracks)
-                  } else {
-                    playTrackInContext(activePlaylist.tracks.first(), activePlaylist.tracks)
+            MusicLibraryRescanPullToRefreshBox(
+              isRefreshing = session.isRescanningLibrary,
+              onRescan = triggerLibraryRescan,
+              testTag = "playlist_detail_pull_to_refresh",
+            ) {
+              PlaylistDetailContent(
+                playlist = activePlaylist,
+                viewMode = viewMode,
+                cardsPerRow = cardsPerRow,
+                currentTrackId = currentTrack?.id,
+                isPlaying = isPlaying,
+                favoriteIds = favoriteIds,
+                playStats = viewPlayStats,
+                sectionFocusVersion = sectionFocusVersion,
+                onPlayPlaylist = { shuffle ->
+                  if (activePlaylist.tracks.isNotEmpty()) {
+                    if (shuffle) {
+                      playShuffledContext(activePlaylist.tracks)
+                    } else {
+                      playTrackInContext(activePlaylist.tracks.first(), activePlaylist.tracks)
+                    }
                   }
-                }
-              },
-              onDeletePlaylist = {
-                if (!activePlaylist.isBuiltIn && !activePlaylist.isGeneratedHomeMix && !MusicPlayerEngine.isProtectedPlaylistId(activePlaylist.id)) {
-                  playlistForDeleteDialog = activePlaylist
-                }
-              },
-              onSelectTrack = { track ->
-                playTrackInContext(track, activePlaylist.tracks)
-              },
-              onToggleFavorite = { toggleFavorite(it.id) },
-            )
+                },
+                onDeletePlaylist = {
+                  if (!activePlaylist.isBuiltIn && !activePlaylist.isGeneratedHomeMix && !MusicPlayerEngine.isProtectedPlaylistId(activePlaylist.id)) {
+                    playlistForDeleteDialog = activePlaylist
+                  }
+                },
+                onSelectTrack = { track ->
+                  playTrackInContext(track, activePlaylist.tracks)
+                },
+                onToggleFavorite = { toggleFavorite(it.id) },
+              )
+            }
           }
 
           else -> {
@@ -2047,35 +2077,41 @@ fun MusicPlayerScreen(
                 val groupedCustomTracks = remember(pageFolderTracks, groupOption) {
                   MusicPlayerEngine.groupTracks(pageFolderTracks, groupOption).flatMap { it.tracks }
                 }
-                SongsTabContent(
-                  tracks = pageFolderTracks,
-                  groupOption = groupOption,
-                  viewMode = viewMode,
-                  cardsPerRow = cardsPerRow,
-                  currentTrackId = currentTrack?.id,
-                  isPlaying = isPlaying,
-                  favoriteIds = favoriteIds,
-                  showFavoritesOnly = showFavoriteSongsOnly,
-                  sectionFocusVersion = sectionFocusVersion,
-                  onToggleFavoritesOnly = {
-                    showFavoriteSongsOnly = !showFavoriteSongsOnly
-                    sectionFocusVersion++
-                  },
-                  onPlayAll = {
-                    if (groupedCustomTracks.isNotEmpty()) {
-                      playTrackInContext(groupedCustomTracks.first(), groupedCustomTracks)
-                    }
-                  },
-                  onShuffleAll = {
-                    if (groupedCustomTracks.isNotEmpty()) {
-                      playShuffledContext(groupedCustomTracks)
-                    }
-                  },
-                  onSelectTrack = { track ->
-                    playTrackInContext(track, groupedCustomTracks)
-                  },
-                  onToggleFavorite = { toggleFavorite(it.id) },
-                )
+                MusicLibraryRescanPullToRefreshBox(
+                  isRefreshing = session.isRescanningLibrary,
+                  onRescan = triggerLibraryRescan,
+                  testTag = "folder_pull_to_refresh",
+                ) {
+                  SongsTabContent(
+                    tracks = pageFolderTracks,
+                    groupOption = groupOption,
+                    viewMode = viewMode,
+                    cardsPerRow = cardsPerRow,
+                    currentTrackId = currentTrack?.id,
+                    isPlaying = isPlaying,
+                    favoriteIds = favoriteIds,
+                    showFavoritesOnly = showFavoriteSongsOnly,
+                    sectionFocusVersion = sectionFocusVersion,
+                    onToggleFavoritesOnly = {
+                      showFavoriteSongsOnly = !showFavoriteSongsOnly
+                      sectionFocusVersion++
+                    },
+                    onPlayAll = {
+                      if (groupedCustomTracks.isNotEmpty()) {
+                        playTrackInContext(groupedCustomTracks.first(), groupedCustomTracks)
+                      }
+                    },
+                    onShuffleAll = {
+                      if (groupedCustomTracks.isNotEmpty()) {
+                        playShuffledContext(groupedCustomTracks)
+                      }
+                    },
+                    onSelectTrack = { track ->
+                      playTrackInContext(track, groupedCustomTracks)
+                    },
+                    onToggleFavorite = { toggleFavorite(it.id) },
+                  )
+                }
               } else {
                 when (tabOrder[pagePillIndex]) {
               MusicLibraryTab.HOME -> {
@@ -2134,242 +2170,272 @@ fun MusicPlayerScreen(
               }
 
               MusicLibraryTab.ARTISTS -> {
-                ArtistsTabContent(
-                  artists = allArtists,
-                  viewMode = viewMode,
-                  cardsPerRow = cardsPerRow,
-                  currentTrack = currentTrack,
-                  currentArtistName = currentTrack?.artist,
-                  isPlaying = isPlaying,
-                  favoriteArtists = favoriteArtists,
-                  showFavoritesOnly = showFavoriteArtistsOnly,
-                  sectionFocusVersion = sectionFocusVersion,
-                  onToggleFavoritesOnly = {
-                    showFavoriteArtistsOnly = !showFavoriteArtistsOnly
-                    sectionFocusVersion++
-                  },
-                  onPlayAll = {
-                    val tracks = allArtists.flatMap { it.tracks }.ifEmpty {
-                      if (showFavoriteArtistsOnly) emptyList() else sortedTracks
-                    }
-                    if (tracks.isNotEmpty()) {
-                      playTrackInContext(tracks.first(), tracks)
-                    }
-                  },
-                  onShuffleAll = {
-                    if (allArtists.isNotEmpty()) {
-                      val candidates = if (allArtists.size > 1 && currentTrack != null) {
-                        allArtists.filter { !it.name.equals(currentTrack.artist, ignoreCase = true) }.ifEmpty { allArtists }
-                      } else {
-                        allArtists
+                MusicLibraryRescanPullToRefreshBox(
+                  isRefreshing = session.isRescanningLibrary,
+                  onRescan = triggerLibraryRescan,
+                  testTag = "artists_pull_to_refresh",
+                ) {
+                  ArtistsTabContent(
+                    artists = allArtists,
+                    viewMode = viewMode,
+                    cardsPerRow = cardsPerRow,
+                    currentTrack = currentTrack,
+                    currentArtistName = currentTrack?.artist,
+                    isPlaying = isPlaying,
+                    favoriteArtists = favoriteArtists,
+                    showFavoritesOnly = showFavoriteArtistsOnly,
+                    sectionFocusVersion = sectionFocusVersion,
+                    onToggleFavoritesOnly = {
+                      showFavoriteArtistsOnly = !showFavoriteArtistsOnly
+                      sectionFocusVersion++
+                    },
+                    onPlayAll = {
+                      val tracks = allArtists.flatMap { it.tracks }.ifEmpty {
+                        if (showFavoriteArtistsOnly) emptyList() else sortedTracks
                       }
-                      val randomArtist = candidates.random()
-                      if (randomArtist.tracks.isNotEmpty()) {
-                        playTrackInContext(randomArtist.tracks.first(), randomArtist.tracks)
+                      if (tracks.isNotEmpty()) {
+                        playTrackInContext(tracks.first(), tracks)
                       }
-                    }
-                  },
-                  onSelectArtist = { artist ->
-                    selectedArtistName = artist.name
-                    sectionFocusVersion++
-                  },
-                  onPlayArtist = { artist ->
-                    if (artist.tracks.isNotEmpty()) {
-                      playTrackInContext(artist.tracks.first(), artist.tracks)
-                    }
-                  },
-                  onToggleFavoriteArtist = { artist ->
-                    toggleFavoriteArtist(artist.name)
-                  },
-                )
+                    },
+                    onShuffleAll = {
+                      if (allArtists.isNotEmpty()) {
+                        val candidates = if (allArtists.size > 1 && currentTrack != null) {
+                          allArtists.filter { !it.name.equals(currentTrack.artist, ignoreCase = true) }.ifEmpty { allArtists }
+                        } else {
+                          allArtists
+                        }
+                        val randomArtist = candidates.random()
+                        if (randomArtist.tracks.isNotEmpty()) {
+                          playTrackInContext(randomArtist.tracks.first(), randomArtist.tracks)
+                        }
+                      }
+                    },
+                    onSelectArtist = { artist ->
+                      selectedArtistName = artist.name
+                      sectionFocusVersion++
+                    },
+                    onPlayArtist = { artist ->
+                      if (artist.tracks.isNotEmpty()) {
+                        playTrackInContext(artist.tracks.first(), artist.tracks)
+                      }
+                    },
+                    onToggleFavoriteArtist = { artist ->
+                      toggleFavoriteArtist(artist.name)
+                    },
+                  )
+                }
               }
 
               MusicLibraryTab.ALBUMS -> {
                 val groupedAlbumsList = remember(allAlbums, groupOption) {
                   MusicPlayerEngine.groupAlbums(allAlbums, groupOption).flatMap { it.albums }
                 }
-                AlbumsTabContent(
-                  albums = allAlbums,
-                  groupOption = groupOption,
-                  viewMode = viewMode,
-                  cardsPerRow = cardsPerRow,
-                  currentTrack = currentTrack,
-                  currentAlbumName = currentTrack?.album,
-                  isPlaying = isPlaying,
-                  favoriteAlbums = favoriteAlbums,
-                  showFavoritesOnly = showFavoriteAlbumsOnly,
-                  sectionFocusVersion = sectionFocusVersion,
-                  onToggleFavoritesOnly = {
-                    showFavoriteAlbumsOnly = !showFavoriteAlbumsOnly
-                    sectionFocusVersion++
-                  },
-                  onPlayAll = {
-                    val tracks = groupedAlbumsList.flatMap { it.tracks }.ifEmpty {
-                      if (showFavoriteAlbumsOnly) emptyList() else sortedTracks
-                    }
-                    if (tracks.isNotEmpty()) {
-                      playTrackInContext(tracks.first(), tracks)
-                    }
-                  },
-                  onShuffleAll = {
-                    if (groupedAlbumsList.isNotEmpty()) {
-                      val candidates = if (groupedAlbumsList.size > 1 && currentTrack != null) {
-                        groupedAlbumsList.filter { !it.name.equals(currentTrack.album, ignoreCase = true) }.ifEmpty { groupedAlbumsList }
-                      } else {
-                        groupedAlbumsList
+                MusicLibraryRescanPullToRefreshBox(
+                  isRefreshing = session.isRescanningLibrary,
+                  onRescan = triggerLibraryRescan,
+                  testTag = "albums_pull_to_refresh",
+                ) {
+                  AlbumsTabContent(
+                    albums = allAlbums,
+                    groupOption = groupOption,
+                    viewMode = viewMode,
+                    cardsPerRow = cardsPerRow,
+                    currentTrack = currentTrack,
+                    currentAlbumName = currentTrack?.album,
+                    isPlaying = isPlaying,
+                    favoriteAlbums = favoriteAlbums,
+                    showFavoritesOnly = showFavoriteAlbumsOnly,
+                    sectionFocusVersion = sectionFocusVersion,
+                    onToggleFavoritesOnly = {
+                      showFavoriteAlbumsOnly = !showFavoriteAlbumsOnly
+                      sectionFocusVersion++
+                    },
+                    onPlayAll = {
+                      val tracks = groupedAlbumsList.flatMap { it.tracks }.ifEmpty {
+                        if (showFavoriteAlbumsOnly) emptyList() else sortedTracks
                       }
-                      val randomAlbum = candidates.random()
-                      if (randomAlbum.tracks.isNotEmpty()) {
-                        playTrackInContext(randomAlbum.tracks.first(), randomAlbum.tracks)
+                      if (tracks.isNotEmpty()) {
+                        playTrackInContext(tracks.first(), tracks)
                       }
-                    }
-                  },
-                  onSelectAlbum = { album ->
-                    selectedAlbumKey = "${album.name}|${album.artist}"
-                    sectionFocusVersion++
-                  },
-                  onPlayAlbum = { album ->
-                    if (album.tracks.isNotEmpty()) {
-                      playTrackInContext(album.tracks.first(), album.tracks)
-                    }
-                  },
-                  onToggleFavoriteAlbum = { album ->
-                    toggleFavoriteAlbum(album)
-                  },
-                )
+                    },
+                    onShuffleAll = {
+                      if (groupedAlbumsList.isNotEmpty()) {
+                        val candidates = if (groupedAlbumsList.size > 1 && currentTrack != null) {
+                          groupedAlbumsList.filter { !it.name.equals(currentTrack.album, ignoreCase = true) }.ifEmpty { groupedAlbumsList }
+                        } else {
+                          groupedAlbumsList
+                        }
+                        val randomAlbum = candidates.random()
+                        if (randomAlbum.tracks.isNotEmpty()) {
+                          playTrackInContext(randomAlbum.tracks.first(), randomAlbum.tracks)
+                        }
+                      }
+                    },
+                    onSelectAlbum = { album ->
+                      selectedAlbumKey = "${album.name}|${album.artist}"
+                      sectionFocusVersion++
+                    },
+                    onPlayAlbum = { album ->
+                      if (album.tracks.isNotEmpty()) {
+                        playTrackInContext(album.tracks.first(), album.tracks)
+                      }
+                    },
+                    onToggleFavoriteAlbum = { album ->
+                      toggleFavoriteAlbum(album)
+                    },
+                  )
+                }
               }
 
               MusicLibraryTab.SONGS -> {
                 val groupedSongsTracks = remember(sortedTracks, groupOption) {
                   MusicPlayerEngine.groupTracks(sortedTracks, groupOption).flatMap { it.tracks }
                 }
-                SongsTabContent(
-                  tracks = sortedTracks,
-                  groupOption = groupOption,
-                  viewMode = viewMode,
-                  cardsPerRow = cardsPerRow,
-                  currentTrackId = currentTrack?.id,
-                  isPlaying = isPlaying,
-                  favoriteIds = favoriteIds,
-                  showFavoritesOnly = showFavoriteSongsOnly,
-                  sectionFocusVersion = sectionFocusVersion,
-                  onToggleFavoritesOnly = {
-                    showFavoriteSongsOnly = !showFavoriteSongsOnly
-                    sectionFocusVersion++
-                  },
-                  onPlayAll = {
-                    if (groupedSongsTracks.isNotEmpty()) {
-                      playTrackInContext(groupedSongsTracks.first(), groupedSongsTracks)
-                    }
-                  },
-                  onShuffleAll = {
-                    if (groupedSongsTracks.isNotEmpty()) {
-                      playShuffledContext(groupedSongsTracks)
-                    }
-                  },
-                  onSelectTrack = { track ->
-                    playTrackInContext(track, groupedSongsTracks)
-                  },
-                  onToggleFavorite = { toggleFavorite(it.id) },
-                )
+                MusicLibraryRescanPullToRefreshBox(
+                  isRefreshing = session.isRescanningLibrary,
+                  onRescan = triggerLibraryRescan,
+                  testTag = "songs_pull_to_refresh",
+                ) {
+                  SongsTabContent(
+                    tracks = sortedTracks,
+                    groupOption = groupOption,
+                    viewMode = viewMode,
+                    cardsPerRow = cardsPerRow,
+                    currentTrackId = currentTrack?.id,
+                    isPlaying = isPlaying,
+                    favoriteIds = favoriteIds,
+                    showFavoritesOnly = showFavoriteSongsOnly,
+                    sectionFocusVersion = sectionFocusVersion,
+                    onToggleFavoritesOnly = {
+                      showFavoriteSongsOnly = !showFavoriteSongsOnly
+                      sectionFocusVersion++
+                    },
+                    onPlayAll = {
+                      if (groupedSongsTracks.isNotEmpty()) {
+                        playTrackInContext(groupedSongsTracks.first(), groupedSongsTracks)
+                      }
+                    },
+                    onShuffleAll = {
+                      if (groupedSongsTracks.isNotEmpty()) {
+                        playShuffledContext(groupedSongsTracks)
+                      }
+                    },
+                    onSelectTrack = { track ->
+                      playTrackInContext(track, groupedSongsTracks)
+                    },
+                    onToggleFavorite = { toggleFavorite(it.id) },
+                  )
+                }
               }
 
               MusicLibraryTab.GENRES -> {
-                GenresTabContent(
-                  genres = allGenres,
-                  viewMode = viewMode,
-                  cardsPerRow = cardsPerRow,
-                  currentTrack = currentTrack,
-                  currentGenreName = currentTrack?.genre,
-                  isPlaying = isPlaying,
-                  favoriteGenres = favoriteGenres,
-                  showFavoritesOnly = showFavoriteGenresOnly,
-                  sectionFocusVersion = sectionFocusVersion,
-                  onToggleFavoritesOnly = {
-                    showFavoriteGenresOnly = !showFavoriteGenresOnly
-                    sectionFocusVersion++
-                  },
-                  onPlayAll = {
-                    val tracks = allGenres.flatMap { it.tracks }.ifEmpty {
-                      if (showFavoriteGenresOnly) emptyList() else sortedTracks
-                    }
-                    if (tracks.isNotEmpty()) {
-                      playTrackInContext(tracks.first(), tracks)
-                    }
-                  },
-                  onShuffleAll = {
-                    if (allGenres.isNotEmpty()) {
-                      val candidates = if (allGenres.size > 1 && currentTrack != null) {
-                        allGenres.filter { !it.name.equals(currentTrack.genre, ignoreCase = true) }.ifEmpty { allGenres }
-                      } else {
-                        allGenres
+                MusicLibraryRescanPullToRefreshBox(
+                  isRefreshing = session.isRescanningLibrary,
+                  onRescan = triggerLibraryRescan,
+                  testTag = "genres_pull_to_refresh",
+                ) {
+                  GenresTabContent(
+                    genres = allGenres,
+                    viewMode = viewMode,
+                    cardsPerRow = cardsPerRow,
+                    currentTrack = currentTrack,
+                    currentGenreName = currentTrack?.genre,
+                    isPlaying = isPlaying,
+                    favoriteGenres = favoriteGenres,
+                    showFavoritesOnly = showFavoriteGenresOnly,
+                    sectionFocusVersion = sectionFocusVersion,
+                    onToggleFavoritesOnly = {
+                      showFavoriteGenresOnly = !showFavoriteGenresOnly
+                      sectionFocusVersion++
+                    },
+                    onPlayAll = {
+                      val tracks = allGenres.flatMap { it.tracks }.ifEmpty {
+                        if (showFavoriteGenresOnly) emptyList() else sortedTracks
                       }
-                      val randomGenre = candidates.random()
-                      if (randomGenre.tracks.isNotEmpty()) {
-                        playTrackInContext(randomGenre.tracks.first(), randomGenre.tracks)
+                      if (tracks.isNotEmpty()) {
+                        playTrackInContext(tracks.first(), tracks)
                       }
-                    }
-                  },
-                  onSelectGenre = { genre ->
-                    selectedGenreName = genre.name
-                    sectionFocusVersion++
-                  },
-                  onPlayGenre = { genre ->
-                    if (genre.tracks.isNotEmpty()) {
-                      playTrackInContext(genre.tracks.first(), genre.tracks)
-                    }
-                  },
-                  onToggleFavoriteGenre = { genre ->
-                    toggleFavoriteGenre(genre.name)
-                  },
-                )
+                    },
+                    onShuffleAll = {
+                      if (allGenres.isNotEmpty()) {
+                        val candidates = if (allGenres.size > 1 && currentTrack != null) {
+                          allGenres.filter { !it.name.equals(currentTrack.genre, ignoreCase = true) }.ifEmpty { allGenres }
+                        } else {
+                          allGenres
+                        }
+                        val randomGenre = candidates.random()
+                        if (randomGenre.tracks.isNotEmpty()) {
+                          playTrackInContext(randomGenre.tracks.first(), randomGenre.tracks)
+                        }
+                      }
+                    },
+                    onSelectGenre = { genre ->
+                      selectedGenreName = genre.name
+                      sectionFocusVersion++
+                    },
+                    onPlayGenre = { genre ->
+                      if (genre.tracks.isNotEmpty()) {
+                        playTrackInContext(genre.tracks.first(), genre.tracks)
+                      }
+                    },
+                    onToggleFavoriteGenre = { genre ->
+                      toggleFavoriteGenre(genre.name)
+                    },
+                  )
+                }
               }
 
               MusicLibraryTab.PLAYLISTS -> {
-                PlaylistsTabContent(
-                  playlists = allPlaylists,
-                  pinnedPlaylistIds = pinnedPlaylistIds,
-                  viewMode = viewMode,
-                  cardsPerRow = cardsPerRow,
-                  currentTrackId = currentTrack?.id,
-                  isPlaying = isPlaying,
-                  sectionFocusVersion = sectionFocusVersion,
-                  onPlayAll = {
-                    val tracks = allPlaylists.flatMap { it.tracks }.distinctBy { it.id }.ifEmpty { sortedTracks }
-                    if (tracks.isNotEmpty()) {
-                      playTrackInContext(tracks.first(), tracks)
-                    }
-                  },
-                  onShuffleAll = {
-                    if (allPlaylists.isNotEmpty()) {
-                      val randomPlaylist = allPlaylists.random()
-                      if (randomPlaylist.tracks.isNotEmpty()) {
-                        playTrackInContext(randomPlaylist.tracks.first(), randomPlaylist.tracks)
+                MusicLibraryRescanPullToRefreshBox(
+                  isRefreshing = session.isRescanningLibrary,
+                  onRescan = triggerLibraryRescan,
+                  testTag = "playlists_pull_to_refresh",
+                ) {
+                  PlaylistsTabContent(
+                    playlists = allPlaylists,
+                    pinnedPlaylistIds = pinnedPlaylistIds,
+                    viewMode = viewMode,
+                    cardsPerRow = cardsPerRow,
+                    currentTrackId = currentTrack?.id,
+                    isPlaying = isPlaying,
+                    sectionFocusVersion = sectionFocusVersion,
+                    onPlayAll = {
+                      val tracks = allPlaylists.flatMap { it.tracks }.distinctBy { it.id }.ifEmpty { sortedTracks }
+                      if (tracks.isNotEmpty()) {
+                        playTrackInContext(tracks.first(), tracks)
                       }
-                    }
-                  },
-                  onSaveQueueAsPlaylist = {
-                    showSavePlaylistDialog = true
-                  },
-                  onSelectPlaylist = { playlist ->
-                    selectedPlaylistId = playlist.id
-                    sectionFocusVersion++
-                  },
-                  onPlayPlaylist = { playlist ->
-                    if (playlist.tracks.isNotEmpty()) {
-                      playTrackInContext(playlist.tracks.first(), playlist.tracks)
-                    }
-                  },
-                  onTogglePinPlaylist = { playlist ->
-                    session.togglePinPlaylist(playlist.id)
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                  },
-                  onDeletePlaylist = { playlist ->
-                    if (!playlist.isBuiltIn && !playlist.isGeneratedHomeMix && !MusicPlayerEngine.isProtectedPlaylistId(playlist.id)) {
-                      playlistForDeleteDialog = playlist
-                    }
-                  },
-                )
+                    },
+                    onShuffleAll = {
+                      if (allPlaylists.isNotEmpty()) {
+                        val randomPlaylist = allPlaylists.random()
+                        if (randomPlaylist.tracks.isNotEmpty()) {
+                          playTrackInContext(randomPlaylist.tracks.first(), randomPlaylist.tracks)
+                        }
+                      }
+                    },
+                    onSaveQueueAsPlaylist = {
+                      showSavePlaylistDialog = true
+                    },
+                    onSelectPlaylist = { playlist ->
+                      selectedPlaylistId = playlist.id
+                      sectionFocusVersion++
+                    },
+                    onPlayPlaylist = { playlist ->
+                      if (playlist.tracks.isNotEmpty()) {
+                        playTrackInContext(playlist.tracks.first(), playlist.tracks)
+                      }
+                    },
+                    onTogglePinPlaylist = { playlist ->
+                      session.togglePinPlaylist(playlist.id)
+                      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                    onDeletePlaylist = { playlist ->
+                      if (!playlist.isBuiltIn && !playlist.isGeneratedHomeMix && !MusicPlayerEngine.isProtectedPlaylistId(playlist.id)) {
+                        playlistForDeleteDialog = playlist
+                      }
+                    },
+                  )
+                }
               }
                 }
               }
@@ -4093,6 +4159,67 @@ internal fun LazyGridState.isItemFullyVisible(index: Int): Boolean {
   val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return false
   return item.offset.y >= info.viewportStartOffset &&
     (item.offset.y + item.size.height) <= info.viewportEndOffset
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MusicLibraryRescanPullToRefreshBox(
+  isRefreshing: Boolean,
+  onRescan: () -> Unit,
+  testTag: String,
+  modifier: Modifier = Modifier,
+  content: @Composable BoxScope.() -> Unit,
+) {
+  val density = LocalDensity.current
+  val pullThresholdPx = with(density) { 44.dp.toPx() }
+  var lastRefreshTimeMs by remember { mutableLongStateOf(0L) }
+  var accumulatedPullPx by remember { mutableFloatStateOf(0f) }
+  val currentOnRescan by rememberUpdatedState(onRescan)
+
+  fun triggerRescan() {
+    val now = System.currentTimeMillis()
+    if (now - lastRefreshTimeMs >= 120L) {
+      lastRefreshTimeMs = now
+      currentOnRescan()
+    }
+  }
+
+  val pullNestedScrollConnection = remember(pullThresholdPx) {
+    object : NestedScrollConnection {
+      override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+      ): Offset {
+        if (source == NestedScrollSource.UserInput && available.y > 0f) {
+          accumulatedPullPx += available.y
+        } else if (consumed.y < 0f) {
+          accumulatedPullPx = 0f
+        }
+        return Offset.Zero
+      }
+
+      override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+        if (accumulatedPullPx >= pullThresholdPx) {
+          accumulatedPullPx = 0f
+          triggerRescan()
+        } else {
+          accumulatedPullPx = 0f
+        }
+        return androidx.compose.ui.unit.Velocity.Zero
+      }
+    }
+  }
+
+  PullToRefreshBox(
+    isRefreshing = isRefreshing,
+    onRefresh = { triggerRescan() },
+    modifier = modifier
+      .fillMaxSize()
+      .nestedScroll(pullNestedScrollConnection)
+      .testTag(testTag),
+    content = content,
+  )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)

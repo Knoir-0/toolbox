@@ -182,6 +182,7 @@ object AudioRecorderWidgets {
     )?.let { bgBmp ->
       views.setImageViewBitmap(R.id.widget_audio_recorder_background, bgBmp)
     }
+    ToolboxWidgetKit.applyWidgetRootBackground(views, palette.hexagonIconButtons)
 
     // Leading icon badge
     views.setImageViewResource(R.id.widget_audio_recorder_badge_bg, state.iconButtonBackgroundRes)
