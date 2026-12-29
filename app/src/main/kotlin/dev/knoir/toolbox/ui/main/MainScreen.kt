@@ -155,11 +155,13 @@ import dev.knoir.toolbox.ui.tools.RulerScreen
 import dev.knoir.toolbox.ui.tools.ScreenRecorderScreen
 import dev.knoir.toolbox.ui.tools.SearchScreen
 import dev.knoir.toolbox.ui.tools.SettingsScreen
+import dev.knoir.toolbox.ui.settings.AppSettingsConfig
+import dev.knoir.toolbox.ui.settings.LocalAppSettingsConfig
 import dev.knoir.toolbox.ui.tools.LocalOpenToolboxSettings
 import dev.knoir.toolbox.ui.tools.LocalToolboxSettingsController
 import dev.knoir.toolbox.ui.tools.ToolboxSettingsController
 import dev.knoir.toolbox.ui.tools.ToolboxUnifiedSettingsScreen
-import dev.knoir.toolbox.ui.tools.UnifiedSettingsTab
+import dev.knoir.toolbox.ui.tools.createToolboxAppSettingsConfig
 import dev.knoir.toolbox.ui.tools.StarsScreen
 import dev.knoir.toolbox.ui.tools.TerminalScreen
 import dev.knoir.toolbox.ui.tools.TodoListScreen
@@ -602,6 +604,7 @@ fun ToolboxScaffold(
 
   val currentToolBackgroundColor = toolBackgroundColor(selectedTool)
   val settingsController = remember { ToolboxSettingsController() }
+  val resolvedAppSettingsConfig = LocalAppSettingsConfig.current ?: remember { createToolboxAppSettingsConfig() }
 
   SyncToolScreenOrientation(
     tool = if (settingsController.isOpen) Tool.SETTINGS else selectedTool,
@@ -611,6 +614,7 @@ fun ToolboxScaffold(
   CompositionLocalProvider(
     LocalBackgroundTexture provides backgroundTexture,
     LocalHexagonIconButtons provides hexagonIconButtons,
+    LocalAppSettingsConfig provides resolvedAppSettingsConfig,
     LocalToolboxSettingsController provides settingsController,
     LocalOpenToolboxSettings provides { settingsController.open(selectedTool) },
   ) {
@@ -871,11 +875,6 @@ fun ToolboxScaffold(
 
     if (settingsController.isOpen) {
       val settingsTool = settingsController.activeTool ?: selectedTool
-      val initialTab = if (settingsController.initialTab == 1) {
-        UnifiedSettingsTab.GLOBAL
-      } else {
-        UnifiedSettingsTab.TOOL
-      }
       Box(
         modifier = Modifier
           .fillMaxSize()
@@ -887,7 +886,7 @@ fun ToolboxScaffold(
         ToolboxUnifiedSettingsScreen(
           tool = settingsTool,
           onDismiss = { settingsController.close() },
-          initialTab = initialTab,
+          config = resolvedAppSettingsConfig,
           toolSettingsContent = settingsController.getToolSettingsContent(settingsTool),
           preferencesRepository = preferencesRepository ?: rememberNavigationPreferencesRepository(),
           onSelectTool = { target ->

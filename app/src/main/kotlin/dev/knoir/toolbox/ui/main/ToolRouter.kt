@@ -158,11 +158,12 @@ import dev.knoir.toolbox.ui.tools.RulerScreen
 import dev.knoir.toolbox.ui.tools.ScreenRecorderScreen
 import dev.knoir.toolbox.ui.tools.SearchScreen
 import dev.knoir.toolbox.ui.tools.SettingsScreen
+import dev.knoir.toolbox.ui.settings.LocalAppSettingsConfig
 import dev.knoir.toolbox.ui.tools.LocalOpenToolboxSettings
 import dev.knoir.toolbox.ui.tools.LocalToolboxSettingsController
 import dev.knoir.toolbox.ui.tools.ToolboxSettingsController
 import dev.knoir.toolbox.ui.tools.ToolboxUnifiedSettingsScreen
-import dev.knoir.toolbox.ui.tools.UnifiedSettingsTab
+import dev.knoir.toolbox.ui.tools.createToolboxAppSettingsConfig
 import dev.knoir.toolbox.ui.tools.StarsScreen
 import dev.knoir.toolbox.ui.tools.TerminalScreen
 import dev.knoir.toolbox.ui.tools.TicTacToeScreen
@@ -248,6 +249,7 @@ fun StandaloneToolScreen(
   val bgColor = toolBackgroundColor(tool)
   val backgroundTexture by preferencesRepository.backgroundTextureFlow.collectAsState()
   val settingsController = remember { ToolboxSettingsController() }
+  val resolvedAppSettingsConfig = LocalAppSettingsConfig.current ?: remember { createToolboxAppSettingsConfig() }
   val openSettingsCallback: (() -> Unit)? = if (tool != Tool.SETTINGS) {
     { settingsController.open(tool) }
   } else {
@@ -255,6 +257,7 @@ fun StandaloneToolScreen(
   }
   CompositionLocalProvider(
     LocalBackgroundTexture provides backgroundTexture,
+    LocalAppSettingsConfig provides resolvedAppSettingsConfig,
     LocalToolboxSettingsController provides settingsController,
     LocalOpenToolboxSettings provides openSettingsCallback,
   ) {
@@ -309,11 +312,6 @@ fun StandaloneToolScreen(
 
       if (settingsController.isOpen && tool != Tool.SETTINGS) {
         val settingsTool = settingsController.activeTool ?: tool
-        val initialTab = if (settingsController.initialTab == 1) {
-          UnifiedSettingsTab.GLOBAL
-        } else {
-          UnifiedSettingsTab.TOOL
-        }
         Box(
           modifier = Modifier
             .fillMaxSize()
@@ -323,7 +321,7 @@ fun StandaloneToolScreen(
           ToolboxUnifiedSettingsScreen(
             tool = settingsTool,
             onDismiss = { settingsController.close() },
-            initialTab = initialTab,
+            config = resolvedAppSettingsConfig,
             toolSettingsContent = settingsController.getToolSettingsContent(settingsTool),
             preferencesRepository = preferencesRepository,
             onSelectTool = { targetTool ->

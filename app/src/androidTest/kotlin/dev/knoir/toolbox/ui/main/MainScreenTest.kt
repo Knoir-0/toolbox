@@ -448,11 +448,10 @@ class MainScreenTest {
     composeTestRule.onNodeWithTag("tool_item_SETTINGS").performClick()
     composeTestRule.waitForIdle()
 
-    // Verify settings screen shows Default Sorting card (collapsed by default) and expand it
-    composeTestRule.onNodeWithTag("toolbox_sorting_card").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("toolbox_sorting_toggle").assertIsDisplayed()
+    // Verify settings hub shows Navigation & Tools row and opens the sub-page
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").assertIsDisplayed()
     composeTestRule.onNodeWithTag("sorting_option_user_choice").assertDoesNotExist()
-    composeTestRule.onNodeWithTag("toolbox_sorting_toggle").performClick()
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("sorting_option_user_choice").assertIsDisplayed()
     composeTestRule.onNodeWithTag("sorting_option_tool_categories").assertIsDisplayed()
@@ -648,33 +647,28 @@ class MainScreenTest {
     composeTestRule.onNodeWithTag("tool_item_SETTINGS").performClick()
     composeTestRule.waitForIdle()
 
-    // Default Sorting, Tool visibility, Permissions, and Backup & Restore cards are collapsed by default
-    composeTestRule.onNodeWithTag("toolbox_sorting_card").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("toolbox_sorting_toggle").assertIsDisplayed()
+    // Hub displays categorized rows while sub-page details are not mounted yet
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").assertIsDisplayed()
     composeTestRule.onNodeWithTag("sorting_option_user_choice").assertDoesNotExist()
-    composeTestRule.onNodeWithTag("tool_visibility_card").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("tool_visibility_toggle").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("permissions_card").assertExists()
-    composeTestRule.onNodeWithTag("permissions_toggle").assertExists()
-    composeTestRule.onNodeWithTag("settings_backup_restore_card").assertExists()
-    composeTestRule.onNodeWithTag("settings_backup_restore_toggle").assertExists()
+    composeTestRule.onNodeWithTag("settings_hub_permissions").assertExists()
+    composeTestRule.onNodeWithTag("settings_hub_backup_restore").assertExists()
     composeTestRule.onNodeWithTag("backup_settings_button").assertDoesNotExist()
 
-    // Initially collapsed: category headers and permission cards do not exist
+    // Sub-page contents do not exist on the root hub
     composeTestRule.onNodeWithTag("category_header_math").assertDoesNotExist()
     composeTestRule.onNodeWithTag("tool_visibility_row_CALCULATOR").assertDoesNotExist()
     composeTestRule.onNodeWithTag("permission_card_camera").assertDoesNotExist()
 
-    // Click toggle to expand Tool Settings
-    composeTestRule.onNodeWithTag("tool_visibility_toggle").performClick()
+    // Navigate into Navigation & Tools sub-page
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").performClick()
     composeTestRule.waitForIdle()
 
-    // Now expanded: category headers exist while individual tool rows are collapsed inside categories
+    // Category headers exist while individual tool rows are collapsed inside categories
     composeTestRule.onNodeWithTag("category_header_math").assertExists()
     composeTestRule.onNodeWithTag("tool_visibility_row_CALCULATOR").assertDoesNotExist()
 
-    // Click toggle to collapse again
-    composeTestRule.onNodeWithTag("tool_visibility_toggle").performClick()
+    // Navigate back to the Settings hub
+    composeTestRule.onNodeWithTag("action_navigate_back").performClick()
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("category_header_math").assertDoesNotExist()
@@ -695,8 +689,8 @@ class MainScreenTest {
     composeTestRule.onNodeWithTag("tool_item_SETTINGS").performClick()
     composeTestRule.waitForIdle()
 
-    // Expand Default Sorting section (collapsed by default)
-    composeTestRule.onNodeWithTag("toolbox_sorting_toggle").performClick()
+    // Open Navigation & Tools sub-page
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").performClick()
     composeTestRule.waitForIdle()
 
     // Alphabetical sort option button is displayed with "Alpha" text
@@ -744,8 +738,8 @@ class MainScreenTest {
     composeTestRule.onNodeWithTag("tool_item_SETTINGS").performClick()
     composeTestRule.waitForIdle()
 
-    // Expand Default Sorting section (collapsed by default)
-    composeTestRule.onNodeWithTag("toolbox_sorting_toggle").performClick()
+    // Open Navigation & Tools sub-page
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").performClick()
     composeTestRule.waitForIdle()
 
     // Category sorting pill selector is not visible initially in manual mode
@@ -809,13 +803,12 @@ class MainScreenTest {
     composeTestRule.onNodeWithTag("tool_item_SETTINGS").performClick()
     composeTestRule.waitForIdle()
 
-    // Tool settings card & toggle exist and are collapsed by default
-    composeTestRule.onNodeWithTag("tool_settings_card").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("tool_settings_toggle").assertIsDisplayed()
+    // Navigation & Tools hub row exists and sub-page categories are not mounted until opened
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").assertIsDisplayed()
     composeTestRule.onNodeWithTag("category_header_math").assertDoesNotExist()
 
-    // Expand Tool Settings
-    composeTestRule.onNodeWithTag("tool_settings_toggle").performClick()
+    // Open Navigation & Tools sub-page
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").performClick()
     composeTestRule.waitForIdle()
 
     // Category headers and their tool/hidden count badges should exist after expanding Tool Settings
@@ -862,8 +855,8 @@ class MainScreenTest {
     composeTestRule.onNodeWithTag("tool_item_SETTINGS").performClick()
     composeTestRule.waitForIdle()
 
-    // Expand Tool Settings and then Instruments category in Tool Settings
-    composeTestRule.onNodeWithTag("tool_settings_toggle").performClick()
+    // Open Navigation & Tools sub-page and expand Instruments category
+    composeTestRule.onNodeWithTag("settings_hub_navigation_tools").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("category_header_instruments").performClick()
     composeTestRule.waitForIdle()
@@ -1736,13 +1729,12 @@ class MainScreenTest {
     composeTestRule.onNodeWithTag("error_logs_screen").assertDoesNotExist()
     composeTestRule.onNodeWithTag("settings_screen").assertIsDisplayed()
 
-    // Verify License button is positioned side by side with Error Logs button and opens the License view
+    // Verify License hub row is stacked below Error Logs in the Diagnostics & Legal card and opens License view
     composeTestRule.onNodeWithTag("error_logs_button").performScrollTo()
     composeTestRule.onNodeWithTag("license_button").performScrollTo()
     val errorLogsBounds = composeTestRule.onNodeWithTag("error_logs_button").fetchSemanticsNode().boundsInRoot
     val licenseBounds = composeTestRule.onNodeWithTag("license_button").fetchSemanticsNode().boundsInRoot
-    assertTrue(licenseBounds.left >= errorLogsBounds.right)
-    assertEquals(errorLogsBounds.top, licenseBounds.top, 2f)
+    assertTrue(licenseBounds.top >= errorLogsBounds.bottom - 2f)
 
     composeTestRule.onNodeWithTag("license_button").performClick()
     composeTestRule.waitForIdle()

@@ -1,205 +1,46 @@
 package dev.knoir.toolbox.ui.tools
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
-import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import dev.knoir.toolbox.ui.theme.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.BrightnessAuto
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Category
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Gavel
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.SaveAlt
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SortByAlpha
-import androidx.compose.material.icons.filled.Texture
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import dev.knoir.toolbox.ui.main.ToolCategory
-import dev.knoir.toolbox.ui.main.addToolToHomeScreen
-import androidx.compose.material3.AlertDialog
-import dev.knoir.toolbox.ui.theme.Button
-import androidx.compose.material3.ButtonDefaults
-import dev.knoir.toolbox.ui.theme.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import dev.knoir.toolbox.ui.theme.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.SportsBar
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import dev.knoir.toolbox.ui.theme.OutlinedButton
-import dev.knoir.toolbox.ui.theme.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import dev.knoir.toolbox.ui.theme.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import dev.knoir.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import dev.knoir.toolbox.ui.theme.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import dev.knoir.toolbox.ui.main.ACCENT_COLOR_MUSIC_PLAYER
-import dev.knoir.toolbox.ui.main.AppPermission
-import dev.knoir.toolbox.ui.main.BackgroundTexture
-import dev.knoir.toolbox.ui.main.CategorySortingOption
-import dev.knoir.toolbox.ui.main.CategoryToolSortingOption
-import dev.knoir.toolbox.ui.main.DEFAULT_ACCENT_COLOR_AUTO
-import dev.knoir.toolbox.ui.main.DEFAULT_BACKGROUND_TEXTURE
-import dev.knoir.toolbox.ui.main.DEFAULT_DATA_BACKUP_FILENAME
-import dev.knoir.toolbox.ui.main.DEFAULT_SETTINGS_BACKUP_FILENAME
-import dev.knoir.toolbox.ui.main.DEFAULT_THEME_COLOR_SYSTEM
-import dev.knoir.toolbox.ui.main.ErrorLogEntry
-import dev.knoir.toolbox.ui.main.ErrorLogManager
-import dev.knoir.toolbox.ui.main.FALLBACK_THEME_COLOR_HEX
-import dev.knoir.toolbox.ui.main.InMemoryNavigationPreferencesRepository
-import dev.knoir.toolbox.ui.main.MAX_ERROR_LOG_ENTRIES
-import dev.knoir.toolbox.ui.main.MAX_TOOLS_PER_ROW
-import dev.knoir.toolbox.ui.main.MIN_TOOLS_PER_ROW
 import dev.knoir.toolbox.ui.main.NavigationPreferencesRepository
-import dev.knoir.toolbox.ui.main.PermissionToolUsageStat
-import dev.knoir.toolbox.ui.main.THEME_COLOR_STARS_SIGN
-import dev.knoir.toolbox.ui.main.ThemeMode
-import dev.knoir.toolbox.ui.main.Tool
-import dev.knoir.toolbox.ui.main.ToolSortOrder
-import dev.knoir.toolbox.ui.main.ToolSortingOption
-import dev.knoir.toolbox.ui.main.coerceToolsPerRow
-import dev.knoir.toolbox.ui.main.exportDataToJson
-import dev.knoir.toolbox.ui.main.exportSettingsToJson
-import dev.knoir.toolbox.ui.main.formatPermissionUsageTimestamp
-import dev.knoir.toolbox.ui.main.importDataFromJson
-import dev.knoir.toolbox.ui.main.importSettingsFromJson
-import dev.knoir.toolbox.ui.main.rememberNavigationPreferencesRepository
-import dev.knoir.toolbox.ui.main.resetAllSettingsToDefaults
-import dev.knoir.toolbox.ui.theme.AccentHarmonyOption
-import dev.knoir.toolbox.ui.theme.BackgroundTexturePreviewBox
-import dev.knoir.toolbox.ui.theme.HexagonShape
-import dev.knoir.toolbox.ui.theme.MusicPlayerColorOption
-import dev.knoir.toolbox.ui.theme.calculateAccentHarmonyColor
-import dev.knoir.toolbox.ui.theme.colorToHexString
-import dev.knoir.toolbox.ui.theme.isAutoAccentColorSetting
-import dev.knoir.toolbox.ui.theme.isMusicPlayerThemeColorSetting
-import dev.knoir.toolbox.ui.theme.isStarsSignThemeColorSetting
-import dev.knoir.toolbox.ui.theme.parseHexColor
-import dev.knoir.toolbox.ui.theme.resolveStarsSignThemeColor
-import dev.knoir.toolbox.ui.theme.toolboxScreenBackground
-import kotlin.math.roundToInt
+import dev.knoir.toolbox.ui.theme.CircleShape
+import dev.knoir.toolbox.ui.theme.OutlinedButton
 import kotlin.random.Random
 import kotlinx.coroutines.delay
 
@@ -210,6 +51,7 @@ const val DONATE_DEFAULT_BUTTON_TEXT = "Donate"
 const val DONATE_EASTER_EGG_CHANCE = 0.2f
 const val DONATE_EASTER_EGG_MESSAGE_POOL_CHANCE = 0.60f
 const val DONATE_TOP_POSITION_EASTER_EGG_CHANCE = 0.05f
+const val DONATE_ICON_EASTER_EGG_CHANCE = 0.10f
 const val DONATE_EASTER_EGG_VIEW_DURATION_MS = 2_000L
 const val DONATE_EASTER_EGG_DISPLAY_DURATION_MS = 2_000L
 const val DONATE_EASTER_EGG_COOLDOWN_MS = 30L * 60L * 1_000L // 0.5 hours / 30 minutes (1,800,000 ms)
@@ -428,6 +270,36 @@ fun shouldMoveDonateButtonToTop(
   random: Random = Random.Default,
 ): Boolean = random.nextFloat() < DONATE_TOP_POSITION_EASTER_EGG_CHANCE
 
+enum class DonateButtonIconVariant {
+  DEFAULT,
+  COFFEE_MUG,
+  BEER_MUG,
+}
+
+/**
+ * Rolls the Donate button icon easter egg with a 10% chance ([DONATE_ICON_EASTER_EGG_CHANCE])
+ * to replace the default heart icon with either a coffee mug or a beer mug (50/50 split).
+ */
+fun pickDonateButtonIconVariant(
+  random: Random = Random.Default,
+): DonateButtonIconVariant {
+  if (random.nextFloat() >= DONATE_ICON_EASTER_EGG_CHANCE) {
+    return DonateButtonIconVariant.DEFAULT
+  }
+  return if (random.nextBoolean()) {
+    DonateButtonIconVariant.COFFEE_MUG
+  } else {
+    DonateButtonIconVariant.BEER_MUG
+  }
+}
+
+fun resolveDonateButtonIcon(variant: DonateButtonIconVariant): ImageVector =
+  when (variant) {
+    DonateButtonIconVariant.DEFAULT -> Icons.Default.FavoriteBorder
+    DonateButtonIconVariant.COFFEE_MUG -> Icons.Default.Coffee
+    DonateButtonIconVariant.BEER_MUG -> Icons.Default.SportsBar
+  }
+
 fun isDonateEasterEggOnCooldown(
   lastTriggeredTimestampMs: Long,
   nowTimestampMs: Long = System.currentTimeMillis(),
@@ -511,12 +383,21 @@ fun SettingsDonateButton(
   preferencesRepository: NavigationPreferencesRepository,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  donateIconRandom: Random = Random.Default,
   donateEasterEggRandom: Random = Random.Default,
   nowTimestampProvider: () -> Long = { System.currentTimeMillis() },
+  positiveMessages: List<String> = GOOD_POSITIVE_MESSAGES,
 ) {
   val view = LocalView.current
   var isInView by remember { mutableStateOf(false) }
   var currentButtonText by rememberSaveable { mutableStateOf(DONATE_DEFAULT_BUTTON_TEXT) }
+  val iconVariant = rememberSaveable { pickDonateButtonIconVariant(donateIconRandom) }
+  val buttonIcon = remember(iconVariant) { resolveDonateButtonIcon(iconVariant) }
+  val iconTestTag = when (iconVariant) {
+    DonateButtonIconVariant.DEFAULT -> "donate_button_default_icon"
+    DonateButtonIconVariant.COFFEE_MUG -> "donate_button_coffee_icon"
+    DonateButtonIconVariant.BEER_MUG -> "donate_button_beer_icon"
+  }
 
   LaunchedEffect(isInView) {
     if (!isInView) {
@@ -528,6 +409,7 @@ fun SettingsDonateButton(
       preferencesRepository = preferencesRepository,
       nowTimestampMs = nowTimestampProvider(),
       random = donateEasterEggRandom,
+      positiveMessages = positiveMessages,
     )
     if (easterEggMessage != null) {
       currentButtonText = easterEggMessage
@@ -563,9 +445,11 @@ fun SettingsDonateButton(
       .testTag("donate_button"),
   ) {
     Icon(
-      imageVector = Icons.Default.FavoriteBorder,
+      imageVector = buttonIcon,
       contentDescription = null,
-      modifier = Modifier.size(18.dp),
+      modifier = Modifier
+        .size(18.dp)
+        .testTag(iconTestTag),
     )
     Spacer(modifier = Modifier.width(8.dp))
     AnimatedContent(

@@ -3,7 +3,10 @@ package dev.knoir.toolbox.ui.tools
 import android.content.SharedPreferences
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Coffee
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.SportsBar
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import dev.knoir.toolbox.ui.main.ACCENT_COLOR_AUTO_ANALOGOUS
@@ -1915,6 +1918,41 @@ class SettingsScreenTest {
     assertEquals(GOOD_POSITIVE_MESSAGES.last(), positiveTriggeredMessage)
     assertEquals("follow curiosity", positiveTriggeredMessage)
     assertEquals(afterAnotherHalfHour, repo.getDonateEasterEggLastTriggeredMs())
+  }
+
+  @Test
+  fun donateButton_hasTenPercentChanceToSwapIconToCoffeeOrBeerMug() {
+    assertEquals(0.10f, DONATE_ICON_EASTER_EGG_CHANCE)
+
+    val coffeeLuckyRandom = object : kotlin.random.Random() {
+      override fun nextBits(bitCount: Int): Int = 0
+      override fun nextFloat(): Float = 0.099f
+      override fun nextBoolean(): Boolean = true
+    }
+    val beerLuckyRandom = object : kotlin.random.Random() {
+      override fun nextBits(bitCount: Int): Int = 0
+      override fun nextFloat(): Float = 0.0f
+      override fun nextBoolean(): Boolean = false
+    }
+    val boundaryRandom = object : kotlin.random.Random() {
+      override fun nextBits(bitCount: Int): Int = 0
+      override fun nextFloat(): Float = 0.10f
+      override fun nextBoolean(): Boolean = true
+    }
+    val normalRandom = object : kotlin.random.Random() {
+      override fun nextBits(bitCount: Int): Int = 0
+      override fun nextFloat(): Float = 0.50f
+      override fun nextBoolean(): Boolean = false
+    }
+
+    assertEquals(DonateButtonIconVariant.COFFEE_MUG, pickDonateButtonIconVariant(coffeeLuckyRandom))
+    assertEquals(DonateButtonIconVariant.BEER_MUG, pickDonateButtonIconVariant(beerLuckyRandom))
+    assertEquals(DonateButtonIconVariant.DEFAULT, pickDonateButtonIconVariant(boundaryRandom))
+    assertEquals(DonateButtonIconVariant.DEFAULT, pickDonateButtonIconVariant(normalRandom))
+
+    assertEquals(Icons.Default.FavoriteBorder, resolveDonateButtonIcon(DonateButtonIconVariant.DEFAULT))
+    assertEquals(Icons.Default.Coffee, resolveDonateButtonIcon(DonateButtonIconVariant.COFFEE_MUG))
+    assertEquals(Icons.Default.SportsBar, resolveDonateButtonIcon(DonateButtonIconVariant.BEER_MUG))
   }
 
   @Test

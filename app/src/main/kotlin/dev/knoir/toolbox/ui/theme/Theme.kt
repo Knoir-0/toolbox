@@ -67,12 +67,19 @@ import dev.knoir.toolbox.ui.main.THEME_COLOR_STARS_SIGN
 import dev.knoir.toolbox.ui.main.ThemeMode
 import dev.knoir.toolbox.ui.main.ToolboxThemeSettings
 import dev.knoir.toolbox.ui.tools.AlbumArtPalette
-import dev.knoir.toolbox.ui.tools.HarmonyMode
 import dev.knoir.toolbox.ui.tools.MusicPlayerEngine
 import dev.knoir.toolbox.ui.tools.StarsEngine
 import dev.knoir.toolbox.ui.tools.ZodiacSign
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+enum class HarmonyMode(val label: String) {
+    ANALOGOUS("Analogous"),
+    SHADES("Tints & Shades"),
+    COMPLEMENTARY("Complementary"),
+    TRIADIC("Triadic"),
+    SPLIT_COMPLEMENTARY("Split-Comp"),
+}
 
 private val DarkColorScheme = darkColorScheme(
     primary = primaryDark,

@@ -3,33 +3,9 @@ package dev.knoir.toolbox.ui.tools
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,170 +15,44 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import dev.knoir.toolbox.ui.theme.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.BrightnessAuto
-import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Category
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Gavel
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.SaveAlt
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SortByAlpha
-import androidx.compose.material.icons.filled.Texture
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import dev.knoir.toolbox.ui.main.ToolCategory
-import dev.knoir.toolbox.ui.main.addToolToHomeScreen
-import androidx.compose.material3.AlertDialog
-import dev.knoir.toolbox.ui.theme.Button
-import androidx.compose.material3.ButtonDefaults
-import dev.knoir.toolbox.ui.theme.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import dev.knoir.toolbox.ui.theme.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import dev.knoir.toolbox.ui.theme.OutlinedButton
-import dev.knoir.toolbox.ui.theme.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import dev.knoir.toolbox.ui.theme.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import dev.knoir.toolbox.ui.theme.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import dev.knoir.toolbox.ui.theme.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.knoir.toolbox.ui.main.ACCENT_COLOR_MUSIC_PLAYER
-import dev.knoir.toolbox.ui.main.AppPermission
-import dev.knoir.toolbox.ui.main.BackgroundTexture
-import dev.knoir.toolbox.ui.main.CategorySortingOption
-import dev.knoir.toolbox.ui.main.CategoryToolSortingOption
-import dev.knoir.toolbox.ui.main.DEFAULT_ACCENT_COLOR_AUTO
-import dev.knoir.toolbox.ui.main.DEFAULT_BACKGROUND_TEXTURE
-import dev.knoir.toolbox.ui.main.DEFAULT_DATA_BACKUP_FILENAME
-import dev.knoir.toolbox.ui.main.DEFAULT_SETTINGS_BACKUP_FILENAME
-import dev.knoir.toolbox.ui.main.DEFAULT_THEME_COLOR_SYSTEM
-import dev.knoir.toolbox.ui.main.ErrorLogEntry
-import dev.knoir.toolbox.ui.main.ErrorLogManager
-import dev.knoir.toolbox.ui.main.FALLBACK_THEME_COLOR_HEX
-import dev.knoir.toolbox.ui.main.InMemoryNavigationPreferencesRepository
-import dev.knoir.toolbox.ui.main.MAX_ERROR_LOG_ENTRIES
-import dev.knoir.toolbox.ui.main.MAX_TOOLS_PER_ROW
-import dev.knoir.toolbox.ui.main.MIN_TOOLS_PER_ROW
-import dev.knoir.toolbox.ui.main.NavigationPreferencesRepository
-import dev.knoir.toolbox.ui.main.PermissionToolUsageStat
-import dev.knoir.toolbox.ui.main.THEME_COLOR_STARS_SIGN
-import dev.knoir.toolbox.ui.main.ThemeMode
-import dev.knoir.toolbox.ui.main.Tool
-import dev.knoir.toolbox.ui.main.ToolSortOrder
-import dev.knoir.toolbox.ui.main.ToolSortingOption
-import dev.knoir.toolbox.ui.main.coerceToolsPerRow
-import dev.knoir.toolbox.ui.main.exportDataToJson
-import dev.knoir.toolbox.ui.main.exportSettingsToJson
-import dev.knoir.toolbox.ui.main.formatPermissionUsageTimestamp
-import dev.knoir.toolbox.ui.main.importDataFromJson
-import dev.knoir.toolbox.ui.main.importSettingsFromJson
-import dev.knoir.toolbox.ui.main.rememberNavigationPreferencesRepository
-import dev.knoir.toolbox.ui.main.resetAllSettingsToDefaults
-import dev.knoir.toolbox.ui.theme.AccentHarmonyOption
-import dev.knoir.toolbox.ui.theme.BackgroundTexturePreviewBox
-import dev.knoir.toolbox.ui.theme.HexagonShape
-import dev.knoir.toolbox.ui.theme.MusicPlayerColorOption
-import dev.knoir.toolbox.ui.theme.calculateAccentHarmonyColor
-import dev.knoir.toolbox.ui.theme.colorToHexString
-import dev.knoir.toolbox.ui.theme.isAutoAccentColorSetting
-import dev.knoir.toolbox.ui.theme.isMusicPlayerThemeColorSetting
-import dev.knoir.toolbox.ui.theme.isStarsSignThemeColorSetting
-import dev.knoir.toolbox.ui.theme.parseHexColor
-import dev.knoir.toolbox.ui.theme.resolveStarsSignThemeColor
+import dev.knoir.toolbox.ui.theme.Card
+import dev.knoir.toolbox.ui.theme.CircleShape
+import dev.knoir.toolbox.ui.theme.OutlinedButton
+import dev.knoir.toolbox.ui.theme.currentBackgroundTexture
 import dev.knoir.toolbox.ui.theme.toolboxScreenBackground
-import kotlin.math.roundToInt
-import kotlin.random.Random
-import kotlinx.coroutines.delay
 
 const val TOOLBOX_LICENSE_TITLE = "GNU General Public License v3.0"
 
@@ -884,10 +734,11 @@ Public License instead of this License.  But first, please read
 fun copyLicenseToClipboard(
   context: Context,
   licenseText: String = TOOLBOX_LICENSE_TEXT,
+  appName: String = "Toolbox",
 ): String {
   try {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    clipboard?.setPrimaryClip(ClipData.newPlainText("Toolbox License", licenseText))
+    clipboard?.setPrimaryClip(ClipData.newPlainText("$appName License", licenseText))
     Toast.makeText(context, "License copied to clipboard", Toast.LENGTH_SHORT).show()
   } catch (_: Exception) {}
   return licenseText
@@ -902,11 +753,16 @@ private enum class LicenseScreenTab {
 fun LicenseFullScreenView(
   onNavigateBack: () -> Unit,
   modifier: Modifier = Modifier,
+  appName: String = "Toolbox",
+  licenseTitle: String = TOOLBOX_LICENSE_TITLE,
   licenseText: String = TOOLBOX_LICENSE_TEXT,
+  attributions: List<OpenSourceAttribution> = OpenSourceAttributions.all,
+  showToolsSummaryInAttributions: Boolean = true,
   onCopyLicense: ((String) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val haptic = LocalHapticFeedback.current
+  val backgroundTexture = currentBackgroundTexture()
   var selectedTab by rememberSaveable { mutableStateOf(LicenseScreenTab.GPL_LICENSE) }
   var isSearchActive by rememberSaveable { mutableStateOf(false) }
   var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -923,14 +779,14 @@ fun LicenseFullScreenView(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .toolboxScreenBackground(MaterialTheme.colorScheme.background)
+      .toolboxScreenBackground(MaterialTheme.colorScheme.background, texture = backgroundTexture)
       .testTag("license_screen"),
   ) {
     ToolboxTopBar(
       title = "License",
       subtext = when (selectedTab) {
-        LicenseScreenTab.GPL_LICENSE -> TOOLBOX_LICENSE_TITLE
-        LicenseScreenTab.ATTRIBUTIONS -> "${OpenSourceAttributions.all.size} open-source components"
+        LicenseScreenTab.GPL_LICENSE -> licenseTitle
+        LicenseScreenTab.ATTRIBUTIONS -> "${attributions.size} open-source components"
       },
       icon = Icons.Default.Gavel,
       onNavigateBack = {
@@ -983,7 +839,7 @@ fun LicenseFullScreenView(
             selectedTab = LicenseScreenTab.ATTRIBUTIONS
           }
         },
-        label = "Attributions (${OpenSourceAttributions.all.size})",
+        label = "Attributions (${attributions.size})",
         leadingIcon = Icons.Default.Code,
         testTag = "license_tab_attributions",
       )
@@ -1064,7 +920,7 @@ fun LicenseFullScreenView(
 
                   OutlinedButton(
                     onClick = {
-                      val copiedText = copyLicenseToClipboard(context, licenseText)
+                      val copiedText = copyLicenseToClipboard(context, licenseText, appName = appName)
                       onCopyLicense?.invoke(copiedText)
                     },
                     shape = CircleShape,
@@ -1120,7 +976,7 @@ fun LicenseFullScreenView(
         }
 
         LicenseScreenTab.ATTRIBUTIONS -> {
-          val filtered = OpenSourceAttributions.search(searchQuery)
+          val filtered = OpenSourceAttributions.search(searchQuery, items = attributions)
           Column(
             modifier = Modifier
               .fillMaxSize()
@@ -1160,7 +1016,7 @@ fun LicenseFullScreenView(
                   Box(modifier = Modifier.padding(16.dp)) {
                     AttributionEntryRow(
                       item = item,
-                      showToolsSummary = true,
+                      showToolsSummary = showToolsSummaryInAttributions,
                       onOpenUrl = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         openAttributionUrl(context, item.url)

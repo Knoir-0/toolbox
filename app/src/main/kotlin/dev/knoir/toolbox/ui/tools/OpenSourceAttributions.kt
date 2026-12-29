@@ -229,12 +229,24 @@ object OpenSourceAttributions {
     all.filter { tool in it.tools }
 
   /**
-   * Filters [all] attributions by [query] (matching name, license, author, description, or tool titles).
+   * Returns all open-source attributions relevant to an app module containing [availableTools]:
+   * all core app-wide attributions plus any component used by at least one tool in [availableTools].
    */
-  fun search(query: String): List<OpenSourceAttribution> {
+  fun forAvailableTools(availableTools: Collection<Tool>): List<OpenSourceAttribution> {
+    val toolSet = availableTools.toSet()
+    return all.filter { it.isCoreAppWide || it.tools.any { t -> t in toolSet } }
+  }
+
+  /**
+   * Filters [items] attributions by [query] (matching name, license, author, description, or tool titles).
+   */
+  fun search(
+    query: String,
+    items: List<OpenSourceAttribution> = all,
+  ): List<OpenSourceAttribution> {
     val trimmed = query.trim()
-    if (trimmed.isEmpty()) return all
-    return all.filter { item ->
+    if (trimmed.isEmpty()) return items
+    return items.filter { item ->
       item.name.contains(trimmed, ignoreCase = true) ||
         item.licenseName.contains(trimmed, ignoreCase = true) ||
         item.author.contains(trimmed, ignoreCase = true) ||

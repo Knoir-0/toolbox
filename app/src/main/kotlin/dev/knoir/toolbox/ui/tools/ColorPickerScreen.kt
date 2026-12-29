@@ -115,13 +115,7 @@ enum class ColorSliderMode(val label: String) {
   RGB("RGB Sliders"),
 }
 
-enum class HarmonyMode(val label: String) {
-  ANALOGOUS("Analogous"),
-  SHADES("Tints & Shades"),
-  COMPLEMENTARY("Complementary"),
-  TRIADIC("Triadic"),
-  SPLIT_COMPLEMENTARY("Split-Comp"),
-}
+typealias HarmonyMode = dev.knoir.toolbox.ui.theme.HarmonyMode
 
 data class HsvColor(
   val hue: Float,        // 0f..360f
