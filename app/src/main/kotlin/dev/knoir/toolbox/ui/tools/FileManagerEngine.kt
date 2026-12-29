@@ -306,7 +306,7 @@ object FileManagerEngine {
   fun isImageFile(file: File): Boolean {
     if (file.isDirectory) return false
     val ext = file.extension.lowercase(Locale.ROOT)
-    return ext in GalleryEngine.SUPPORTED_IMAGE_EXTENSIONS
+    return ext in FileThumbnailCache.SUPPORTED_IMAGE_EXTENSIONS
   }
 
   fun isAudioFile(file: File): Boolean {
@@ -318,10 +318,7 @@ object FileManagerEngine {
   fun isVideoFile(file: File): Boolean {
     if (file.isDirectory) return false
     val ext = file.extension.lowercase(Locale.ROOT)
-    return ext in setOf(
-      "mp4", "m4v", "mkv", "mov", "qt", "webm", "avi",
-      "3gp", "3gpp", "flv", "mpeg", "mpg", "ts", "mts", "m2ts",
-    )
+    return ext in FileThumbnailCache.SUPPORTED_VIDEO_EXTENSIONS
   }
 
   fun isArchiveFile(file: File): Boolean {
@@ -732,6 +729,8 @@ object FileManagerEngine {
       val tempSibling = File(parent, ".rename_tmp_${System.nanoTime()}_${file.name}")
       if (file.renameTo(tempSibling)) {
         return if (tempSibling.renameTo(destination)) {
+          FileThumbnailCache.invalidatePath(file.absolutePath)
+          FileThumbnailCache.invalidatePath(destination.absolutePath)
           Result.success(destination)
         } else {
           tempSibling.renameTo(file)
@@ -740,6 +739,8 @@ object FileManagerEngine {
       }
     }
     return if (file.renameTo(destination)) {
+      FileThumbnailCache.invalidatePath(file.absolutePath)
+      FileThumbnailCache.invalidatePath(destination.absolutePath)
       Result.success(destination)
     } else {
       Result.failure(IllegalStateException("Failed to rename file"))
@@ -786,7 +787,9 @@ object FileManagerEngine {
       if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return true
       if (Files.isSymbolicLink(path) || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
         Files.deleteIfExists(path)
-        !Files.exists(path, LinkOption.NOFOLLOW_LINKS)
+        val deleted = !Files.exists(path, LinkOption.NOFOLLOW_LINKS)
+        if (deleted) FileThumbnailCache.invalidatePath(file.absolutePath)
+        deleted
       } else {
         var allDeleted = true
         Files.newDirectoryStream(path).use { stream ->
@@ -883,6 +886,8 @@ object FileManagerEngine {
           } while (dest.exists())
         }
         if (src.renameTo(dest)) {
+          FileThumbnailCache.invalidatePath(src.absolutePath)
+          FileThumbnailCache.invalidatePath(dest.absolutePath)
           count++
         } else {
           val copiedOk = if (src.isDirectory) {

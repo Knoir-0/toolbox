@@ -484,9 +484,24 @@ fun FilesScreen(
     FileManagerEngine.groupAndSortFiles(filtered, groupOption, sortOrder)
   }
 
+  // Configure Files' dedicated lightweight disk thumbnail cache before rendering items
+  remember(context, isInspection) {
+    if (!isInspection) {
+      FileThumbnailCache.configureDiskCache(context)
+    }
+    Unit
+  }
+
   // Flattened list for selection / counts / empty state
   val processedItems = remember(groupedItems) {
     groupedItems.flatMap { it.items }
+  }
+
+  // Directory-scoped background media thumbnail caching (cancellable on folder navigation)
+  LaunchedEffect(currentDirectory, processedItems, isInspection) {
+    if (!isInspection && processedItems.isNotEmpty()) {
+      FileThumbnailCache.prefetchDirectoryThumbnails(processedItems)
+    }
   }
 
   // Storage summary info (computed asynchronously in background task, cancellable on folder navigation)
@@ -3101,7 +3116,7 @@ private fun FileListItem(
     ) {
       if (isSelectionMode) {
         Box(
-          modifier = Modifier.size(40.dp),
+          modifier = Modifier.size(48.dp),
           contentAlignment = Alignment.Center,
         ) {
           Checkbox(
@@ -3113,7 +3128,7 @@ private fun FileListItem(
           )
         }
       } else {
-        FileIconBox(item = item, size = 40.dp)
+        FileIconBox(item = item, size = 48.dp, cornerRadius = 12.dp)
       }
 
       Spacer(modifier = Modifier.width(12.dp))
@@ -3300,7 +3315,11 @@ private fun FileGridItem(
   onAddToHomeScreen: () -> Unit = {},
 ) {
   var showMenu by remember { mutableStateOf(false) }
-  val iconBoxSize = if (isCompact) 32.dp else 44.dp
+  val cardPadding = if (isCompact) 4.dp else 8.dp
+  val iconCornerRadius = if (isCompact) 8.dp else 12.dp
+  val isMediaItem = remember(item.path, item.isDirectory, item.extension) {
+    FileThumbnailCache.supportsThumbnail(item)
+  }
 
   Card(
     modifier = Modifier
@@ -3333,28 +3352,39 @@ private fun FileGridItem(
       Column(
         modifier = Modifier
           .fillMaxSize()
-          .padding(if (isCompact) 4.dp else 8.dp),
+          .padding(cardPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
       ) {
-        if (isSelectionMode) {
-          Box(
-            modifier = Modifier.size(iconBoxSize),
-            contentAlignment = Alignment.Center,
-          ) {
-            Checkbox(
-              checked = isSelected,
-              onCheckedChange = { onToggleSelect() },
-              colors = CheckboxDefaults.colors(
-                checkedColor = MaterialTheme.colorScheme.primary,
-              ),
+        BoxWithConstraints(
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+          contentAlignment = Alignment.Center,
+        ) {
+          val tileVisualSize = minOf(maxWidth, maxHeight)
+          if (isSelectionMode) {
+            Box(
+              modifier = Modifier.size(tileVisualSize),
+              contentAlignment = Alignment.Center,
+            ) {
+              Checkbox(
+                checked = isSelected,
+                onCheckedChange = { onToggleSelect() },
+                colors = CheckboxDefaults.colors(
+                  checkedColor = MaterialTheme.colorScheme.primary,
+                ),
+              )
+            }
+          } else {
+            FileIconBox(
+              item = item,
+              size = tileVisualSize,
+              cornerRadius = iconCornerRadius,
             )
           }
-        } else {
-          FileIconBox(item = item, size = iconBoxSize)
         }
 
-        Spacer(modifier = Modifier.height(if (isCompact) 4.dp else 8.dp))
+        Spacer(modifier = Modifier.height(if (isCompact) 4.dp else 6.dp))
 
         Text(
           text = item.name,
@@ -3374,6 +3404,7 @@ private fun FileGridItem(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
       }
@@ -3382,15 +3413,29 @@ private fun FileGridItem(
         Box(
           modifier = Modifier
             .align(Alignment.TopEnd)
-            .padding(2.dp)
+            .padding(if (isCompact) 2.dp else 4.dp)
         ) {
           IconButton(
             onClick = { showMenu = true },
             modifier = Modifier
-              .size(28.dp)
+              .size(if (isCompact) 24.dp else 28.dp)
+              .then(
+                if (isMediaItem) {
+                  Modifier
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                } else {
+                  Modifier
+                }
+              )
               .testTag("file_grid_options_${item.name}"),
           ) {
-            Icon(Icons.Default.MoreVert, contentDescription = "Options", modifier = Modifier.size(16.dp))
+            Icon(
+              Icons.Default.MoreVert,
+              contentDescription = "Options",
+              tint = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(if (isCompact) 14.dp else 16.dp),
+            )
           }
 
           FileActionMenu(
@@ -3497,31 +3542,96 @@ private fun FileGridItem(
 }
 
 @Composable
-private fun FileIconBox(item: FileItem, size: androidx.compose.ui.unit.Dp) {
+private fun FileIconBox(
+  item: FileItem,
+  size: androidx.compose.ui.unit.Dp,
+  cornerRadius: androidx.compose.ui.unit.Dp = 12.dp,
+) {
+  val isInspection = LocalInspectionMode.current
+  val isImage = !item.isDirectory && FileThumbnailCache.isImageFile(item.file)
+  val isVideo = !item.isDirectory && FileThumbnailCache.isVideoFile(item.file)
+  val supportsThumb = isImage || isVideo
+
+  var thumbnail by remember(item.path, item.lastModifiedMs, item.sizeBytes, supportsThumb) {
+    mutableStateOf(
+      if (supportsThumb && !isInspection) {
+        FileThumbnailCache.getCachedThumbnail(item)
+      } else {
+        null
+      }
+    )
+  }
+
+  LaunchedEffect(item.path, item.lastModifiedMs, item.sizeBytes, supportsThumb, isInspection) {
+    if (supportsThumb && !isInspection && thumbnail == null) {
+      thumbnail = FileThumbnailCache.loadThumbnailAsync(
+        file = item.file,
+        lastModifiedMs = item.lastModifiedMs,
+        sizeBytes = item.sizeBytes,
+      )
+    }
+  }
+
+  val imageBitmap = remember(thumbnail) { thumbnail?.asImageBitmap() }
+
   val (icon, bg, fg) = when {
     item.isDirectory -> Triple(Icons.Default.Folder, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
-    FileManagerEngine.isImageFile(item.file) -> Triple(Icons.Default.Image, MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.tertiary)
+    isImage -> Triple(Icons.Default.Image, MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.tertiary)
     FileManagerEngine.isCodeFile(item.file) -> Triple(Icons.Default.Code, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.secondary)
     FileManagerEngine.isAudioFile(item.file) -> Triple(Icons.Default.AudioFile, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.error)
-    FileManagerEngine.isVideoFile(item.file) -> Triple(Icons.Default.VideoFile, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.error)
+    isVideo -> Triple(Icons.Default.VideoFile, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.error)
     FileManagerEngine.isArchiveFile(item.file) -> Triple(Icons.Default.FolderZip, MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurface)
     FileManagerEngine.isPdfFile(item.file) -> Triple(Icons.Default.PictureAsPdf, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.error)
     FileManagerEngine.isTextFile(item.file) -> Triple(Icons.Default.Description, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
     else -> Triple(Icons.AutoMirrored.Filled.InsertDriveFile, MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
   }
 
+  val shape = RoundedCornerShape(cornerRadius)
   Box(
     modifier = Modifier
       .size(size)
-      .background(bg, RoundedCornerShape(10.dp)),
+      .clip(shape)
+      .background(bg, shape),
     contentAlignment = Alignment.Center,
   ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
-      tint = fg,
-      modifier = Modifier.size(size * 0.58f),
-    )
+    if (imageBitmap != null) {
+      Image(
+        bitmap = imageBitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+          .fillMaxSize()
+          .testTag("file_thumb_${item.name}"),
+      )
+      if (isVideo) {
+        val badgeSize = (size * 0.40f).coerceIn(16.dp, 32.dp).coerceAtMost(size * 0.65f)
+        val playIconSize = (badgeSize * 0.68f).coerceIn(10.dp, 22.dp)
+        Surface(
+          shape = CircleShape,
+          color = Color.Black.copy(alpha = 0.62f),
+          modifier = Modifier
+            .size(badgeSize)
+            .testTag("file_video_badge_${item.name}"),
+        ) {
+          Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Icon(
+              imageVector = Icons.Default.PlayArrow,
+              contentDescription = null,
+              tint = Color.White,
+              modifier = Modifier.size(playIconSize),
+            )
+          }
+        }
+      }
+    } else {
+      val glyphSize = (size * 0.56f).coerceAtMost(56.dp)
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = fg,
+        modifier = Modifier.size(glyphSize),
+      )
+    }
   }
 }
 
@@ -4142,7 +4252,7 @@ internal fun RenameFileDialog(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            FileIconBox(item = item, size = 38.dp)
+            FileIconBox(item = item, size = 48.dp, cornerRadius = 12.dp)
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = item.name,
@@ -4539,7 +4649,7 @@ internal fun BulkInfoDialog(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          FileIconBox(item = item, size = 28.dp)
+          FileIconBox(item = item, size = 36.dp, cornerRadius = 8.dp)
           Text(
             text = item.name,
             style = MaterialTheme.typography.bodyMedium,
@@ -4912,7 +5022,7 @@ internal fun FileDetailsDialog(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        FileIconBox(item = item, size = 44.dp)
+        FileIconBox(item = item, size = 48.dp, cornerRadius = 12.dp)
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = item.name,
