@@ -1,11 +1,13 @@
-# Unified Publishing Checklist — Toolbox (Google Play Store & F-Droid)
+# Unified Publishing Checklist — Toolbox & App Suite (Google Play Store & F-Droid)
 
-Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both the **Google Play Store** and **F-Droid** from a **single unified codebase and build**.
+Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) and its focused **multi-module app suite** on the **Google Play Store** and **F-Droid** from a **single shared Gradle multi-module repository**.
 
 > **Strategy Decisions:**
 > 1. **OCR:** Replace proprietary `com.google.mlkit:text-recognition` with a FOSS OCR engine everywhere.
 > 2. **Wireless ADB:** Reimplement Wireless ADB in pure Kotlin and remove the prebuilt `libadb.so` binary everywhere.
-> 3. **`REQUEST_INSTALL_PACKAGES`:** Keep for now (see **Known Watch Item** in Phase 4 — may need to drop or flavor-gate later if Google Play rejects it).
+> 3. **Store Split (Gradle Multi-Module):** See [MODULARIZATION_PLAN.md](./MODULARIZATION_PLAN.md).
+>    - **F-Droid / GitHub Releases:** Ship the full all-in-one **Toolbox** (`dev.knoir.toolbox`) plus power/system standalones (**Files Pro** with `MANAGE_EXTERNAL_STORAGE` + `REQUEST_INSTALL_PACKAGES`, and **Terminal**).
+>    - **Google Play Store (and F-Droid):** Ship focused, trimmed bundles and standalones (**Productivity**, **Guitarist Studio**, **Audio Studio**, **Audio Recorder**, **Music**, **Camera**, **Gallery**, **Screen Recorder**, **Math & Measure**, **Board Games**, **Office Suite** [SAF-only], **Bluetooth Remote**, **Bluetooth Gamepad**, **OBD2**) so Play apps avoid `MANAGE_EXTERNAL_STORAGE` / `REQUEST_INSTALL_PACKAGES` rejections and stay lean.
 
 ---
 
@@ -39,10 +41,14 @@ Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both th
 ## Phase 2: Release Build, Signing & QA
 
 - [x] **Confirm permanent `applicationId` (`dev.knoir.toolbox`) & ABI strategy**
-  - Confirmed `knoir.dev` ownership (`dev.knoir.toolbox` is permanent).
+  - Confirmed `knoir.dev` ownership (`dev.knoir.toolbox` is permanent; sibling suite `applicationId`s tracked in [MODULARIZATION_PLAN.md](./MODULARIZATION_PLAN.md)).
   - Confirmed `arm64-v8a`-only (`abiFilters += listOf("arm64-v8a")`) — meets Play Store 64-bit requirement while keeping native ML/FFmpeg size down.
+- [ ] **Execute Gradle multi-module split** *(see [MODULARIZATION_PLAN.md](./MODULARIZATION_PLAN.md))*
+  - [ ] Extract `build-logic/`, `:core:design`, `:core:common`, `:core:shell`, and isolated capability modules (`:core:ml-ocr`, `:core:ml-vision`, `:core:ml-whisper`, `:core:media-ffmpeg`, `:core:bluetooth-hid`).
+  - [ ] Extract `:feature:*` and thin `:apps:*` modules; verify each Play app's merged manifest contains zero stray permissions and only its required assets/native libs.
 - [ ] **Configure release signing (`signingConfigs.release`)**
   - [x] Wired `signingConfigs.release` in `app/build.gradle.kts` to read `release.storeFile` / `release.storePassword` / `release.keyAlias` / `release.keyPassword` from `local.properties` or `RELEASE_*` env vars (cleanly falling back to unsigned release builds when unset for F-Droid); added `*.jks`, `*.keystore`, `*.p12`, and `keystore.properties` to `.gitignore`.
+  - [ ] Move shared release signing config into `build-logic/` convention plugin so all `:apps:*` modules share the same upload keystore setup.
   - [ ] Generate release/upload keystore with `keytool` (store securely outside git; back up offline) and populate `local.properties`.
   - [ ] Establish `versionCode` / `versionName` bump and git tag (`v1.0.0`) workflow.
 - [x] **Verify AAB/APK size & 16 KB ELF alignment**
@@ -69,42 +75,44 @@ Tracking progress toward publishing **Toolbox** (`dev.knoir.toolbox`) on both th
   - Ensure in-app attributions cover GPL v3.0, FFmpeg, Whisper, MediaPipe, the new FOSS OCR engine, ZXing, and SRD 5.2.1 (CC-BY-4.0 for Dice).
 - [ ] **Clean up repo hygiene**
   - Remove tracked `.DS_Store` files if any and ensure `.gitignore` excludes `.DS_Store`, `*.jks`, `*.keystore`, and signing configs.
-- [ ] **Create Fastlane metadata & store assets** *(reused by F-Droid, IzzyOnDroid, and Google Play)*
-  - [ ] `fastlane/metadata/android/en-US/title.txt` (≤ 30 chars for Play)
-  - [ ] `fastlane/metadata/android/en-US/short_description.txt` (≤ 80 chars)
-  - [ ] `fastlane/metadata/android/en-US/full_description.txt` (≤ 4,000 chars)
-  - [ ] `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` (≤ 500 chars)
-  - [ ] `fastlane/metadata/android/en-US/images/icon.png` (`512 × 512` PNG, 32-bit, no alpha)
-  - [ ] `fastlane/metadata/android/en-US/images/featureGraphic.png` (`1024 × 500` PNG)
-  - [ ] `fastlane/metadata/android/en-US/images/phoneScreenshots/*.png` (4–8 screenshots: drawer/themes, productivity, camera/gallery/music, files/editors, AppWidgets)
+- [ ] **Create Fastlane metadata & store assets per app** *(reused by F-Droid, IzzyOnDroid, and Google Play under `store/metadata/<app>/en-US/`)*
+  - [ ] `title.txt` (≤ 30 chars for Play)
+  - [ ] `short_description.txt` (≤ 80 chars)
+  - [ ] `full_description.txt` (≤ 4,000 chars)
+  - [ ] `changelogs/<versionCode>.txt` (≤ 500 chars)
+  - [ ] `images/icon.png` (`512 × 512` PNG, 32-bit, no alpha) — distinct icon per app/bundle
+  - [ ] `images/featureGraphic.png` (`1024 × 500` PNG)
+  - [ ] `images/phoneScreenshots/*.png` (4–8 focused screenshots per app)
   - [ ] Optional tablet/foldable screenshots for Play large-screen eligibility.
 
 ---
 
-## Phase 4: Google Play Store Submission
+## Phase 4: Google Play Store Submission (Focused Bundles & Standalones)
 
 - [ ] **Register Google Play Developer Account**
   - \$25 one-time fee + identity verification (D-U-N-S number if Organization).
-- [ ] **Complete Play Console Policy Declarations & Demo Videos**
-  - [ ] **`MANAGE_EXTERNAL_STORAGE` (All Files Access)**: Declaration form + unlisted YouTube video demonstrating the **Files** tool and why SAF/Scoped Storage is insufficient. *(Watch item: if Play rejects All Files Access for a multi-tool app, revisit whether to split a Play flavor or fall back to SAF.)*
-  - [ ] **Foreground Service Permissions**: Declarations + short videos for `dataSync` (`BackgroundProcessForegroundService`), `mediaProjection` (`ScreenRecorderForegroundService`), and `microphone` (`GuitarTunerWidgetService`).
-  - [ ] **`REQUEST_INSTALL_PACKAGES` *(Deferred / Watch Item)***: Kept in `AndroidManifest.xml` for now to allow installing `.apk` files from **Files**. **Note:** High risk of Play Store rejection for multi-tool apps — be prepared to remove it or introduce a minimal `play` manifest overlay if rejected during review.
-  - [ ] **Reviewer Notes**: Explain optional `BIND_NOTIFICATION_LISTENER_SERVICE` (local media controls & album-art theming only), local `INTERNET` usage (LAN/loopback sockets for Wireless ADB), local Terminal, and hidden `†` tools.
-- [ ] **Complete Play Console App Content Forms**
+- [ ] **Complete Scoped Play Console Policy Declarations & Demo Videos** *(only for apps that request them — zero-permission apps like Board Games & Math & Measure skip these)*
+  - [ ] **No `MANAGE_EXTERNAL_STORAGE` or `REQUEST_INSTALL_PACKAGES` on Play:** Isolated to F-Droid/personal **Toolbox** and **Files Pro**; Play **Office Suite** uses SAF only.
+  - [ ] **Foreground Service Permissions (per app):**
+    - `dataSync`: **Music**, **Gallery** (library/smart indexing & exports)
+    - `mediaProjection`: **Screen Recorder**, **Audio Recorder**, **Audio Studio**, **Guitarist Studio** *(device audio capture)*
+    - `microphone`: **Guitarist Studio**, **Audio Studio**, **Audio Recorder**
+  - [ ] **Reviewer Notes (per app):** Explain optional `BIND_NOTIFICATION_LISTENER_SERVICE` on **Music** (local media controls & live album-art theming only) and local-only `BLUETOOTH_*` on **Remote / Gamepad / OBD2**.
+- [ ] **Complete Play Console App Content Forms (per app)**
   - [ ] **Data Safety** (No data collected, no data shared, 100% on-device).
   - [ ] **Content Rating (IARC)**, **Target Audience**, **Ads** (No), **App Access** (No login required), **Gov/Finance/Health** (None).
-- [ ] **Enroll in Play App Signing & Run Testing Tracks**
-  - [ ] Upload signed `.aab` + `mapping.txt` to **Internal Testing** and resolve any Pre-Launch Report issues.
-  - [ ] **Closed Testing** *(required for new Personal accounts)*: 12+ opted-in testers for **14 consecutive days**.
-  - [ ] Apply for Production access and roll out v1.0.
+- [ ] **Enroll in Play App Signing & Roll Out in Waves**
+  - [ ] Start Wave 1 with 1–2 low-friction apps (e.g., **Board Games**, **Math & Measure**, or **Productivity**) to clear Internal Testing, Pre-Launch Reports, and the **14-day / 12-tester Closed Testing** requirement smoothly.
+  - [ ] Upload signed `.aab` + `mapping.txt` per app and roll out remaining apps in subsequent waves.
 
 ---
 
 ## Phase 5: F-Droid (& Optional IzzyOnDroid) Submission
 
-- [ ] **(Optional Fast Track) Submit to IzzyOnDroid first**
+- [ ] **(Optional Fast Track) Submit full Toolbox to IzzyOnDroid first**
   - Uses signed FOSS APKs from GitHub Releases and runs `fdroid scanner` automatically—fast dry run before official F-Droid.
-- [ ] **Create F-Droid build recipe (`metadata/dev.knoir.toolbox.yml`)**
+- [ ] **Create F-Droid build recipes (`metadata/dev.knoir.*.yml`)**
+  - Start with full **Toolbox** (`metadata/dev.knoir.toolbox.yml`), then optionally add **Terminal** (`dev.knoir.terminal`), **Files Pro** (`dev.knoir.files`), and the focused apps.
   - Configure `Categories`, `License: GPL-3.0-only`, `SourceCode`, `IssueTracker`, `Builds`, `AutoUpdateMode: Version`, and `UpdateCheckMode: Tags`.
   - Choose between **F-Droid signing** (default) or **Reproducible Builds** (`Binaries:` pointing to your GitHub Release APK, verified byte-for-byte). *(Note: Play Store APKs will still carry Google Play App Signing's key, so cross-store in-place updates aren't possible regardless.)*
 - [ ] **Verify build in F-Droid buildserver Docker container**
