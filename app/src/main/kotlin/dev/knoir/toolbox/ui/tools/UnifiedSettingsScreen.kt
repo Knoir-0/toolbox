@@ -38,7 +38,13 @@ fun ToolboxUnifiedSettingsScreen(
   toolSettingsContent: (@Composable () -> Unit)? = null,
   preferencesRepository: NavigationPreferencesRepository = rememberNavigationPreferencesRepository(),
   onSelectTool: ((Tool) -> Unit)? = null,
+  onToolDataChanged: ((List<Tool>) -> Unit)? = null,
 ) {
+  val settingsController = LocalToolboxSettingsController.current
+  val effectiveOnToolDataChanged: ((List<Tool>) -> Unit)? = onToolDataChanged
+    ?: settingsController?.let { controller ->
+      { tools -> controller.notifyToolsDataChanged(tools) }
+    }
   ModularSettingsScreen(
     modifier = modifier,
     config = config,
@@ -48,6 +54,7 @@ fun ToolboxUnifiedSettingsScreen(
     preferencesRepository = preferencesRepository,
     initialSubpage = initialSubpage,
     onSelectTool = onSelectTool,
+    onToolDataChanged = effectiveOnToolDataChanged,
     showTopBar = true,
   )
 }

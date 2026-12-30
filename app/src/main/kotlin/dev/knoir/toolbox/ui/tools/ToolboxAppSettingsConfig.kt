@@ -16,6 +16,7 @@ import dev.knoir.toolbox.ui.main.AppPermission
 import dev.knoir.toolbox.ui.main.DEFAULT_DATA_BACKUP_FILENAME
 import dev.knoir.toolbox.ui.main.DEFAULT_SETTINGS_BACKUP_FILENAME
 import dev.knoir.toolbox.ui.main.Tool
+import dev.knoir.toolbox.ui.main.createToolboxToolStorageProvider
 import dev.knoir.toolbox.ui.main.exportDataToJson
 import dev.knoir.toolbox.ui.main.importDataFromJson
 import dev.knoir.toolbox.ui.settings.AppSettingsConfig
@@ -46,10 +47,11 @@ fun createToolboxAppSettingsConfig(): AppSettingsConfig = AppSettingsConfig(
     settingsBackupFilename = DEFAULT_SETTINGS_BACKUP_FILENAME,
     dataBackupSupported = true,
     dataBackupFilename = DEFAULT_DATA_BACKUP_FILENAME,
-    dataBackupDescription = "Save your tool data (notes, tasks, custom recipes, plant schedule, saved dice rolls, custom tunings, progressions, and music playlists/favorites/stats) to a JSON file or restore data from a previous backup.",
+    dataBackupDescription = "Save your tool data (notes, tasks, calendar events, custom recipes, plant schedule, saved dice rolls, saved codes, custom tunings, progressions, and music playlists/favorites/stats) to a JSON file, or restore from either a full backup or a single-tool backup.",
     exportData = { context -> exportDataToJson(context) },
     importData = { json, context -> importDataFromJson(json, context) },
   ),
+  toolStorageProvider = createToolboxToolStorageProvider(),
   supportLinks = SettingsSupportLinks(
     reportBugUrl = GITHUB_REPORT_BUG_URL,
     requestFeatureUrl = GITHUB_REQUEST_FEATURE_URL,

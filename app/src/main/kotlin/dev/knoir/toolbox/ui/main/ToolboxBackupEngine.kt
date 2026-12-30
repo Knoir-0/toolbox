@@ -268,6 +268,7 @@ fun resetAllSettingsToDefaults(repository: NavigationPreferencesRepository) {
 }
 
 const val DATA_BACKUP_FORMAT = "toolbox_data_v1"
+const val TOOL_DATA_BACKUP_FORMAT = "toolbox_tool_data_v1"
 const val DEFAULT_DATA_BACKUP_FILENAME = "toolbox_data_backup.json"
 
 const val DATA_BACKUP_KEY_NOTES = "notes_tool"
@@ -302,6 +303,7 @@ val TOOL_DATA_SHARED_PREFERENCES_NAMES: List<String> = listOf(
   dev.knoir.toolbox.ui.tools.SCREEN_RECORDER_PREFS_NAME,
   dev.knoir.toolbox.ui.tools.TERMINAL_PREFERENCES_NAME,
   dev.knoir.toolbox.ui.tools.GAMEPAD_PREFS_NAME,
+  dev.knoir.toolbox.ui.tools.CodesEngine.PREFS_NAME,
 )
 
 private val RECOGNIZED_DATA_BACKUP_KEYS = setOf(
@@ -400,7 +402,7 @@ internal fun exportSharedPreferencesToJsonObject(prefs: SharedPreferences): JSON
   return entriesObj
 }
 
-private fun importSharedPreferencesFromJsonObject(
+internal fun importSharedPreferencesFromJsonObject(
   entriesObj: JSONObject,
   prefs: SharedPreferences,
 ) {
@@ -564,7 +566,8 @@ fun importDataFromJson(
   if (trimmed.isEmpty()) return false
   return try {
     val json = JSONObject(trimmed)
-    val isDataBackupFormat = json.optString("format", "") == DATA_BACKUP_FORMAT
+    val format = json.optString("format", "")
+    val isDataBackupFormat = format == DATA_BACKUP_FORMAT || format == TOOL_DATA_BACKUP_FORMAT
     val hasRecognizedSection = RECOGNIZED_DATA_BACKUP_KEYS.any { json.has(it) }
     if (!isDataBackupFormat && !hasRecognizedSection) return false
 

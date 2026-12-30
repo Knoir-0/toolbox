@@ -694,8 +694,9 @@ fun ToolboxScaffold(
         .padding(toolContentSidePadding),
       contentAlignment = Alignment.Center,
     ) {
-      // Re-key on each link request so tapping a cross-tool link always updates the target tool
-      key(selectedTool, colorLinkRequestId) {
+      // Re-key on each link request and per-tool data revision so cross-tool links, restores,
+      // and resets always refresh the mounted tool screen cleanly.
+      key(selectedTool, colorLinkRequestId, settingsController.dataVersionFor(selectedTool)) {
         fun navigateToLinkedTool(targetTool: Tool, payload: ToolLinkPayload?) {
           activeLinkPayload = payload
           if (payload != null) colorLinkRequestId++

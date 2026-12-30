@@ -87,6 +87,63 @@ data class SystemMediaThemeSource(
 }
 
 /**
+ * Describes the storage, cache, backup/restore, and reset capabilities of a single [Tool].
+ */
+@Immutable
+data class ToolStorageDescriptor(
+  val tool: Tool,
+  val hasCache: Boolean = false,
+  val cacheDescription: String = "",
+  val hasDataBackup: Boolean = false,
+  val backupFilename: String = "",
+  val backupDescription: String = "",
+  val hasReset: Boolean = false,
+  val resetTitle: String = "Reset ${tool.title}?",
+  val resetButtonLabel: String = "Reset ${tool.title}",
+  val resetWarning: String = "",
+  val resetSafeNote: String? = null,
+) {
+  val hasAnyAction: Boolean
+    get() = hasCache || hasDataBackup || hasReset
+}
+
+/**
+ * Identifies whether a per-tool restore came from a single-tool backup file or was extracted
+ * from a full-app `toolbox_data_backup.json`.
+ */
+enum class ToolDataImportSource {
+  SINGLE_TOOL_BACKUP,
+  FULL_APP_BACKUP,
+}
+
+/**
+ * Outcome of importing a JSON backup for a single [Tool].
+ */
+sealed interface ToolDataImportResult {
+  data class Success(val source: ToolDataImportSource) : ToolDataImportResult
+  data object MissingToolSection : ToolDataImportResult
+  data object Invalid : ToolDataImportResult
+}
+
+/**
+ * Pluggable per-tool storage, cache, backup/restore, and reset provider wired into
+ * [AppSettingsConfig] so both full Toolbox and standalone `:apps:*` modules can expose
+ * capability-scoped inline tool maintenance controls.
+ */
+@Immutable
+data class ToolStorageProvider(
+  val descriptorFor: (Tool) -> ToolStorageDescriptor? = { null },
+  val measureCacheBytes: (Tool, Context) -> Long = { _, _ -> 0L },
+  val clearCache: (Tool, Context) -> Long = { _, _ -> 0L },
+  val exportToolData: (Tool, Context) -> String? = { _, _ -> null },
+  val importToolData: (Tool, String, Context) -> ToolDataImportResult = { _, _, _ ->
+    ToolDataImportResult.Invalid
+  },
+  val resetToolData: (Tool, Context) -> Boolean = { _, _ -> false },
+  val relatedToolsAffectedByChange: (Tool) -> List<Tool> = { listOf(it) },
+)
+
+/**
  * Pluggable backup & restore configuration for an app module.
  */
 @Immutable
@@ -138,6 +195,7 @@ data class AppSettingsConfig(
   val starSignThemeProvider: (@Composable () -> StarSignThemeSource)? = null,
   val systemMediaThemeProvider: (@Composable () -> SystemMediaThemeSource)? = null,
   val backupProvider: SettingsBackupProvider = SettingsBackupProvider(),
+  val toolStorageProvider: ToolStorageProvider = ToolStorageProvider(),
   val supportLinks: SettingsSupportLinks = SettingsSupportLinks(),
   val licenseTitle: String = TOOLBOX_LICENSE_TITLE,
   val licenseText: String = TOOLBOX_LICENSE_TEXT,
@@ -228,6 +286,7 @@ data class AppSettingsConfig(
       starSignThemeProvider: (@Composable () -> StarSignThemeSource)? = null,
       systemMediaThemeProvider: (@Composable () -> SystemMediaThemeSource)? = null,
       backupProvider: SettingsBackupProvider? = null,
+      toolStorageProvider: ToolStorageProvider = ToolStorageProvider(),
       supportLinks: SettingsSupportLinks = SettingsSupportLinks(),
       licenseTitle: String = TOOLBOX_LICENSE_TITLE,
       licenseText: String = TOOLBOX_LICENSE_TEXT,
@@ -257,6 +316,7 @@ data class AppSettingsConfig(
         starSignThemeProvider = starSignThemeProvider,
         systemMediaThemeProvider = systemMediaThemeProvider,
         backupProvider = resolvedBackup,
+        toolStorageProvider = toolStorageProvider,
         supportLinks = supportLinks,
         licenseTitle = licenseTitle,
         licenseText = licenseText,

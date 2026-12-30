@@ -73,6 +73,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
@@ -270,45 +271,47 @@ fun StandaloneToolScreen(
         .testTag("standalone_tool_screen"),
       contentAlignment = Alignment.Center,
     ) {
-      ToolContentView(
-        tool = tool,
-        bottomPadding = 0.dp,
-        initialFile = initialFile,
-        initialDirectory = initialDirectory,
-        initialExpandMusicPlayer = initialExpandMusicPlayer,
-        initialColorPickerHex = initialColorPickerHex,
-        initialUnitConverterValue = initialUnitConverterValue,
-        initialUnitConverterFromUnitId = initialUnitConverterFromUnitId,
-        initialCalculatorValue = initialCalculatorValue,
-        onOpenColorPicker = { hex ->
-          preferencesRepository.incrementToolUsage(Tool.COLOR_PICKER)
-          dev.knoir.toolbox.ui.tools.ColorPickerEngine.requestColor(hex)
-          runCatching {
-            context.startActivity(createColorPickerIntent(context, hex))
-          }
-        },
-        onOpenUnitConverter = { value, fromUnitId ->
-          preferencesRepository.incrementToolUsage(Tool.UNIT_CONVERTER)
-          runCatching {
-            context.startActivity(createUnitConverterIntent(context, value, fromUnitId))
-          }
-        },
-        onOpenCalculator = { value ->
-          preferencesRepository.incrementToolUsage(Tool.CALCULATOR)
-          runCatching {
-            context.startActivity(createCalculatorIntent(context, value))
-          }
-        },
-        onSelectTool = { targetTool ->
-          if (targetTool == Tool.SETTINGS && tool != Tool.SETTINGS) {
-            settingsController.open(tool, initialTabIndex = 1)
-          } else {
-            launchStandaloneTarget(targetTool)
-          }
-        },
-        preferencesRepository = preferencesRepository,
-        modifier = Modifier.testTag("standalone_tool_screen_${tool.name}"),
-      )
+      key(tool, settingsController.dataVersionFor(tool)) {
+        ToolContentView(
+          tool = tool,
+          bottomPadding = 0.dp,
+          initialFile = initialFile,
+          initialDirectory = initialDirectory,
+          initialExpandMusicPlayer = initialExpandMusicPlayer,
+          initialColorPickerHex = initialColorPickerHex,
+          initialUnitConverterValue = initialUnitConverterValue,
+          initialUnitConverterFromUnitId = initialUnitConverterFromUnitId,
+          initialCalculatorValue = initialCalculatorValue,
+          onOpenColorPicker = { hex ->
+            preferencesRepository.incrementToolUsage(Tool.COLOR_PICKER)
+            dev.knoir.toolbox.ui.tools.ColorPickerEngine.requestColor(hex)
+            runCatching {
+              context.startActivity(createColorPickerIntent(context, hex))
+            }
+          },
+          onOpenUnitConverter = { value, fromUnitId ->
+            preferencesRepository.incrementToolUsage(Tool.UNIT_CONVERTER)
+            runCatching {
+              context.startActivity(createUnitConverterIntent(context, value, fromUnitId))
+            }
+          },
+          onOpenCalculator = { value ->
+            preferencesRepository.incrementToolUsage(Tool.CALCULATOR)
+            runCatching {
+              context.startActivity(createCalculatorIntent(context, value))
+            }
+          },
+          onSelectTool = { targetTool ->
+            if (targetTool == Tool.SETTINGS && tool != Tool.SETTINGS) {
+              settingsController.open(tool, initialTabIndex = 1)
+            } else {
+              launchStandaloneTarget(targetTool)
+            }
+          },
+          preferencesRepository = preferencesRepository,
+          modifier = Modifier.testTag("standalone_tool_screen_${tool.name}"),
+        )
+      }
 
       if (settingsController.isOpen && tool != Tool.SETTINGS) {
         val settingsTool = settingsController.activeTool ?: tool

@@ -91,6 +91,7 @@ fun ModularSettingsScreen(
   nowTimestampProvider: () -> Long = { System.currentTimeMillis() },
   onOpenUrl: ((String) -> Unit)? = null,
   onSelectTool: ((Tool) -> Unit)? = null,
+  onToolDataChanged: ((List<Tool>) -> Unit)? = null,
   showTopBar: Boolean = true,
 ) {
   val context = LocalContext.current
@@ -194,6 +195,9 @@ fun ModularSettingsScreen(
         config = config,
         preferencesRepository = preferencesRepository,
         onNavigateBack = { activeSubpage = null },
+        onDataRestored = {
+          onToolDataChanged?.invoke(config.configurableTools)
+        },
         modifier = modifier,
       )
       return
@@ -308,13 +312,14 @@ fun ModularSettingsScreen(
         )
       }
 
-      // 1. Inline Active Tool Section (custom controls + multi-tool quick bar)
+      // 1. Inline Active Tool Section (custom controls + multi-tool quick bar + data/cache strip)
       if (activeTool != null) {
         SettingsInlineActiveToolSection(
           tool = activeTool,
           toolSettingsContent = toolSettingsContent,
           config = config,
           preferencesRepository = preferencesRepository,
+          onToolDataChanged = onToolDataChanged,
         )
       }
 

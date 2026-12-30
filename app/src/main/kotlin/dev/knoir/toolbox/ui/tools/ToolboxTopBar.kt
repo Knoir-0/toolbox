@@ -134,6 +134,7 @@ class ToolboxSettingsController {
     private set
 
   private val registeredToolSettings = mutableStateMapOf<Tool, @Composable () -> Unit>()
+  private val toolDataVersions = mutableStateMapOf<Tool, Int>()
 
   fun open(tool: Tool, initialTabIndex: Int = 0) {
     activeTool = tool
@@ -156,6 +157,21 @@ class ToolboxSettingsController {
   }
 
   fun getToolSettingsContent(tool: Tool): (@Composable () -> Unit)? = registeredToolSettings[tool]
+
+  /**
+   * Monotonic revision counter for [tool]'s persisted data/preferences.
+   * Keying the mounted tool screen on this value forces a clean reload immediately after a
+   * per-tool restore or reset while the Settings overlay is open.
+   */
+  fun dataVersionFor(tool: Tool): Int = toolDataVersions[tool] ?: 0
+
+  fun notifyToolDataChanged(tool: Tool) {
+    toolDataVersions[tool] = (toolDataVersions[tool] ?: 0) + 1
+  }
+
+  fun notifyToolsDataChanged(tools: Iterable<Tool>) {
+    tools.forEach { notifyToolDataChanged(it) }
+  }
 }
 
 val LocalToolboxSettingsController = compositionLocalOf<ToolboxSettingsController?> { null }

@@ -71,7 +71,7 @@ data class SavedCodeItem(
  * Pure-logic engine and SharedPreferences persistence repository for the standalone **Codes** tool.
  */
 object CodesEngine {
-  private const val PREFS_NAME = "toolbox_codes_prefs"
+  const val PREFS_NAME = "toolbox_codes_prefs"
   private const val KEY_SAVED_CODES_JSON = "saved_codes_json"
 
   /**

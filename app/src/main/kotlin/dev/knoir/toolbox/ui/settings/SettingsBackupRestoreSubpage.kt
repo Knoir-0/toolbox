@@ -70,6 +70,7 @@ fun SettingsBackupRestoreSubpage(
   onNavigateBack: () -> Unit,
   modifier: Modifier = Modifier,
   onSettingsReset: (() -> Unit)? = null,
+  onDataRestored: (() -> Unit)? = null,
 ) {
   BackHandler { onNavigateBack() }
 
@@ -173,6 +174,7 @@ fun SettingsBackupRestoreSubpage(
         if (imported) {
           dataBackupRestoreStatus = "Data restored successfully."
           Toast.makeText(context, "Data restored from file", Toast.LENGTH_SHORT).show()
+          onDataRestored?.invoke()
         } else {
           preferencesRepository.logError(
             message = "Invalid or unrecognized data backup file.",
